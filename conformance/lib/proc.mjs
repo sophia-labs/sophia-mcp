@@ -36,7 +36,7 @@ export function cleanEnv(extra = {}) {
   for (const k of Object.keys(env)) {
     if (/^(GARDEN_|SOPHIA_MCP_|XDG_DATA_HOME$|XDG_CONFIG_HOME$|XDG_STATE_HOME$)/.test(k)) delete env[k];
   }
-  return { ...env, RUST_BACKTRACE: '0', NO_COLOR: '1', ...extra };
+  return { ...env, RUST_BACKTRACE: '0', NO_COLOR: '1', GARDEN_NO_UPDATE_CHECK: '1', ...extra };
 }
 
 /** Every live process with pid, ppid, argv, environ and exe. */
@@ -111,6 +111,18 @@ export function run(bin, args, { env, timeoutMs = 20000, cwd } = {}) {
     child.on('error', (e) => { clearTimeout(timer); resolve({ code: -1, signal: null, stdout, stderr: String(e), ms: Date.now() - t0 }); });
     child.on('close', (code, signal) => { clearTimeout(timer); resolve({ code, signal, stdout, stderr, ms: Date.now() - t0 }); });
   });
+}
+
+/** Every file under `dir` (relative paths), for "left nothing behind" checks. */
+export function listTree(dir) {
+  const out = [];
+  const walk = (d) => {
+    let entries;
+    try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) { const p = path.join(d, e.name); out.push(path.relative(dir, p) + (e.isDirectory() ? '/' : '')); if (e.isDirectory()) walk(p); }
+  };
+  walk(dir);
+  return out;
 }
 
 /** Files named `name` under `dir`, at most `depth` levels down. */

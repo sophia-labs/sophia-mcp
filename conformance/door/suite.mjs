@@ -1,21 +1,35 @@
 // The door suite: the hosted address shapes and their access rules, checked
 // from outside with nothing but a base address and credentials.
 //
-//   node conformance/door/suite.mjs --base <url> --owner <owner> [--graph <id>]
-//        --owner-token <t> --viewer-token <t> [--hooks <module.mjs>]
+//   node conformance/door/suite.mjs --base <url> --owner <owner> [--graph <id>] [--other-graph <id>]
+//        --owner-token <t> [--editor-token <t>] --viewer-token <t>
+//        [--roles-as owner=...,editor=...,viewer=...] [--hooks <module.mjs>] [--mcp <sophia-mcp>]
 //
-// Tokens may come from CONFORMANCE_OWNER_TOKEN / CONFORMANCE_VIEWER_TOKEN
-// instead of flags. --graph omitted: the suite creates a graph (through
+// Tokens may come from CONFORMANCE_{OWNER,EDITOR,VIEWER}_TOKEN instead of
+// flags; --roles-as says which credential stands in for which role and is
+// printed in the output. --graph omitted: the suite creates a graph (through
 // /control/mcp, else, on a local engine, through <base>/mcp).
 // --hooks names a module exporting `mint()` -> { token, id } and
 // `revoke(id)`: how this deployment issues and revokes a token. Without it
-// the revocation check is skipped, not faked.
+// the revocation check is skipped, not faked. --mcp drives that sophia-mcp,
+// unmodified, in gateway mode through the door.
+//
+// Shapes, as the gateway routes them: `/control/mcp`, `/me/capabilities` at
+// the base; `/o/{owner}/g/{graph}/activate` (POST) at the gateway; every other
+// `/o/{owner}/g/{graph}/{rest}` reaches the cell as `/{rest}` with the prefix
+// stripped (gateway `strip_owner_graph_prefix`), so the REST read is
+// `<prefix>/documents/{graph}/{doc}` and the socket
+// `<prefix>/hocuspocus/workspace/{graph}`, exactly the cell's own paths.
 import http from 'node:http';
 import https from 'node:https';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import fs from 'node:fs';
+import os from 'node:os';
 import { brief, callTool, graphIds, rpc } from '../lib/mcp-http.mjs';
-import { Suite, ensure, fail, parseArgs, printMatrix, skip } from '../lib/runner.mjs';
+import { StdioClient } from '../lib/mcp-stdio.mjs';
+import { cleanEnv } from '../lib/proc.mjs';
+import { Fail, Suite, ensure, fail, parseArgs, printMatrix, skip } from '../lib/runner.mjs';
 
 const INIT = { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'conformance-door', version: '0' } };
 const enc = encodeURIComponent;
@@ -58,7 +72,10 @@ export function syncOnce(url, token, timeoutMs = 8000) {
 }
 
 /**
- * o: { base, owner, graph?, ownerToken, viewerToken, hooks?, name? }
+ * o: { base, owner, graph?, otherGraph?, roles, hooks?, mcp?, root?, name? }
+ *   roles: { owner: {token, as}, editor?: {token, as}, viewer: {token, as} }
+ *   `as` says which credential stands in for the role (e.g. "member token").
+ *   mcp: a sophia-mcp binary to drive, unmodified, through this door.
  * Returns the Suite.
  */
 export async function runDoor(o) {
@@ -67,10 +84,14 @@ export async function runDoor(o) {
   const owner = o.owner;
   const ctl = `${base}/control/mcp`;
   let graph = o.graph;
-  const own = { token: o.ownerToken };
-  const view = { token: o.viewerToken };
+  const roles = o.roles;
+  const own = { token: roles.owner.token };
+  const view = { token: roles.viewer.token };
+  const edit = roles.editor ? { token: roles.editor.token } : undefined;
+  suite.roles = Object.entries(roles).map(([r, c]) => `${r} = ${c.as || 'given token'}`).join('; ');
 
   await suite.scenario('door', async (t) => {
+    await t.check('credentials-for-roles', {}, () => suite.roles);
     if (!graph) {
       await t.check('graph-created-for-the-run', { tags: ['both'] }, async () => {
         const id = `door-${Date.now().toString(36)}`;
@@ -159,6 +180,74 @@ export async function runDoor(o) {
       return `refused: ${brief(r, 80)}`;
     });
 
+    await t.check('editor-writes-and-reads', { known: 'D4' }, async () => {
+      if (!edit) skip('no editor credential given');
+      ensure(ownerWrote, 'cannot judge: the owner could not write the document under the prefix');
+      const m2 = `${marker}-editor`;
+      const w = await callTool(mcp, 'write_document', { [docArg]: `${docId}-editor`, title: 'door editor', content: m2 }, edit);
+      ensure(w.ok && w.payload?.success !== false, `editor write_document: ${brief(w)}`);
+      const r = await callTool(mcp, 'read_document', { [docArg]: `${docId}-editor` }, edit);
+      ensure(r.ok && JSON.stringify(r.payload).includes(m2), `editor read back: ${brief(r)}`);
+    });
+
+    await t.check('another-graph-under-prefix-refused', { known: 'D4' }, async () => {
+      ensure(ownerWrote, 'cannot judge: the owner path under the prefix does not work');
+      const other = o.otherGraph || `${graph}-not-this-one`;
+      const m3 = `${marker}-crossed`;
+      const w = await callTool(mcp, 'write_document', { graphId: other, graph_id: other, [docArg]: `${docId}-crossed`, title: 'crossed', content: m3 }, own);
+      if (w.ok) {
+        const wrote = w.payload?.graphId ?? w.payload?.graph_id;
+        fail(`a write naming graph ${other} under the prefix of ${graph} was accepted (it landed in ${wrote ?? 'an unnamed graph'})`);
+      }
+      if (o.otherGraph) {
+        const back = await callTool(`${base}/o/${enc(owner)}/g/${enc(other)}/mcp`, 'read_document', { [docArg]: `${docId}-crossed` }, own);
+        ensure(!JSON.stringify(back.payload ?? '').includes(m3), `refused, yet ${other} holds the document`);
+      }
+      return `refused: ${brief(w, 80)}`;
+    });
+
+    await t.check('wrong-owner-gives-404', { known: 'D4' }, async () => {
+      const right = await rpc(mcp, 'initialize', INIT, own);
+      ensure(right.status === 200, `cannot judge: the right owner gets ${brief(right)}`);
+      const r = await rpc(`${base}/o/${enc('user:conformance-nobody')}/g/${enc(graph)}/mcp`, 'initialize', INIT, own);
+      ensure(r.status === 404, `wrong owner, same graph and token: ${brief(r)}`);
+    });
+
+    await t.check('client-set-identity-headers-change-nothing', { known: 'D4' }, async () => {
+      ensure(ownerWrote && ownerRead, 'cannot judge: the owner path under the prefix does not work');
+      const forged = { 'x-pn-user-id': owner, 'x-pn-user-role': 'owner', 'x-sophia-cell-lease': 'conformance.forged.lease' };
+      const anon = await rpc(mcp, 'tools/list', {}, { headers: forged });
+      ensure(anon.status === 401 || anon.status === 403, `no token but forged headers: ${brief(anon)}`);
+      const vw = await callTool(mcp, 'write_document', { [docArg]: docId, title: 'door', content: 'forged-header-overwrite' }, { ...view, headers: forged });
+      ensure(!vw.ok, `viewer write with forged headers was accepted: ${brief(vw)}`);
+      const plain = await callTool(mcp, 'read_document', { [docArg]: docId }, view);
+      const withHdr = await callTool(mcp, 'read_document', { [docArg]: docId }, { ...view, headers: forged });
+      ensure(plain.status === withHdr.status && plain.ok === withHdr.ok, `viewer read without headers ${brief(plain, 40)}, with forged headers ${brief(withHdr, 40)}`);
+      const back = await callTool(mcp, 'read_document', { [docArg]: docId }, own);
+      ensure(!JSON.stringify(back.payload ?? '').includes('forged-header-overwrite'), 'the document changed');
+      return `anonymous ${anon.status}; viewer write refused (${vw.status}); viewer read ${plain.status} either way`;
+    });
+
+    await t.check('unmodified-client-through-door', { known: 'D4' }, async () => {
+      if (!o.mcp) skip('no sophia-mcp binary given (--mcp)');
+      ensure(ownerWrote, 'cannot judge: the owner could not write the document under the prefix');
+      const logDir = o.root || fs.mkdtempSync(path.join(os.tmpdir(), 'sophia-door-'));
+      fs.mkdirSync(logDir, { recursive: true });
+      const home = path.join(logDir, 'client-home'); fs.mkdirSync(home, { recursive: true });
+      const c = new StdioClient(o.mcp, ['--backend', base, '--owner', owner, '--graph', graph], {
+        env: cleanEnv({ HOME: home, SOPHIA_MCP_TOKEN: own.token, SOPHIA_TOKEN: own.token }), log: path.join(logDir, 'gateway-client.log'), cwd: logDir,
+      }).start();
+      try {
+        await c.initialize(15000);
+        const r = await c.callTool('read_document', { [docArg]: docId }, 15000);
+        ensure(r.ok && JSON.stringify(r.payload).includes(marker), `read_document through the client: ${JSON.stringify(r.error || r.payload).slice(0, 160)}`);
+        return `sophia-mcp --backend ${base} --owner ${owner} --graph ${graph} read the document`;
+      } catch (e) {
+        if (e instanceof Fail) throw e;
+        fail(`client: ${e.message.slice(0, 240)}`);
+      } finally { await c.close('eof'); }
+    });
+
     await t.check('revoked-token-fails-next-request', { known: 'D4' }, async () => {
       if (!o.hooks) skip('no --hooks module: this deployment did not say how to mint and revoke a token');
       const fresh = await o.hooks.mint();
@@ -220,15 +309,20 @@ export async function runDoor(o) {
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const a = parseArgs(process.argv.slice(2));
-  const ownerToken = a['owner-token'] || process.env.CONFORMANCE_OWNER_TOKEN;
-  const viewerToken = a['viewer-token'] || process.env.CONFORMANCE_VIEWER_TOKEN;
-  if (!a.base || !a.owner || !ownerToken || !viewerToken) {
-    console.error('usage: node conformance/door/suite.mjs --base <url> --owner <owner> [--graph <id>] --owner-token <t> --viewer-token <t> [--hooks <module.mjs>]');
+  const tok = (r) => a[`${r}-token`] || process.env[`CONFORMANCE_${r.toUpperCase()}_TOKEN`];
+  // --roles-as owner=<what>,editor=<what>,viewer=<what>: which credential stands in for each role.
+  const as = Object.fromEntries(String(a['roles-as'] || '').split(',').filter(Boolean).map((kv) => kv.split('=')));
+  const roles = {};
+  for (const r of ['owner', 'editor', 'viewer']) if (tok(r)) roles[r] = { token: tok(r), as: as[r] || `--${r}-token` };
+  if (!a.base || !a.owner || !roles.owner || !roles.viewer) {
+    console.error('usage: node conformance/door/suite.mjs --base <url> --owner <owner> [--graph <id>] [--other-graph <id>]\n' +
+      '       --owner-token <t> [--editor-token <t>] --viewer-token <t> [--roles-as owner=...,editor=...,viewer=...]\n' +
+      '       [--hooks <module.mjs>] [--mcp <sophia-mcp>]');
     process.exit(2);
   }
   const hooks = a.hooks ? await import(pathToFileURL(path.resolve(a.hooks)).href) : undefined;
   const t0 = Date.now();
-  const s = await runDoor({ base: a.base, owner: a.owner, graph: a.graph, ownerToken, viewerToken, hooks });
+  const s = await runDoor({ base: a.base, owner: a.owner, graph: a.graph, otherGraph: a['other-graph'], roles, hooks, mcp: a.mcp && path.resolve(a.mcp) });
   printMatrix(s.sorted());
   console.log(`door suite wall-clock ${((Date.now() - t0) / 1000).toFixed(1)} s`);
   process.exit(s.sorted().some((r) => r.result === 'fail' || r.result === 'error') ? 1 : 0);

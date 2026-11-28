@@ -15,7 +15,9 @@ export function binDirFor(root, engineBin) {
 
 /** The environment a tool sees in a test: HOME and PATH point into the root. */
 export function toolEnv(root, home, engineBin, extra = {}) {
-  return cleanEnv({ HOME: home, PATH: `${binDirFor(root, engineBin)}:${process.env.PATH}`, ...extra });
+  // SOPHIA_MCP_LOCAL_PORT=0: a client that starts an engine must never take
+  // the real default port 7674 (some clients default to it when it is free).
+  return cleanEnv({ HOME: home, PATH: `${binDirFor(root, engineBin)}:${process.env.PATH}`, SOPHIA_MCP_LOCAL_PORT: '0', ...extra });
 }
 
 export class Engine {
