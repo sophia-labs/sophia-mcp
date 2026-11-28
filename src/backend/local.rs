@@ -54,9 +54,10 @@ pub struct LocalGardenOptions {
     pub home: PathBuf,
     /// Explicit `gardend` binary path, or `None` to auto-discover.
     pub garden_bin: Option<PathBuf>,
-    /// Port for an engine this client starts. `0` = OS-assigned. Ignored when
-    /// attaching (the record says where the engine is).
-    pub port: u16,
+    /// Port for an engine this client starts; `None` = not given (see
+    /// [`choose_start_port`]); `0` = OS-assigned. Ignored when attaching (the
+    /// record says where the engine is).
+    pub port: Option<u16>,
     /// How long to wait for an engine to come up (record + `/health`).
     pub health_timeout: Duration,
     /// Per-request ceiling for the steady-state proxy client.
@@ -95,6 +96,18 @@ impl LocalGarden {
         }
     }
 
+    /// Attach to the engine serving `opts.home` if one is live; never start
+    /// one. `Ok(None)` when no engine is live.
+    pub async fn attach_only(opts: &LocalGardenOptions) -> anyhow::Result<Option<Self>> {
+        match sophia_home::live_record(&opts.home) {
+            Some(record) => {
+                let how = Attachment::Attached { pid: record.pid };
+                Self::attach(opts, record, how).await.map(Some)
+            }
+            None => Ok(None),
+        }
+    }
+
     /// The loopback MCP endpoint (`http://127.0.0.1:<port>/mcp`).
     pub fn mcp_url(&self) -> &str {
         &self.mcp_url
@@ -123,8 +136,9 @@ impl LocalGarden {
         }
 
         let bin = resolve_gardend_bin(opts.garden_bin.as_deref())?;
-        tracing::info!(binary = %bin.display(), home = %home.display(), port = opts.port, "starting the shared engine (gardend serve); it keeps running after this client exits");
-        let mut child = spawn_serve(&bin, home, opts.port)?;
+        let port = choose_start_port(opts.port, port_is_free);
+        tracing::info!(binary = %bin.display(), home = %home.display(), port, "starting the shared engine (gardend serve); it keeps running after this client exits");
+        let mut child = spawn_serve(&bin, home, port)?;
         let child_pid = child.id();
 
         let deadline = Instant::now() + opts.health_timeout;
@@ -156,7 +170,7 @@ impl LocalGarden {
                         home.display(),
                         bin.display(),
                         home.display(),
-                        opts.port
+                        port
                     ));
                 }
             }
@@ -236,7 +250,7 @@ impl LocalGarden {
         let child = Command::new(&bin)
             .env("GARDEN_PROFILE_DIR", home)
             .env("GARDEN_LOOPBACK_HOST", "127.0.0.1")
-            .env("GARDEN_LOOPBACK_PORT", opts.port.to_string())
+            .env("GARDEN_LOOPBACK_PORT", opts.port.unwrap_or(0).to_string())
             .env("GARDEN_LOOPBACK_TOKEN", &token)
             // stdout is the MCP channel: never hand it to the engine.
             .stdin(Stdio::null())
@@ -270,6 +284,26 @@ impl LocalGarden {
             attachment: Attachment::Ephemeral { pid },
         })
     }
+}
+
+/// The port `gardend serve` binds by default.
+pub const ENGINE_DEFAULT_PORT: u16 = 7674;
+
+/// The port for an engine this client starts: the one given; else
+/// [`ENGINE_DEFAULT_PORT`] if `is_free` says nothing holds it (so the
+/// browser link stays the one people know); else `0`, OS-assigned.
+pub fn choose_start_port(given: Option<u16>, is_free: impl Fn(u16) -> bool) -> u16 {
+    match given {
+        Some(port) => port,
+        None if is_free(ENGINE_DEFAULT_PORT) => ENGINE_DEFAULT_PORT,
+        None => 0,
+    }
+}
+
+/// Nothing accepts connections on 127.0.0.1:`port` and it can be bound.
+fn port_is_free(port: u16) -> bool {
+    !sophia_home::port_accepts(port, Duration::from_millis(200))
+        && std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
 }
 
 /// The owner key, unless the record carries a different token: the record is
@@ -403,12 +437,50 @@ async fn stop_child(child: &mut Child, grace: Duration) {
 /// resolution logic with temp-dir fixtures instead of mutating real process
 /// state (`current_dir` is process-global and unsafe to change under
 /// parallel tests).
-fn resolve_gardend_bin(explicit: Option<&Path>) -> anyhow::Result<PathBuf> {
+pub fn resolve_gardend_bin(explicit: Option<&Path>) -> anyhow::Result<PathBuf> {
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf));
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     resolve_gardend_bin_from(explicit, exe_dir.as_deref(), &cwd)
+}
+
+/// Search `path_var` (a `PATH` value) for an executable file named `name`
+/// (`name.exe` too on Windows).
+pub fn find_on_path(name: &str, path_var: &std::ffi::OsStr) -> Option<PathBuf> {
+    let names: Vec<String> = if cfg!(windows) {
+        vec![format!("{name}.exe"), name.to_string()]
+    } else {
+        vec![name.to_string()]
+    };
+    std::env::split_paths(path_var)
+        .flat_map(|dir| names.iter().map(move |n| dir.join(n)))
+        .find(|cand| is_executable(cand))
+}
+
+fn is_executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path)
+            .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
+}
+
+/// Where `gardend` would come from, as a real file: the result of
+/// [`resolve_gardend_bin`], with its bare `gardend` fallback searched on
+/// `PATH`. `None` when there is none.
+pub fn locate_gardend(explicit: Option<&Path>) -> Option<PathBuf> {
+    let bin = resolve_gardend_bin(explicit).ok()?;
+    if bin.components().count() > 1 || bin.is_file() {
+        return Some(bin);
+    }
+    find_on_path("gardend", &std::env::var_os("PATH").unwrap_or_default())
 }
 
 /// Pure discovery logic. Resolution order:
@@ -669,6 +741,21 @@ mod tests {
         let record = Record::parse(json).expect("a record without `token` must parse");
         assert_eq!(record.port, 8086);
         assert_eq!(record.token, None);
+    }
+
+    // ---- the port for an engine this client starts ----
+
+    #[test]
+    fn a_given_port_is_used_as_is() {
+        assert_eq!(choose_start_port(Some(4321), |_| true), 4321);
+        assert_eq!(choose_start_port(Some(0), |_| true), 0);
+    }
+
+    #[test]
+    fn unset_port_is_7674_when_free_else_os_assigned() {
+        // No real socket is touched: the probe is injected.
+        assert_eq!(choose_start_port(None, |p| p == ENGINE_DEFAULT_PORT), 7674);
+        assert_eq!(choose_start_port(None, |_| false), 0);
     }
 
     // ---- which credential to send ----

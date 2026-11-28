@@ -8,24 +8,33 @@
   attaches to it with the owner key from `<home>/selfhost-key.json`. If none
   does, it starts `gardend serve --profile <home> --port <port>` in the
   background and attaches; that engine keeps running after sophia-mcp exits.
+  Without `--local-port` it gets port 7674 if nothing listens there, else an
+  OS-assigned port.
   Two clients starting together end up on the same engine.
 - **The discovery record is the engine's.** sophia-mcp no longer deletes
   `<home>/loopback.json` before starting (it used to, even while an engine
   was using it). A stale record is replaced by the next engine.
 - **The home moved.** It is now `--profile-dir`, else `SOPHIA_HOME`, else the
   older `SOPHIA_MCP_PROFILE_DIR` / `GARDEN_PROFILE_DIR`, else `~/sophia` if it
-  exists, else the engine's default profile if it exists, else `~/sophia`. The
-  old default `~/.sophia-mcp/profile` is no longer used unless you name it;
-  to keep using it, set `SOPHIA_HOME=~/.sophia-mcp/profile`.
+  exists, else the engine's default profile if it exists, else the old
+  default `~/.sophia-mcp/profile` if it exists, else `~/sophia`. Existing
+  0.6 users therefore keep their data without setting anything.
   `sophia-mcp home [--json]` prints the home and the rule that chose it.
 - **`--ephemeral`** keeps the old private engine for those who want it. It is
   now stopped with SIGTERM, a short wait, then a kill (it used to be killed
   outright, which orphaned the services it supervised), and it refuses a home
   an engine already serves.
-- **New env names:** `SOPHIA_HOME`, `SOPHIA_URL` (for `--backend`) and
+- **New env names:** `SOPHIA_HOME`, `SOPHIA_DOOR` (for `--backend`) and
   `SOPHIA_TOKEN` (for `--token`). The older names still work; the new ones win.
+- **`sophia`, a second binary** (version 0 of the verbs): `sophia up`, `down`,
+  `status`, `call <tool> '<json>'`, `doctor`, `home`, and `sophia mcp` (which
+  is exactly `sophia-mcp`). Every verb takes `--json`; exit codes are 0 done,
+  1 failed, 2 usage. Release tarballs carry both binaries.
 - The resolver, the record reader and the liveness test live in a small new
-  crate in this repository, `sophia-home` (serde and serde_json only).
+  crate in this repository, `sophia-home` (serde and serde_json only). The
+  record reader also reads `engineVersion`, `storageFormat` and
+  `engineCommit` when a newer engine writes them.
+- Releases build macOS on `macos-15` (`macos-14` runners were retired).
 
 ## 0.6.2 — 2026-10-12
 

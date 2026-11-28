@@ -39,6 +39,30 @@ a `SHA256SUMS` file:
 curl -fsSLO https://github.com/sophia-labs/sophia-mcp/releases/latest/download/sophia-mcp-vX.Y.Z-aarch64-apple-darwin.tar.gz
 ```
 
+## The `sophia` command
+
+The same package builds a second binary, `sophia`, for a person (not an
+agent) to run their Sophia. `sophia mcp` is exactly `sophia-mcp`, with the
+same flags; `sophia-mcp` keeps working unchanged.
+
+```bash
+sophia up          # attach to (or start) the home's engine; print the browser link
+sophia status      # home, engine pid/port/version, number of graphs
+sophia call list_graphs '{}'                         # one MCP tool call
+sophia call create_graph '{"graph_id":"notes","title":"Notes"}'
+sophia down        # stop the engine serving this home (SIGTERM, up to 20 s)
+sophia doctor      # problems, each with a one-line fix
+sophia home        # which home, and why
+sophia mcp         # serve MCP over stdio for an agent
+```
+
+Every verb takes `--json` (one JSON object on stdout) and `--profile-dir`.
+Exit codes: 0 done, 1 failed (a tool error, an error-level doctor finding, an
+engine that would not stop), 2 usage. `down` only signals the pid in a live
+discovery record, and on Linux only when that process holds the home's
+`.lock`. `scripts/sophia-session.sh` runs a whole session against a real
+engine (`SOPHIA_TEST_GARDEND=/path/to/gardend`).
+
 ---
 
 ## Updating
@@ -96,7 +120,12 @@ older names `SOPHIA_MCP_PROFILE_DIR` and `GARDEN_PROFILE_DIR`; `~/sophia` if
 it exists; the engine's own default profile if it exists
 (`~/.local/share/sophia` or `$XDG_DATA_HOME/sophia` on Linux,
 `~/Library/Application Support/Sophia` on macOS, `%LOCALAPPDATA%\Sophia` on
-Windows); otherwise `~/sophia`.
+Windows); `~/.sophia-mcp/profile` if it exists (the sophia-mcp default before
+0.7); otherwise `~/sophia`.
+
+**The port**, for an engine sophia-mcp starts: `--local-port` if given, else
+7674 (the engine's usual port) if nothing listens there, else an
+OS-assigned one. An engine that is already running keeps its port.
 
 ```bash
 sophia-mcp home          # the directory, and the rule that chose it
@@ -457,7 +486,7 @@ Every flag has an env var twin. Where two names are listed, the first wins.
 
 | Flag | Env | Default | Meaning |
 |---|---|---|---|
-| `--backend` | `SOPHIA_URL` (or `SOPHIA_MCP_BACKEND`) | `local` | `local`, or a backend URL |
+| `--backend` | `SOPHIA_DOOR` (or `SOPHIA_MCP_BACKEND`) | `local` | `local`, or a backend URL |
 | `--token` | `SOPHIA_TOKEN` (or `SOPHIA_MCP_TOKEN`) | — | bearer token for REMOTE. **Prefer the env var** — a token on the command line is visible to anyone who can list this machine's processes for as long as sophia-mcp runs |
 | `--header` | `SOPHIA_MCP_HEADERS` | — | extra header for a REMOTE backend, `'Name: value'` (repeatable; env is one per line or `;`-separated); sent to the backend only, values never logged |
 | `--cf-access-client-id` | `CF_ACCESS_CLIENT_ID` | — | Cloudflare Access service-token Client ID, sent as `CF-Access-Client-Id` (see *Behind Cloudflare Access*) |
@@ -477,7 +506,7 @@ Every flag has an env var twin. Where two names are listed, the first wins.
 | `--profile-dir` | `SOPHIA_HOME` (or `SOPHIA_MCP_PROFILE_DIR`, `GARDEN_PROFILE_DIR`) | see *The home* | LOCAL: the Sophia home (the engine's profile directory) |
 | `--ephemeral` | — | off | LOCAL: a private engine stopped when this client exits |
 | `--garden-bin` | `SOPHIA_MCP_GARDEN_BIN` | auto-discover | LOCAL `gardend` path |
-| `--local-port` | `SOPHIA_MCP_LOCAL_PORT` | `0` (OS-assigned) | LOCAL: port for an engine this client starts (ignored when attaching) |
+| `--local-port` | `SOPHIA_MCP_LOCAL_PORT` | 7674 if free, else OS-assigned | LOCAL: port for an engine this client starts (`0` = OS-assigned; ignored when attaching) |
 | `--local-health-timeout` | `SOPHIA_MCP_LOCAL_HEALTH_TIMEOUT` | `30` | seconds to wait for a LOCAL engine to come up |
 | `--sub` | `SOPHIA_MCP_SUBS` | — | mount a sub-MCP, `<prefix>=<url>` (repeatable; env is comma-separated) |
 | `--sub-token` | `SOPHIA_MCP_SUB_TOKENS` | — | bearer for one sub, `<prefix>=<token>` (repeatable; env is comma-separated) |
@@ -565,7 +594,10 @@ Claude Code ──stdio JSON-RPC──▶ sophia-mcp ──HTTP JSON-RPC──�
 
 ```
 src/
-  main.rs              CLI entry → build backend → serve stdio
+  main.rs              the sophia-mcp binary (thin: parse, then app::run)
+  app.rs               build backend → serve stdio (shared with `sophia mcp`)
+  bin/sophia.rs        the sophia binary (thin)
+  sophia/              its verbs: up, down, status, call, doctor (one module each)
   config.rs            clap CLI + env config
   mcp.rs               JSON-RPC 2.0 wire types + MCP method/error constants
   server.rs            stdio MCP loop (agent-facing): initialize/tools/list/tools/call
@@ -585,6 +617,9 @@ tests/
                        refusals against real HTTP listeners on 127.0.0.1
   local_home.rs        attach-or-start against a REAL gardend (set SOPHIA_TEST_GARDEND;
                        skipped without it)
+  sophia_cli.rs        the sophia binary; its lifecycle test needs SOPHIA_TEST_GARDEND
+scripts/
+  sophia-session.sh    one scripted sophia session against a real engine
 crates/sophia-home/    the home resolver, discovery record, liveness test, owner key
 ```
 
