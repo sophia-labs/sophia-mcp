@@ -46,10 +46,6 @@
       "fixedIn": "sophia >= 9ffdd2e",
       "what": "`sophia uninstall` leaves ~/.cache/sophia-mcp/update-check.json"
     },
-    "unproven-verb": {
-      "status": "open",
-      "what": "a `sophia commands` verb whose `proofs` list is empty"
-    },
     "door-services": {
       "status": "fixed",
       "fixedIn": "engine >= fcfe1ea",
@@ -57,7 +53,7 @@
     },
     "new-note-race": {
       "status": "open",
-      "what": "web UI (release 0.1.4): a new note is created with MCP source_push, the app then GETs /documents/<graph>/<doc>/blob before the engine can serve it, gets 404, shows 'Deleted remotely' and never opens the note's socket; load-dependent (conformance/web/repro-new-note.mjs)"
+      "what": "web UI (release 0.1.4): a new note is created with MCP source_push, the app then GETs /documents/<graph>/<doc>/blob before the engine can serve it, gets 404, shows 'Deleted remotely' and never opens the note's socket; load-dependent (conformance/web/repro-new-note.mjs). The board's web journey runs the released 0.1.4 UI, so these rows pass or fail with machine load: an unexpected pass is not news. web[fixed-ui] (--ui-dir) runs the same journey against the fixed UI, unlabelled."
     },
     "travel-lossy": {
       "status": "open",

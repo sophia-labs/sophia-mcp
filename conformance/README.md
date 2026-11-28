@@ -211,7 +211,7 @@ This suite reads `sophia commands --json` (schema `sophia.commands/1`). Without 
 The checks:
 - `manifest-parses-with-schema`
 - `every-proof-names-a-passing-check`
-- `every-verb-has-a-proof`: carries the open label `unproven-verb`, with the count.
+- `every-verb-has-a-proof`: a standing rule with no label. It fails the moment any verb lacks a proof.
 - `help-names-exactly-the-manifest-verbs`: `sophia --help` and each group's `--help`.
 - `json-verbs-print-json`: runs only the verbs in `SAFE_JSON_VERBS`, which neither start nor change anything in an empty HOME: `home`, `status`, `doctor`, `door ls`, `logs`.
 

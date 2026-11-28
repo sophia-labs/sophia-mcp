@@ -84,8 +84,10 @@ export async function runCommands(ctx) {
     });
 
     const unproven = cmds.filter((c) => !c.proofs?.length).map(id);
-    await t.check('every-verb-has-a-proof', { known: 'unproven-verb' }, () => {
+    // A standing rule, not a defect label: the row fails, unlabelled, the moment any verb lacks a proof.
+    await t.check('every-verb-has-a-proof', {}, () => {
       ensure(!unproven.length, `${unproven.length} verbs with no proofs: ${unproven.join(', ')}`);
+      return `${cmds.length} verbs, each names a proof`;
     });
 
     await t.check('help-names-exactly-the-manifest-verbs', {}, async () => {
