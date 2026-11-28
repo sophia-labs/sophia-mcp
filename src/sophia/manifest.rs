@@ -71,7 +71,7 @@ pub const COMMANDS: &[Spec] = &[
     },
     Spec {
         path: &["doc", "read"],
-        summary: "Print a document (markdown, or --format xml) and nothing else; --at <snapshot> prints that snapshot (markdown only: the engine offers no other format for one)",
+        summary: "Print a document (markdown, or --format xml) and nothing else; --at <snapshot> prints that snapshot (--format xml where the engine sends the stored document, else exit 3)",
         hosts: LD,
         json: true,
         exit_codes: C0134,
@@ -155,7 +155,7 @@ pub const COMMANDS: &[Spec] = &[
     },
     Spec {
         path: &["doc", "restore"],
-        summary: "Write a snapshot's content back as a new revision (history is kept; markdown, so block ids change). Without --yes: a preview with its revision and the confirming command, exit 2; --yes --revision <n> writes only while the note is still at n; --yes alone only replaces an empty note",
+        summary: "Write a snapshot back as a new revision (history is kept): its stored XML where the engine sends it (block ids and formatting kept), else markdown (block ids change); `route` says which. Without --yes: a preview with its revision and the confirming command, exit 2; --yes --revision <n> writes only while the note is still at n; --yes alone only replaces an empty note",
         hosts: LD,
         json: true,
         exit_codes: C0134,
