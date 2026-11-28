@@ -34,7 +34,7 @@ A demonstration on a target reads one of:
 - `not run`
 - `no check yet`
 
-Today, 1, 2, 3, 4, 5 and 8 have laptop checks; 6 has declared hosted skips only; 7 and 9 to 15 have no check yet.
+Today, 1, 2, 3, 4, 5, 7, 8 and 10 have laptop checks; 3, 4, 6, 8 and 10 also name `cf-local` rows (6 has declared hosted skips only); 9 and 11 to 15 have no check yet.
 
 ## home suite (`home/suite.mjs`, tag `local`, about 2.5 s once fixed, about 12 s on 0.6.2)
 
@@ -563,7 +563,9 @@ On every push and pull request the workflow runs three jobs:
   - the finished binary, keyed on the commit, so a second run of the same commit skips the build entirely;
   - cargo registry plus target, keyed on the commit and `Cargo.lock`.
 - **`built engine, only open reds allowed`**: `prove.mjs --allow-open-red`. Red on an `open` label passes; red on a `fixed` label, a harness ERROR, or an unlabelled red fails the job.
-- **`released engine, known reds allowed`**: the newest prebuilt engine on `main-latest` (`GARDEND_SHA`, checked against its `.sha256`), run with `prove.mjs --allow-known-red`.
+- **`released engine, known reds allowed`**: the newest prebuilt engine on `main-latest` (`GARDEND_SHA`, checked against its `.sha256`), run with `prove.mjs --only home,engine,door,cli,ride,web,fresh,travel,verbs --allow-known-red`. The commands suite is left out there: its proofs are judged on the built engine, where every verb's proofs must pass.
+
+Neither job has the chat inputs, the release archive or the vehicle client, so the suites that need them run as a skip (in the built-engine job the chat suite still runs the `grapevine-*` rows that need only the engine and `sophia`). Run the full board locally with every input to see those.
 
 Both prove jobs upload their JSON lines.
 
