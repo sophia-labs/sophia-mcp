@@ -349,7 +349,8 @@ Rows, from what the run saw:
 - `chat-supervisor-restarts-matrix`, `-grapevine` and `-compute`: after a SIGKILL there is a new pid, and the Agent answers again.
 - `chat-leaves-nothing-running`
 
-`sophia grapevine setup | status | off`, driven as a person would, in throwaway homes (scenario `grapevine`):
+`sophia grapevine setup | status | off`, driven as a person would, in throwaway homes (scenario `grapevine`). The verbs go only through the engine's control-plane service calls (`service_enable`, `service_disable`, `service_env_set`, `service_settings`; gardend >= 50cd76d) and write no engine file. The suite asks a probe engine's control plane whether it lists them, and judges by that:
+- `grapevine-on-an-engine-without-service-calls-says-too-old`: on an engine without them (0.1.4, 7f57b32), all three verbs exit 1 saying the engine is too old for `sophia grapevine`, and no services setting is placed. It skips on newer engines. Every other row below skips on such an engine, saying why.
 - `grapevine-not-installed-exits-3`: with no matrix and grapevine service folders, all three verbs exit 3 saying local chat is not installed, and nothing is placed. It needs only `--engine` and `--sophia`.
 - The rest need the chat inputs. One home has Compute, a home path deep enough that the chat socket would not fit inside the profile, and a dummy `OPENROUTER_API_KEY` set by name in `services.env`:
   - `grapevine-setup-asks-consent-before-anything`: exit 2, nothing made.
@@ -360,6 +361,7 @@ Rows, from what the run saw:
   - `grapevine-setup-checks-the-model-key-by-name-only`: `.modelKeySet` is true, and the key's value is in no command's output.
   - `grapevine-setup-never-prints-the-password`
   - `grapevine-under-a-long-home-path`
+  - `grapevine-settings-on-disk-unchanged-by-the-service-calls`: after setup, the matrix, grapevine and choreograph `.autostart` files read "on", `grapevine.grant.json` names the grant and the graph `grapevine`, and `matrix.env` holds the client port; after off, the three read "off" and the grant file is gone. Every one is mode 600: what `gardend service ...` writes.
 - A second home without Compute: `grapevine-setup-without-compute-says-the-reply`.
 
 No demonstration covers local Matrix chat, so these rows are unmapped. Ten (one ride suite on both chat hosts) is the vehicle client's chat host, not this.

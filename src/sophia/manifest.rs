@@ -559,6 +559,7 @@ pub const COMMANDS: &[Spec] = &[
             "chat/grapevine-setup-never-prints-the-password",
             "chat/grapevine-setup-without-compute-says-the-reply",
             "chat/grapevine-under-a-long-home-path",
+            "chat/grapevine-settings-on-disk-unchanged-by-the-service-calls",
             "chat/grapevine-not-installed-exits-3",
         ],
         example: "sophia grapevine setup --allow-grapevine --client-port 8010",
@@ -583,6 +584,7 @@ pub const COMMANDS: &[Spec] = &[
         exit_codes: C0134,
         proofs: &[
             "chat/grapevine-off-stops-all-and-leaves-nothing-running",
+            "chat/grapevine-settings-on-disk-unchanged-by-the-service-calls",
             "chat/grapevine-not-installed-exits-3",
         ],
         example: "sophia grapevine off",

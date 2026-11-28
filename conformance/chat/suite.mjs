@@ -92,7 +92,8 @@ const tree = (d) => { const out = []; const walk = (x) => { for (const e of fs.r
 async function grapevineVerbs(ctx, suite, { compute, ready }) {
   const NAMES = ['grapevine-setup-asks-consent-before-anything', 'grapevine-setup-says-the-name-is-forever-before-the-first-start', 'grapevine-setup-answers-a-mention-in-the-thread',
     'grapevine-setup-checks-the-model-key-by-name-only', 'grapevine-setup-never-prints-the-password', 'grapevine-status-shows-services-room-and-reply',
-    'grapevine-off-stops-all-and-leaves-nothing-running', 'grapevine-under-a-long-home-path', 'grapevine-setup-without-compute-says-the-reply'];
+    'grapevine-off-stops-all-and-leaves-nothing-running', 'grapevine-under-a-long-home-path', 'grapevine-setup-without-compute-says-the-reply',
+    'grapevine-settings-on-disk-unchanged-by-the-service-calls'];
   const root = makeRoot('sophia-gv-');
   try {
     const lay = (dir, withCompute) => {
@@ -118,10 +119,41 @@ async function grapevineVerbs(ctx, suite, { compute, ready }) {
       return { dir, home, profile: path.join(home, 'sophia'), env, go, outputs };
     };
 
+    // What the engine offers, as the CLI asks it: the control plane's service calls (gardend >= 50cd76d). Without
+    // them `sophia grapevine` refuses before anything else, so the rows that drive it say why they cannot run.
+    const CALLS = ['service_enable', 'service_disable', 'service_env_set', 'service_settings'];
+    let lacks;
+    if (ctx.engine && ctx.sophia) {
+      const p = await person('probe', null, false);
+      const up = await p.go(['up', '--json']);
+      const rec = readJson(path.join(p.profile, 'loopback.json')), key = readJson(path.join(p.profile, 'selfhost-key.json'))?.key;
+      const tl = rec ? await fetch(`http://127.0.0.1:${rec.port}/control/mcp`, { method: 'POST', headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }) }).then((r) => r.text()).catch(() => '') : '';
+      await p.go(['down', '--json']);
+      if (!rec) throw new Error(`sophia up for the probe: ${said(up)}`);
+      const missing = CALLS.filter((c) => !tl.includes(`"${c}"`));
+      lacks = missing.length ? `this engine has no ${missing.join(', ')} on its control plane (it predates 50cd76d), so \`sophia grapevine\` refuses on it: see grapevine-on-an-engine-without-service-calls-says-too-old` : '';
+    }
+
     // Not installed: no matrix and grapevine service folders. Needs only the engine and sophia.
     await suite.scenario('grapevine', async (t) => {
+      await t.check('grapevine-on-an-engine-without-service-calls-says-too-old', {}, async () => {
+        if (!ctx.engine || !ctx.sophia) skip('needs --engine and --sophia');
+        if (!lacks) skip(`this engine offers ${CALLS.join(', ')}: see grapevine-not-installed-exits-3 and the setup rows`);
+        // Installed, when the chat inputs are here; else the bare services folder (the refusal comes first either way).
+        const p = await person('too-old', ready ? true : null, false);
+        const before = tree(p.home);
+        const rs = [];
+        for (const v of [['setup', '--allow-grapevine'], ['status'], ['off']]) rs.push([v[0], await p.go(['grapevine', ...v])]);
+        await p.go(['down', '--json']);
+        const bad = rs.filter(([, r]) => r.code !== 1 || !/too old for `sophia grapevine`/.test(r.stdout + r.stderr));
+        ensure(!bad.length, bad.map(([v, r]) => `grapevine ${v}: ${said(r)}`).join('; '));
+        const added = tree(p.home).split('\n').filter((x) => x && !before.split('\n').includes(x));
+        ensure(!added.some((x) => /^sophia\/services(\/|$)/.test(x)), `files placed: ${added.filter((x) => /services/.test(x)).slice(0, 4).join(', ')}`);
+        return `setup, status and off: exit 1, "${(rs[0][1].stdout + rs[0][1].stderr).trim().split('\n').slice(-1)[0].replace(/^.*?this engine/, 'this engine').slice(0, 110)}"; no services settings placed`;
+      });
       await t.check('grapevine-not-installed-exits-3', {}, async () => {
         if (!ctx.engine || !ctx.sophia) skip('needs --engine and --sophia');
+        if (lacks) skip(lacks);
         const p = await person('not-installed', null, false);
         const before = tree(p.home);
         const rs = [];
@@ -133,7 +165,7 @@ async function grapevineVerbs(ctx, suite, { compute, ready }) {
         ensure(!after.some((x) => /services\//.test(x)), `files placed: ${after.filter((x) => /services/.test(x)).slice(0, 4).join(', ')}`);
         return `setup, status and off: exit 3, "${(rs[0][1].stdout + rs[0][1].stderr).trim().split('\n')[0].slice(0, 90)}"`;
       });
-      if (!ready || !ctx.sophia) { for (const n of NAMES) await t.skip(n, {}, ready ? 'needs --sophia' : 'needs --tuwunel, --grapevine, --python and the archive\'s Compute (see chat-suite)'); return; }
+      if (!ready || !ctx.sophia || lacks) { for (const n of NAMES) await t.skip(n, {}, lacks || (ready ? 'needs --sophia' : 'needs --tuwunel, --grapevine, --python and the archive\'s Compute (see chat-suite)')); return; }
 
       // The person with Compute, under a long home path, with a dummy model key set by name.
       const p = await person('owner', true, true);
@@ -165,6 +197,11 @@ async function grapevineVerbs(ctx, suite, { compute, ready }) {
         ensure(asked.reply === MOCK_OUTPUT, `the reply reads ${JSON.stringify(asked.reply).slice(0, 100)} (the mock model says "${MOCK_OUTPUT}")`);
         return `${asked.agent} answered in the thread: "${asked.reply}"`;
       });
+      // The settings the service calls leave on disk, as `gardend service ...` writes them.
+      const settingsOf = () => { const d = path.join(p.profile, 'services'); const out = {};
+        for (const f of ['matrix.autostart', 'grapevine.autostart', 'choreograph.autostart', 'grapevine.grant.json', 'matrix.env']) { const x = path.join(d, f); out[f] = fs.existsSync(x) ? { text: fs.readFileSync(x, 'utf8'), mode: (fs.statSync(x).mode & 0o777).toString(8) } : null; }
+        return out; };
+      const afterSetup = settingsOf();
       const st = await p.go(['grapevine', 'status']);
       const sj = await p.go(['grapevine', 'status', '--json']);
       const status = parse(sj.stdout);
@@ -188,6 +225,23 @@ async function grapevineVerbs(ctx, suite, { compute, ready }) {
         ensure(/stays on disk/i.test(off.stdout), `off does not list what stays on disk: ${off.stdout.trim().slice(0, 120)}`);
         ensure(!left.length, `still running: ${left.map((x) => `${x.pid} ${(x.cmd || []).join(' ').slice(0, 60)}`).join('; ')}`);
         return 'exit 0; the three services stopped, the grant withdrawn, what stays on disk listed; nothing running';
+      });
+      const afterOff = settingsOf();
+      await t.check('grapevine-settings-on-disk-unchanged-by-the-service-calls', {}, () => {
+        ensure(setup.code === 0 && off.code === 0, `cannot judge: setup ${said(setup)}; off ${said(off)}`);
+        const bad = [];
+        for (const id of ['matrix', 'grapevine', 'choreograph']) {
+          if (afterSetup[`${id}.autostart`]?.text !== 'on\n') bad.push(`after setup ${id}.autostart ${JSON.stringify(afterSetup[`${id}.autostart`]?.text)}`);
+          if (afterOff[`${id}.autostart`]?.text !== 'off\n') bad.push(`after off ${id}.autostart ${JSON.stringify(afterOff[`${id}.autostart`]?.text)}`);
+        }
+        const g = parse(afterSetup['grapevine.grant.json']?.text ?? '');
+        if (g?.grant !== 'grapevine' || JSON.stringify(g?.graphs) !== '["grapevine"]') bad.push(`after setup grapevine.grant.json ${JSON.stringify(afterSetup['grapevine.grant.json']?.text)}`);
+        if (!/^MATRIX_CLIENT_PORT=\d+$/m.test(afterSetup['matrix.env']?.text ?? '')) bad.push(`after setup matrix.env holds no MATRIX_CLIENT_PORT line`);
+        if (afterOff['grapevine.grant.json']) bad.push('after off grapevine.grant.json is still there');
+        const modes = [...Object.entries(afterSetup), ...Object.entries(afterOff)].filter(([, v]) => v && v.mode !== '600').map(([f, v]) => `${f} ${v.mode}`);
+        if (modes.length) bad.push(`not mode 600: ${modes.join(', ')}`);
+        ensure(!bad.length, bad.join('; '));
+        return 'after setup: matrix, grapevine and choreograph .autostart "on", grapevine.grant.json {grapevine, [grapevine]}, matrix.env; after off: the three "off" and no grant file; every one mode 600';
       });
       await t.check('grapevine-setup-checks-the-model-key-by-name-only', {}, () => {
         const hits = p.outputs.filter((o) => o.includes(secret)).length;
