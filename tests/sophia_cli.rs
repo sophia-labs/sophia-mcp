@@ -946,7 +946,12 @@ fn graph_verbs_and_calls_through_a_door() {
         &e,
     );
     if grammar {
-        assert_eq!(code, 3, "not offered by this door: {v}");
+        // 3: this door's control plane offers no create. 4: it does, and the
+        // door's stored token (an editor) lacks graphs.write.
+        assert!(
+            code == 3 || code == 4,
+            "not offered by this door, or refused to an editor: {code} {v}"
+        );
         assert_eq!(run_json(&u, &["graph", "new", "other", "--json"], &e).0, 0);
     } else {
         // The engine's own tool at /mcp; an editor (member) token lacks

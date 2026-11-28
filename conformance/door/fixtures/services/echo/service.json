@@ -7,5 +7,6 @@
 	"healthPath": "/health",
 	"proxyMount": "/services/echo",
 	"autostart": true,
+	"memberAccess": "all",
 	"env": []
 }

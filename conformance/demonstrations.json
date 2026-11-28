@@ -86,19 +86,58 @@
         "door/client-set-identity-headers-change-nothing",
         "door/revoked-token-fails-next-request",
         "cli/token-new-viewer",
-        "cli/token-revoke-takes-effect"
+        "cli/token-revoke-takes-effect",
+        "tokens/limited-token-rest-on-another-graph-403",
+        "tokens/limited-token-mcp-on-another-graph-32004",
+        "tokens/limited-token-lists-only-its-graphs",
+        "tokens/limited-token-me-capabilities-names-its-graphs",
+        "tokens/limited-token-service-path-of-another-graph-403",
+        "tokens/limited-token-workspace-room-of-another-graph-refused",
+        "tokens/limited-token-bare-mcp-tools-leak-nothing",
+        "tokens/expired-token-401",
+        "tokens/api-keys-mint-returns-the-secret-once",
+        "tokens/api-keys-list-never-shows-a-secret",
+        "tokens/api-keys-revoke-then-401",
+        "tokens/api-keys-delete-unknown-404",
+        "tokens/api-keys-member-token-403"
       ],
       "cf-local": [
         "door/viewer-reads-document",
         "door/viewer-write-refused",
         "door/client-set-identity-headers-change-nothing",
-        "door/revoked-token-fails-next-request"
+        "door/revoked-token-fails-next-request",
+        "tokens/limited-token-rest-on-another-graph-403",
+        "tokens/limited-token-mcp-on-another-graph-32004",
+        "tokens/limited-token-lists-only-its-graphs",
+        "tokens/limited-token-me-capabilities-names-its-graphs",
+        "tokens/limited-token-service-path-of-another-graph-403",
+        "tokens/limited-token-workspace-room-of-another-graph-refused",
+        "tokens/limited-token-bare-mcp-tools-leak-nothing",
+        "tokens/expired-token-401",
+        "tokens/api-keys-mint-returns-the-secret-once",
+        "tokens/api-keys-list-never-shows-a-secret",
+        "tokens/api-keys-revoke-then-401",
+        "tokens/api-keys-delete-unknown-404",
+        "tokens/api-keys-member-token-403"
       ],
       "cf-real": [
         "door/viewer-reads-document",
         "door/viewer-write-refused",
         "door/client-set-identity-headers-change-nothing",
-        "door/revoked-token-fails-next-request"
+        "door/revoked-token-fails-next-request",
+        "tokens/limited-token-rest-on-another-graph-403",
+        "tokens/limited-token-mcp-on-another-graph-32004",
+        "tokens/limited-token-lists-only-its-graphs",
+        "tokens/limited-token-me-capabilities-names-its-graphs",
+        "tokens/limited-token-service-path-of-another-graph-403",
+        "tokens/limited-token-workspace-room-of-another-graph-refused",
+        "tokens/limited-token-bare-mcp-tools-leak-nothing",
+        "tokens/expired-token-401",
+        "tokens/api-keys-mint-returns-the-secret-once",
+        "tokens/api-keys-list-never-shows-a-secret",
+        "tokens/api-keys-revoke-then-401",
+        "tokens/api-keys-delete-unknown-404",
+        "tokens/api-keys-member-token-403"
       ],
       "notCovered": [
         "the flow an agent itself uses to get a token (the harness or `sophia token new` mints it)"
@@ -119,7 +158,8 @@
         "door/cli-door-call-naming-another-graph-exits-4",
         "door/cli-door-viewer-reads",
         "door/cli-door-viewer-write-exits-4",
-        "door/cli-door-graph-new-exits-3-control-plane-offers-no-create",
+        "door/cli-door-graph-new-with-graphs-write-creates",
+        "door/cli-door-graph-new-with-a-member-token-exits-4",
         "door/cli-door-closed-pipe-exits-0",
         "door/cli-door-logout-then-graph-ls-fails-plainly",
         "ride/ride-through-the-door-address"
@@ -134,7 +174,8 @@
         "door/cli-door-call-naming-another-graph-exits-4",
         "door/cli-door-viewer-reads",
         "door/cli-door-viewer-write-exits-4",
-        "door/cli-door-graph-new-exits-3-control-plane-offers-no-create",
+        "door/cli-door-graph-new-with-graphs-write-creates",
+        "door/cli-door-graph-new-with-a-member-token-exits-4",
         "door/cli-door-closed-pipe-exits-0",
         "door/cli-door-logout-then-graph-ls-fails-plainly"
       ],
@@ -148,7 +189,8 @@
         "door/cli-door-call-naming-another-graph-exits-4",
         "door/cli-door-viewer-reads",
         "door/cli-door-viewer-write-exits-4",
-        "door/cli-door-graph-new-exits-3-control-plane-offers-no-create",
+        "door/cli-door-graph-new-with-graphs-write-creates",
+        "door/cli-door-graph-new-with-a-member-token-exits-4",
         "door/cli-door-closed-pipe-exits-0",
         "door/cli-door-logout-then-graph-ls-fails-plainly"
       ],
@@ -165,12 +207,21 @@
       "title": "kill -9 during an edit loses nothing confirmed",
       "laptop": [
         "home/confirmed-edit-survives-kill9",
-        "engine/kill9-leaves-record"
+        "engine/kill9-leaves-record",
+        "integrity/create-keeps-the-asked-identity-under-reads",
+        "integrity/acknowledged-create-blob-carries-the-identity",
+        "integrity/resent-acknowledged-create-keeps-content",
+        "integrity/resent-stuck-create-keeps-content",
+        "integrity/resent-applied-recreate-keeps-content",
+        "integrity/resent-stuck-recreate-keeps-content"
       ],
       "cf-local": [],
       "cf-real": [],
       "notCovered": [
-        "a kill during a stream of edits (the kill lands right after one confirmed write)"
+        "a kill during a stream of edits (the kill -9 row lands right after one confirmed write)",
+        "the browser's own offline queue: the integrity rows push creates over MCP as the app does, not through the app",
+        "a stuck create made by racing a fixed engine: the stuck-create row needs --old-engine to build the damage, and skips without it (CI's built-engine job has none)",
+        "updates and moves under a foreign identity: only creates, recreates and their re-sends are checked"
       ]
     },
     {
@@ -244,7 +295,13 @@
         "door/door-service-path-naming-another-graph-403",
         "door/door-service-path-without-a-graph-403",
         "door/door-service-event-stream-arrives-unbuffered",
-        "door/door-service-long-poll-waits"
+        "door/door-service-long-poll-waits",
+        "tokens/control-plane-offers-list-create-info",
+        "tokens/control-create-graph-answers-its-address",
+        "tokens/control-create-graph-member-32003",
+        "tokens/bound-upload-tool-refused-and-names-the-route",
+        "tokens/bound-upload-multipart-queues-a-job",
+        "tokens/record-instance-id-changes-on-restart"
       ],
       "cf-local": [
         "door/catalogue-lists-graphs",
@@ -265,7 +322,13 @@
         "door/door-service-path-naming-another-graph-403",
         "door/door-service-path-without-a-graph-403",
         "door/door-service-event-stream-arrives-unbuffered",
-        "door/door-service-long-poll-waits"
+        "door/door-service-long-poll-waits",
+        "tokens/control-plane-offers-list-create-info",
+        "tokens/control-create-graph-answers-its-address",
+        "tokens/control-create-graph-member-32003",
+        "tokens/bound-upload-tool-refused-and-names-the-route",
+        "tokens/bound-upload-multipart-queues-a-job",
+        "tokens/record-instance-id-changes-on-restart"
       ],
       "cf-real": [
         "door/catalogue-lists-graphs",
@@ -286,7 +349,13 @@
         "door/door-service-path-naming-another-graph-403",
         "door/door-service-path-without-a-graph-403",
         "door/door-service-event-stream-arrives-unbuffered",
-        "door/door-service-long-poll-waits"
+        "door/door-service-long-poll-waits",
+        "tokens/control-plane-offers-list-create-info",
+        "tokens/control-create-graph-answers-its-address",
+        "tokens/control-create-graph-member-32003",
+        "tokens/bound-upload-tool-refused-and-names-the-route",
+        "tokens/bound-upload-multipart-queues-a-job",
+        "tokens/record-instance-id-changes-on-restart"
       ],
       "notCovered": [
         "reaching it from another machine (that is demonstration 14)",
@@ -305,46 +374,19 @@
       "id": 10,
       "title": "one ride suite on both chat hosts",
       "laptop": [
-        "ride-host/a-bad-token-is-refused",
-        "ride-host/an-overlong-client-id-is-refused",
-        "ride-host/create-returns-session-and-id",
-        "ride-host/create-replays-the-same-request-id",
-        "ride-host/request-id-reused-with-another-body-conflicts",
-        "ride-host/create-without-a-graph-is-graph-required",
-        "ride-host/list-shows-the-created-session",
-        "ride-host/another-principal-does-not-list-it",
-        "ride-host/another-principal-cannot-read-it",
-        "ride-host/another-graphs-path-does-not-find-it",
-        "ride-host/a-command-without-the-lease-is-lease-required",
-        "ride-host/claim-then-command-is-accepted",
-        "ride-host/a-command-from-another-client-is-lease-held",
-        "ride-host/a-second-client-of-the-same-principal-takes-over",
-        "ride-host/the-replay-flag-is-where-documented-and-only-there",
-        "ride-host/a-short-lease-expires-and-a-command-then-needs-one",
-        "ride-host/lease-events-carry-the-documented-payloads",
-        "ride-host/events-from-zero-arrive-in-order-with-no-gaps",
-        "ride-host/since-n-replays-nothing-before-n-and-misses-nothing-after",
-        "ride-host/long-poll-returns-at-wait-ms-when-idle",
-        "ride-host/a-long-poll-without-wait-ms-returns-at-once",
-        "ride-host/rename-answers-the-summary",
-        "ride-host/long-poll-returns-early-when-an-event-lands",
-        "ride-host/event-stream-delivers-an-event-sent-after-it-opened",
-        "ride-host/event-stream-resumes-after-last-event-id",
-        "ride-host/a-chime-lands-pending-under-suggest",
-        "ride-host/the-driver-resolves-a-pending-chime",
-        "ride-host/a-chime-is-refused-while-the-room-observes",
-        "ride-host/a-no-model-host-refuses-text-as-model-unavailable",
-        "ride-host/release-frees-the-lease",
-        "ride-host/release-by-a-non-holder-is-lease-not-held",
-        "ride-host/an-unknown-session-is-not-found",
-        "ride-host/delete-removes-the-session"
+        "ride-host/*",
+        "ride-host[sqlite]/*",
+        "ride-durability[sqlite]/*"
       ],
-      "cf-local": [],
+      "cf-local": [
+        "ride-host[worker]/*",
+        "ride-durability[worker]/*"
+      ],
       "cf-real": [],
       "notCovered": [
-        "the real hosted conversation host is not exercised: the rows run the vehicle repo's ride-host suite against its reference host (built from the protocol document), not the engine's own chat service nor the hosted one",
-        "a model call: the suite sends no text turns (the reference host has no model)",
-        "both hosts in one run: one host at a time; cf-local and cf-real would name the hosted one"
+        "the real hosted conversation host is not exercised: the rows run the vehicle repo's ride-host suite against its reference host (memory, SQLite) and its Durable Object host under the local Workers runtime, not the engine's own chat service nor the deployed one",
+        "a model call: the suite sends no text turns",
+        "cf-real: the Durable Object host deployed on Cloudflare"
       ]
     },
     {

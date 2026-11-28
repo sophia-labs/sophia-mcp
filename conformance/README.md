@@ -136,7 +136,7 @@ The checks:
 - `cli-door-call-graph-writes-then-reads`
 - `cli-door-call-naming-another-graph-exits-4`
 - `cli-door-viewer-reads` and `cli-door-viewer-write-exits-4`: the viewer token is passed in `SOPHIA_TOKEN`.
-- `cli-door-graph-new-exits-3-control-plane-offers-no-create`
+- `cli-door-graph-new-with-graphs-write-creates` (a token holding `graphs.write` creates through the control plane, and a call at the new address answers) and `cli-door-graph-new-with-a-member-token-exits-4` (both under the label `control-create`, fixed in engine >= 33c8211)
 - `cli-door-closed-pipe-exits-0`: stdout is closed before the program writes.
 - `cli-door-logout-then-graph-ls-fails-plainly`: exit 1, with no panic or backtrace.
 
@@ -260,11 +260,24 @@ Small checks for the verbs no other suite proves:
 
 ## ride-host (`ride/host.mjs`; `--ride-suite-dir <vehicle>/conformance/ride-host`)
 
-This runs the vehicle repo's own ride-host suite (`run.mjs`) against its reference host (`reference-host/serve.mjs`). The host is started on a free port with two tokens and stopped afterwards. The rows are folded into the board unchanged under the suite name `ride-host`, and they map to demonstration 10.
+This runs the vehicle repo's own ride-host suite (`run.mjs`, 33 checks) against each host it ships, and its crash test (`durability.mjs`) against the durable ones. The rows keep their own verdicts.
+
+The suites:
+- `ride-host`: the reference host in memory.
+- `ride-host[sqlite]`: the reference host on SQLite.
+- `ride-host[worker]`: the Durable Object host under the local Workers runtime (`wrangler dev --local`). Started in its own process group and stopped as a group. It runs only when `worker-host/node_modules` exists; otherwise it is a plain skip.
+- `ride-durability[sqlite]` and `ride-durability[worker]`: the crash test, with `--loops 5`.
+
+Demonstration 10 maps the memory and SQLite rows to the laptop column, and the worker rows to the `cf-local` column. These are the first rows that column can show. A column other than the run's target is judged only from rows that ran for it here. A ref ending in `/*` stands for every row of that suite.
 
 ## running time
 
-Each suite has its own temporary root, so its own homes and ports, and `freePort` never hands out the same port twice. `prove.mjs` therefore runs the suites concurrently: `--jobs 4` by default, or `--serial` for one at a time. Rows print in a fixed order whatever order the suites finish in. The commands suite runs last, on everyone's rows. The time line shows each suite, then the suites' wall time and the mode.
+Each suite (task) has its own temporary root, so its own homes and ports, and `freePort` never hands out the same port twice. `prove.mjs` runs the tasks concurrently: `--jobs 4` by default, or `--serial` for one at a time. Rows print in a fixed order whatever order the tasks finish in. The commands suite runs last, on everyone's rows. The time line shows each task, then the wall time and the mode.
+
+How the time is kept down:
+- The longest tasks start first: the worker ride host, travel, daily, fresh, web, cli.
+- The ride hosts are separate tasks. The worker host's suite and its crash test share one task, because two Workers runtimes at once do not start reliably on a loaded machine. The crash tests run with `--loops 2`; the row set is the same.
+- The daily rows run in concurrent groups on separate graphs, with their fixtures built once in the background.
 
 ## daily suite (`daily/suite.mjs`; needs `--sophia`)
 
@@ -294,6 +307,49 @@ The adversarial pass covers:
 - A tampered archive is refused, both binaries are unchanged, and nothing is left behind.
 
 The verbs suite also runs one MCP exchange (tools/list, then a list_graphs call) through `sophia mcp` and through `sophia-mcp`. Both must give identical answers.
+
+## integrity suite (`integrity/suite.mjs`; `--old-engine` optional)
+
+This suite makes a dozen `source_push` creates with a client-minted identity, reading the blob while each create is in flight. It checks:
+- `create-keeps-the-asked-identity-under-reads`: no read sees a foreign identity, and every push is applied.
+- `acknowledged-create-blob-carries-the-identity`: the blob carries the requested identity afterwards.
+- `resent-acknowledged-create-keeps-content`: a re-send of an acknowledged create keeps content written since.
+- `resent-stuck-create-keeps-content`: a create left stuck by `--old-engine` keeps its content after one re-send on the engine under test. Without `--old-engine` it skips.
+
+The labels are `create-identity-window` and `create-resend-wipes`, both fixed in engine >= e267925. The rows map to demonstration 5.
+
+## tokens suite (`tokens/suite.mjs`)
+
+This suite runs on its own engine, with the echo stand-in service. It checks the engine's round-5 claims.
+
+Graph-limited tokens (`token create --graph A`):
+- REST on another graph answers 403 "limited to the graphs A".
+- MCP on another graph answers -32004.
+- `list_graphs`, on `/mcp` and on `/control/mcp`, shows only A.
+- `/me/capabilities` answers `graphs: ["A"]` and `graphsLimited: true`.
+- A service path of B answers 403, bare and through the door.
+- The workspace room of B is refused; the room of A opens.
+- Five cross-graph tool probes at bare `/mcp` read nothing of B.
+
+Expiry: a token made with `--expires 2s` gets 401 "expired" after 3 s.
+
+`/me/api-keys`:
+- POST answers 201 with the secret.
+- GET never shows a secret.
+- DELETE then makes the key 401.
+- DELETE of an unknown id answers 404.
+- A member token gets 403.
+
+Control plane:
+- It offers `list_graphs`, `create_graph` and `graph_info`.
+- `create_graph` answers `address: /o/<owner>/g/<id>`, and a call there works.
+- A member token's `create_graph` answers -32003.
+
+Bound upload: `upload_artifact` at a bound address answers -32004 and names `/artifacts/G/upload`; the multipart route queues a job.
+
+Record: `instanceId` is a UUID that changes on restart.
+
+Mapping: the token rows go to demonstration 3; the control-plane, upload and record rows go to demonstration 8.
 
 ## known-defect labels (`known.json`)
 

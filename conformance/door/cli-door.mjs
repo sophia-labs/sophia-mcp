@@ -119,14 +119,25 @@ export async function cliDoorGroup(t, o, { base, ctl, graph }) {
     ensure(back.stdout.includes(content) && !back.stdout.includes('must not write'), 'the document changed');
   });
 
-  await t.check('cli-door-graph-new-exits-3-control-plane-offers-no-create', { known: 'D4' }, async () => {
-    const r = await go(['graph', 'new', `cli-door-new-${Date.now().toString(36)}`, '--door', name, '--json']);
-    const tl = await rpc(ctl, 'tools/list', {}, { token: o.roles.owner.token });
-    const tools = (tl.result?.tools || []).map((x) => x.name);
-    ensure(r.code === 3, `sophia graph new --door: ${said(r)} (expected exit 3, not offered by this door)`);
-    ensure(tl.status === 200, `POST /control/mcp tools/list: HTTP ${tl.status}`);
-    ensure(!tools.includes('create_graph'), `the control plane offers create_graph [${tools}]`);
-    return `control plane tools: [${tools.join(', ')}]`;
+  // Graph creation through a grammar door's control plane (engine >= 33c8211):
+  // a token holding graphs.write creates and the new address answers; a
+  // member token is refused (exit 4).
+  await t.check('cli-door-graph-new-with-graphs-write-creates', { known: 'control-create' }, async () => {
+    const owner = 'conf-owner';
+    ensure((await go(['door', 'add', owner, base, '--json'])).code === 0, 'door add conf-owner failed');
+    const li = await runIn(o.sophia, ['login', owner, '--json'], `${o.roles.owner.token}\n`, { env, cwd: root });
+    ensure(li.code === 0, `login with the owner key: ${said(li)}`);
+    const id = `cli-door-new-${Date.now().toString(36)}`;
+    const r = await go(['graph', 'new', id, '--door', owner, '--json']);
+    ensure(r.code === 0, `sophia graph new --door (owner key): ${said(r)}`);
+    const w = await go(['call', 'write_document', '--door', owner, '--graph', id, JSON.stringify({ document_id: 'first', content: 'made through the door', format: 'markdown' }), '--json']);
+    ensure(w.code === 0, `a call at the new graph's address: ${said(w)}`);
+    await go(['door', 'rm', owner, '--json']);
+    return `created ${id} ${parse(r.stdout)?.via ? `via ${parse(r.stdout).via}` : ''}; a write at its address answered`;
+  });
+  await t.check('cli-door-graph-new-with-a-member-token-exits-4', { known: 'control-create' }, async () => {
+    const r = await go(['graph', 'new', `cli-door-member-${Date.now().toString(36)}`, '--door', name, '--json']);
+    ensure(r.code === 4, `sophia graph new --door with a member token: ${said(r)} (expected exit 4)`);
   });
 
   await t.check('cli-door-closed-pipe-exits-0', { known: 'D4' }, async () => {
