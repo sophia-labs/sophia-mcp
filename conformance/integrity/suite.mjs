@@ -118,6 +118,55 @@ export async function runIntegrity(ctx) {
         return `damaged with the older engine; re-send receipt ${receipt(again)}; content kept`;
       } finally { await ne.eng.stop(); }
     });
+    // ---- recreate: an applied recreate re-sent is a duplicate; a stuck one re-sent keeps the content.
+    await t.check('resent-applied-recreate-keeps-content', {}, async () => {
+      const re = await open(ctx.engine, path.join(root, 'recreate'), path.join(root, 'recreate', 'profile'), 'engine');
+      try {
+        await re.call('create_graph', { graph_id: GRAPH, title: 'Garden' });
+        const g = (await re.call('source_pull', { graphId: GRAPH }))?.graphIncarnation;
+        const c = createOp(`doc-rc-${randomUUID().slice(0, 6)}`);
+        await re.call('source_push', { graphId: GRAPH, graphIncarnation: g, operations: [c] });
+        const rc = { kind: 'documentLifecycle', operationId: `int-r-${randomUUID()}`, action: 'recreate', documentId: c.documentId, title: c.documentId, expectedDocumentIncarnation: c.newDocumentIncarnation, newDocumentIncarnation: randomUUID() };
+        const p = await re.call('source_push', { graphId: GRAPH, graphIncarnation: g, operations: [rc] });
+        ensure(receipt(p) === 'applied', `setup: the recreate was not applied (${receipt(p)})`);
+        await re.call('write_document', { graphId: GRAPH, document_id: c.documentId, content: 'written after the recreate' });
+        const again = await re.call('source_push', { graphId: GRAPH, graphIncarnation: g, operations: [rc] });
+        const after = await re.content(c.documentId);
+        ensure(String(after).includes('written after the recreate'), `the re-sent recreate (receipt ${receipt(again)}) left ${JSON.stringify(after)}`);
+        return `re-send receipt ${receipt(again)}${again?.receipts?.[0]?.duplicate ? ' (duplicate)' : ''}; content kept`;
+      } finally { await re.eng.stop(); }
+    });
+    await t.check('resent-stuck-recreate-keeps-content', { known: 'recreate-resend-wipes' }, async () => {
+      if (!ctx.oldEngine || !fs.existsSync(ctx.oldEngine)) skip('no --old-engine given: a stuck recreate cannot be made by racing a fixed engine');
+      const droot = path.join(root, 'damage-recreate'), profile = path.join(droot, 'profile');
+      let o = await open(ctx.oldEngine, droot, profile, 'old');
+      await o.call('create_graph', { graph_id: GRAPH, title: 'Garden' });
+      const g = (await o.call('source_pull', { graphId: GRAPH }))?.graphIncarnation;
+      let rc, stuck = false;
+      for (let tries = 0; tries < 20 && !stuck; tries++) {
+        const c = createOp(`doc-rdmg-${randomUUID().slice(0, 6)}`);
+        await o.call('source_push', { graphId: GRAPH, graphIncarnation: g, operations: [c] });
+        rc = { kind: 'documentLifecycle', operationId: `int-rd-${randomUUID()}`, action: 'recreate', documentId: c.documentId, title: c.documentId, expectedDocumentIncarnation: c.newDocumentIncarnation, newDocumentIncarnation: randomUUID() };
+        let done = false;
+        const push = o.call('source_push', { graphId: GRAPH, graphIncarnation: g, operations: [rc] }).finally(() => { done = true; });
+        while (!done) await o.blob(rc.documentId);
+        const res = await push;
+        const b = await o.blob(rc.documentId);
+        if (!(res?.ok && receipt(res) === 'applied') && b.inc !== rc.newDocumentIncarnation) stuck = true;
+      }
+      if (!stuck) { await o.eng.stop(); skip('the --old-engine did not leave a stuck recreate in 20 tries (it may already be fixed)'); }
+      await o.call('write_document', { graphId: GRAPH, document_id: rc.documentId, content: 'written after the recreate' });
+      await o.eng.stop();
+      const ne = await open(ctx.engine, droot, profile, 'engine');
+      try {
+        const before = await ne.content(rc.documentId);
+        const again = await ne.call('source_push', { graphId: GRAPH, graphIncarnation: g, operations: [rc] });
+        const after = await ne.content(rc.documentId);
+        ensure(String(before).includes('written after the recreate'), `setup: the reopened document reads ${JSON.stringify(before)}`);
+        ensure(String(after).includes('written after the recreate'), `one re-send of the stuck recreate (receipt ${receipt(again)}) left the content ${JSON.stringify(after)}`);
+        return `damaged with the older engine; re-send receipt ${receipt(again)}; content kept`;
+      } finally { await ne.eng.stop(); }
+    });
   });
   await reap(root);
   if (ownRoot && !ctx.keep) fs.rmSync(root, { recursive: true, force: true });

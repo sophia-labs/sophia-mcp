@@ -211,7 +211,9 @@
         "integrity/create-keeps-the-asked-identity-under-reads",
         "integrity/acknowledged-create-blob-carries-the-identity",
         "integrity/resent-acknowledged-create-keeps-content",
-        "integrity/resent-stuck-create-keeps-content"
+        "integrity/resent-stuck-create-keeps-content",
+        "integrity/resent-applied-recreate-keeps-content",
+        "integrity/resent-stuck-recreate-keeps-content"
       ],
       "cf-local": [],
       "cf-real": [],
@@ -219,7 +221,7 @@
         "a kill during a stream of edits (the kill -9 row lands right after one confirmed write)",
         "the browser's own offline queue: the integrity rows push creates over MCP as the app does, not through the app",
         "a stuck create made by racing a fixed engine: the stuck-create row needs --old-engine to build the damage, and skips without it (CI's built-engine job has none)",
-        "updates and moves under a foreign identity: only creates and their re-sends are checked"
+        "updates and moves under a foreign identity: only creates, recreates and their re-sends are checked"
       ]
     },
     {

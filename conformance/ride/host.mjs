@@ -9,7 +9,7 @@
 //   ride-host[worker]      the Durable Object host under the local Workers runtime
 //                          (wrangler dev --local), when worker-host/node_modules exists
 //   ride-durability[sqlite], ride-durability[worker]   durability.mjs --host reference|worker
-// Rows keep run.mjs's and durability.mjs's own verdicts.
+// Rows keep run.mjs's and durability.mjs's own verdicts. Every host here is a no-model host, so run.mjs gets --no-model.
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -40,7 +40,7 @@ const waitPort = async (port, ms) => { for (const end = Date.now() + ms; Date.no
 /** Run run.mjs against a started host; fold the rows. */
 async function suiteAgainst(name, dir, root, env, base, ta, tb, stop, tags) {
   const out = path.join(root, `${name.replace(/\W+/g, '-')}.jsonl`);
-  const r = await run(process.execPath, [path.join(dir, 'run.mjs'), '--base', base, '--token', ta, '--token2', tb, '--graph', 'notes', '--json', out], { env, cwd: root, timeoutMs: 180000 });
+  const r = await run(process.execPath, [path.join(dir, 'run.mjs'), '--base', base, '--token', ta, '--token2', tb, '--graph', 'notes', '--no-model', '--json', out], { env, cwd: root, timeoutMs: 180000 });
   await stop();
   return fold(name, readRows(out), `run.mjs wrote no rows: exit ${r.code}; ${(r.stderr || r.stdout).trim().split('\n').slice(-1)[0]}`, tags);
 }

@@ -91,6 +91,11 @@
       "status": "fixed",
       "fixedIn": "engine >= e267925",
       "what": "every re-send of a stuck create re-ran the create's empty document.write, wiping content written since"
+    },
+    "recreate-resend-wipes": {
+      "status": "fixed",
+      "fixedIn": "engine >= 7dff886",
+      "what": "a re-sent stuck recreate deleted and rewrote the live document, wiping content written since"
     }
   }
 }
