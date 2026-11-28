@@ -458,7 +458,12 @@ pub const COMMANDS: &[Spec] = &[
         hosts: L,
         json: true,
         exit_codes: C0134,
-        proofs: &[],
+        proofs: &[
+            "travel/backup-while-the-engine-runs-exits-1-and-leaves-no-file",
+            "travel/backup-after-down-matches-its-printed-sha256",
+            "travel/backup-archive-holds-no-lock-or-log-files",
+            "travel/backup-through-a-door-exits-3",
+        ],
         example: "sophia graph backup notes --out notes.tar.gz --json",
     },
     Spec {
@@ -467,7 +472,19 @@ pub const COMMANDS: &[Spec] = &[
         hosts: L,
         json: true,
         exit_codes: C0134,
-        proofs: &[],
+        proofs: &[
+            "travel/restore-into-another-home",
+            "travel/restore-a-second-time-exits-1",
+            "travel/restore-as-another-id-exits-3",
+            "travel/restore-through-a-door-exits-3",
+            "travel/restore-of-an-archive-with-one-changed-byte-exits-1-and-places-nothing",
+            "travel/restore-of-a-newer-storage-format-exits-1-and-places-nothing",
+            "travel/backup-keeps-documents-folder-and-place",
+            "travel/backup-keeps-document-history",
+            "travel/backup-keeps-the-restore-point",
+            "travel/backup-keeps-the-artifact",
+            "travel/backup-keeps-created-at-and-block-ids",
+        ],
         example: "sophia graph restore notes.tar.gz --json",
     },
     Spec {
@@ -699,22 +716,25 @@ mod tests {
 
     #[test]
     fn help_comes_from_the_manifest() {
+        // A verb's help ends with "(unproven)" exactly when its manifest
+        // entry names no proof. Checked for every verb, so the test does
+        // not depend on any one verb staying unproven.
         let mut cmd = apply(super::super::SophiaCli::command());
-        let chat = cmd
-            .find_subcommand_mut("graph")
-            .unwrap()
-            .find_subcommand_mut("backup")
-            .unwrap();
-        assert!(
-            chat.get_about()
-                .unwrap()
-                .to_string()
-                .ends_with("(unproven)"),
-            "{:?}",
-            chat.get_about()
-        );
-        let up = cmd.find_subcommand_mut("up").unwrap();
-        assert!(!up.get_about().unwrap().to_string().contains("unproven"));
+        for spec in COMMANDS {
+            let mut at = &mut cmd;
+            for part in spec.path {
+                at = at
+                    .find_subcommand_mut(part)
+                    .unwrap_or_else(|| panic!("no subcommand {:?}", spec.path));
+            }
+            let about = at.get_about().map(|a| a.to_string()).unwrap_or_default();
+            assert_eq!(
+                about.ends_with("(unproven)"),
+                spec.proofs.is_empty(),
+                "{:?}: {about:?}",
+                spec.path
+            );
+        }
     }
 
     /// Every proof id names a check that exists in conformance/: the check
