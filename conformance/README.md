@@ -257,6 +257,8 @@ Small checks for the verbs no other suite proves:
 - `mcp home`: agrees with `home`.
 - `commands`: the text output names every manifest verb.
 - `skill`: SKILL.md has front matter and names every verb.
+- `chat`, `ride`: with no `vehicle` (PATH entries that hold one are removed), exit 3 and one line on stderr. A stand-in `vehicle` prints its arguments and environment and exits 7. Through a door logged in with a minted member token, `chat ... sessions --json` passes `sessions --json --graph <g>`, `SOPHIA_DOOR=<base>/o/<owner>/g/<g>` and the door's token as `SOPHIA_TOKEN`, removes `VEHICLE_GARDEND`, and returns 7. On the owner-key door `SOPHIA_HOME` is set and `SOPHIA_TOKEN` is not. `ride` prefixes `ride`.
+- `doctor --json` has `.vehicle`.
 
 ## ride-host (`ride/host.mjs`; `--ride-suite-dir <vehicle>/conformance/ride-host`)
 
@@ -320,9 +322,10 @@ Repair and pull, on notes that `--old-engine` left stuck. `prove.mjs` defaults t
 - `a-pull-does-not-wipe-a-note-with-a-stuck-create` (`pull-rewipes`, fixed in engine >= e267925). It runs first, before any push.
 - `repair-adopts-the-client-identity`: adopted, content kept, an update under the client's identity applied, one under the foreign identity refused.
 - `repair-does-not-adopt-a-named-identity`
+- `a-refused-repair-names-its-error-and-is-not-re-run`: the receipt of that refused create has `effectErrorCode` `stale_document_incarnation` and `effectRetryable` false, and a later pull and push leave the note alone. Label `refused-effect-unnamed`, fixed in engine >= 0b927f5. Only the receipt fields tell engines apart; on 9a20b5e the note is also left alone.
 - `repair-keeps-history-of-a-wiped-note`
 
-The three repair rows carry `stuck-create-repair`, fixed in engine >= 9a20b5e.
+The three other repair rows carry `stuck-create-repair`, fixed in engine >= 9a20b5e.
 
 Then `offline-pull-admits-what-the-bundle-carries`: 40 one-line notes and one `source_pull` (`pull-budget-counts-store`, fixed in engine >= 6d07207). On 0.1.4 the store passes the old 32 MiB line between 30 and 40 notes.
 
@@ -345,7 +348,7 @@ The rows:
 - A note emptied on purpose is not flagged.
 - `--ledger` names the adoption, and the default signal still flags the repaired note.
 
-On a second home that only 0.1.4 ever opened, "restore, then one pull" reads empty. That row is red under `pull-rewipes` and documents the order rule: upgrade first, then restore.
+`order-rule-on-0-1-4-a-restore-does-not-survive-a-pull`: on a second home that only 0.1.4 ever opened, a restored note reads empty after one pull. The row passes while that holds, carries no label, and fails if the restore ever survives, which would mean the rule no longer needs stating. The rule: upgrade the engine first, then restore.
 
 The rows map to demonstration 5.
 

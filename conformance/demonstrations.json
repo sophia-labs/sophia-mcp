@@ -217,6 +217,7 @@
         "integrity/a-pull-does-not-wipe-a-note-with-a-stuck-create",
         "integrity/repair-adopts-the-client-identity",
         "integrity/repair-does-not-adopt-a-named-identity",
+        "integrity/a-refused-repair-names-its-error-and-is-not-re-run",
         "integrity/repair-keeps-history-of-a-wiped-note",
         "integrity/offline-pull-admits-what-the-bundle-carries",
         "recovery/doctor-wiped-lists-the-note-with-the-restore-command",
