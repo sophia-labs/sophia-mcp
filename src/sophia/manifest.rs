@@ -132,12 +132,12 @@ pub const COMMANDS: &[Spec] = &[
 
     Spec {
         path: &["mcp"],
-        summary: "Serve MCP over stdio for an agent: exactly sophia-mcp, same flags",
+        summary: "Serve MCP over stdio for an agent: exactly sophia-mcp, same flags; --tools daily|read lists about ten tools instead of ~134",
         hosts: LD,
         json: false,
         exit_codes: C01,
         proofs: &["cli/mcp-over-stdio-lists-same-graph"],
-        example: "sophia mcp",
+        example: "sophia mcp --tools daily",
     },
     Spec {
         path: &["mcp", "update"],
@@ -256,7 +256,7 @@ pub const COMMANDS: &[Spec] = &[
     },
     Spec {
         path: &["connect"],
-        summary: "Mint a token for a harness and write its MCP configuration (claude: ./.mcp.json)",
+        summary: "Mint a token for a harness and write its MCP configuration (claude: ./.mcp.json); --skill writes the agent skill, --tools sets the server's tool profile, --remove undoes",
         hosts: L,
         json: true,
         exit_codes: C01,
@@ -264,7 +264,7 @@ pub const COMMANDS: &[Spec] = &[
             "cli/connect-claude-writes-a-working-mcp-json",
             "fresh/connect-claude-entry-answers",
         ],
-        example: "sophia connect claude --json",
+        example: "sophia connect claude --skill --tools daily --json",
     },
     Spec {
         path: &["open"],
@@ -417,6 +417,24 @@ pub const COMMANDS: &[Spec] = &[
             "travel/cli-import-onto-existing-graph-refused",
         ],
         example: "sophia graph import notes.tar.gz --as notes --json",
+    },
+    Spec {
+        path: &["chat"],
+        summary: "Chat through the vehicle client (vehicle room, or any vehicle verb), bound to the door and graph; exit 3 when vehicle is not installed",
+        hosts: LD,
+        json: true,
+        exit_codes: C0134,
+        proofs: &[],
+        example: "sophia chat sessions --json",
+    },
+    Spec {
+        path: &["ride"],
+        summary: "The JSONL ride for agents through vehicle ride, bound to the door and graph; exit 3 when vehicle is not installed",
+        hosts: LD,
+        json: true,
+        exit_codes: C0134,
+        proofs: &[],
+        example: "sophia ride --new --client-id agent-7",
     },
     Spec {
         path: &["commands"],

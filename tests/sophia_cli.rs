@@ -1224,3 +1224,146 @@ fn daily_verbs_write_read_append_find_query() {
     let (c, _) = write(&["doc", "write", "bin"], "a\u{0}b");
     assert_eq!(c, Some(1));
 }
+
+/// No vehicle anywhere: `sophia chat` and `sophia ride` exit 3 with one line.
+#[test]
+fn chat_and_ride_without_vehicle_exit_3() {
+    let u = UserHome::new("no-vehicle");
+    for verb in ["chat", "ride"] {
+        let out = u
+            .cmd(env!("CARGO_BIN_EXE_sophia"))
+            .args([verb, "sessions"])
+            .env("PATH", "/usr/bin:/bin")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(3), "{verb}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("`vehicle` is not installed"), "{err}");
+        assert_eq!(err.trim().lines().count(), 1, "{err}");
+    }
+}
+
+/// `sophia mcp --tools daily|read` against a real engine: the list shrinks
+/// to the profile, and a call outside it is refused naming the profile.
+#[test]
+fn mcp_tool_profiles_against_a_real_engine() {
+    let Some(bin) = gardend("mcp_tool_profiles_against_a_real_engine") else {
+        return;
+    };
+    let u = UserHome::new("profiles");
+    let port = free_port().to_string();
+    let bin_s = bin.display().to_string();
+    let mut counts = Vec::new();
+    for profile in ["all", "daily", "read"] {
+        let out = with_stdin(
+            &u,
+            &["mcp", "--garden-bin", &bin_s, "--local-port", &port, "--tools", profile],
+            &[
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}).to_string(),
+                json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}).to_string(),
+                json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"whiteboard_apply","arguments":{}}}).to_string(),
+            ]
+            .join("\n"),
+        );
+        let lines: Vec<Value> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect();
+        let list = lines.iter().find(|v| v["id"] == 2).unwrap();
+        let names: Vec<String> = list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect();
+        counts.push(names.len());
+        let call = lines.iter().find(|v| v["id"] == 3).unwrap();
+        if profile == "all" {
+            assert!(names.len() > 50, "{}", names.len());
+        } else {
+            assert!(
+                names
+                    .iter()
+                    .all(|n| sophia_mcp::backend::profile::DAILY.contains(&n.as_str())),
+                "{names:?}"
+            );
+            assert!(names.contains(&"read_document".to_string()));
+            assert_eq!(
+                names.contains(&"write_document".to_string()),
+                profile == "daily"
+            );
+            let msg = call["error"]["message"].as_str().unwrap();
+            assert!(
+                msg.contains(profile) && msg.contains("--tools all"),
+                "{msg}"
+            );
+            assert_eq!(call["error"]["code"], -32601);
+        }
+    }
+    assert!(counts[0] > counts[1] && counts[1] > counts[2], "{counts:?}");
+}
+
+/// connect --skill --tools daily writes both, idempotently; doctor calls it
+/// the recommended setup; --remove undoes each.
+#[test]
+fn connect_skill_and_tools_and_remove() {
+    let Some(bin) = gardend("connect_skill_and_tools_and_remove") else {
+        return;
+    };
+    let bin_s = bin.display().to_string();
+    let u = UserHome::new("connect-skill");
+    let e = engine_args(&bin_s, free_port());
+    assert_eq!(run_json(&u, &["up", "--json"], &e).0, 0);
+    let proj = u.0.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    let go = |args: &[&str]| {
+        let out = u
+            .cmd(env!("CARGO_BIN_EXE_sophia"))
+            .args(args)
+            .args(["--garden-bin", &bin_s])
+            .current_dir(&proj)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            serde_json::from_slice::<Value>(&out.stdout).unwrap_or(Value::Null),
+        )
+    };
+    let (c, v) = go(&["connect", "claude", "--skill", "--tools", "daily", "--json"]);
+    assert_eq!(c, Some(0), "{v}");
+    let skill = proj.join(".claude/skills/sophia/SKILL.md");
+    assert_eq!(v["skill"]["written"], true);
+    assert!(std::fs::read_to_string(&skill)
+        .unwrap()
+        .starts_with("---\nname: sophia\n"));
+    let mcp: Value =
+        serde_json::from_slice(&std::fs::read(proj.join(".mcp.json")).unwrap()).unwrap();
+    assert_eq!(
+        mcp["mcpServers"]["sophia"]["args"],
+        json!(["mcp", "--tools", "daily"])
+    );
+    let (_, again) = go(&["connect", "claude", "--skill", "--tools", "daily", "--json"]);
+    assert_eq!(
+        again["skill"]["written"], false,
+        "the same skill is not rewritten"
+    );
+    let (_, d) = go(&["doctor", "--json"]);
+    assert_eq!(d["setup"]["recommended"], true, "{d}");
+    let (c, _) = go(&["connect", "claude", "--remove", "--tools", "--json"]);
+    assert_eq!(c, Some(0));
+    let mcp: Value =
+        serde_json::from_slice(&std::fs::read(proj.join(".mcp.json")).unwrap()).unwrap();
+    assert_eq!(mcp["mcpServers"]["sophia"]["args"], json!(["mcp"]));
+    let (c, _) = go(&["connect", "claude", "--remove", "--skill", "--json"]);
+    assert_eq!(c, Some(0));
+    assert!(!skill.exists());
+    let (c, v) = go(&["connect", "claude", "--remove", "--json"]);
+    assert_eq!(c, Some(0), "{v}");
+    let mcp: Value =
+        serde_json::from_slice(&std::fs::read(proj.join(".mcp.json")).unwrap()).unwrap();
+    assert!(mcp["mcpServers"].get("sophia").is_none());
+    let (_, d) = go(&["doctor", "--json"]);
+    assert_eq!(d["setup"]["mcpEntry"], false);
+}
