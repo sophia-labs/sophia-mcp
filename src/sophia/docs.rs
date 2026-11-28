@@ -248,7 +248,7 @@ pub async fn run(v: &DocVerb) -> anyhow::Result<Outcome> {
         }
         DocVerb::Restore(a) => {
             let (c, t) = target(&a.graph).await?;
-            super::history::run_restore(&c, &t, &a.id, &a.at, a.yes).await
+            super::history::run_restore(&c, &t, &a.id, &a.at, a.yes, a.revision).await
         }
         DocVerb::Rm(a) => {
             if !a.yes {

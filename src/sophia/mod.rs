@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use crate::backend::local::LocalGardenOptions;
 use crate::config::Cli;
 
+mod backup;
 mod call;
 mod connect;
 mod docs;
@@ -375,6 +376,33 @@ pub enum GraphVerb {
     Use(GraphUseArgs),
     /// Create a graph from a file: v0, the engine's own import routes.
     Import(GraphImportArgs),
+    /// Back up a local graph's whole folder (history, restore points,
+    /// artifacts, folders) to a .tar.gz; the engine must be stopped.
+    Backup(GraphBackupArgs),
+    /// Restore a `graph backup` archive into the local home, under its own
+    /// id; the engine must be stopped, and an existing graph is refused.
+    Restore(GraphRestoreArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct GraphBackupArgs {
+    pub graph: String,
+    /// The archive to write (.tar.gz; atomically: a temporary file, then a rename).
+    #[arg(long, value_name = "FILE")]
+    pub out: PathBuf,
+    #[command(flatten)]
+    pub door: DoorArgs,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct GraphRestoreArgs {
+    /// An archive `sophia graph backup` wrote.
+    pub file: PathBuf,
+    /// Not offered (exit 3): a graph's id is written into its files.
+    #[arg(long = "as", value_name = "GRAPH")]
+    pub as_graph: Option<String>,
+    #[command(flatten)]
+    pub door: DoorArgs,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -462,9 +490,14 @@ pub struct DocRestoreArgs {
     /// The snapshot to bring back (an id from `sophia doc history`).
     #[arg(long, value_name = "SNAPSHOT")]
     pub at: String,
-    /// Write it. Without --yes: show what would change, exit 2.
+    /// Write it. Without --yes: show what would change and the command
+    /// that confirms it, exit 2. --yes alone replaces only an empty note.
     #[arg(long)]
     pub yes: bool,
+    /// With --yes: write only while the note is still at this revision
+    /// (the one the preview printed); a note that has moved on is refused.
+    #[arg(long, value_name = "N", requires = "yes")]
+    pub revision: Option<u64>,
     #[command(flatten)]
     pub graph: GraphArgs,
 }
@@ -898,6 +931,8 @@ fn verb_json(verb: &Verb) -> bool {
         Verb::Query(a) => a.graph.door.common.json,
         Verb::Chat(a) | Verb::Ride(a) => a.door.common.json,
         Verb::Graph(GraphVerb::Import(a)) => a.door.common.json,
+        Verb::Graph(GraphVerb::Backup(a)) => a.door.common.json,
+        Verb::Graph(GraphVerb::Restore(a)) => a.door.common.json,
         Verb::Call(a) => a.door.common.json,
         Verb::Commands(c) => c.json,
         Verb::Skill(a) => a.common.json,
@@ -941,6 +976,8 @@ async fn run_verb(verb: Verb) -> anyhow::Result<Outcome> {
         )
         .into()),
         Verb::Graph(GraphVerb::Import(a)) => travel::import(&a).await,
+        Verb::Graph(GraphVerb::Backup(a)) => backup::backup(&a),
+        Verb::Graph(GraphVerb::Restore(a)) => backup::restore(&a),
         Verb::Graph(g) => graph::run(&g).await,
         Verb::Commands(_) => {
             let m = manifest::manifest();

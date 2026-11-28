@@ -126,6 +126,7 @@ pub async fn run(v: &GraphVerb) -> anyhow::Result<Outcome> {
             Ok(Outcome::ok(out, text))
         }
         GraphVerb::Export(_) | GraphVerb::Import(_) => unreachable!("handled in travel.rs"),
+        GraphVerb::Backup(_) | GraphVerb::Restore(_) => unreachable!("handled in backup.rs"),
         GraphVerb::Use(a) => {
             let c = reach(&a.door).await?;
             let graphs = c.list_graphs().await?;

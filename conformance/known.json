@@ -113,7 +113,8 @@
       "what": "the offline pull refused (source_bundle_too_large) once the graph's store passed the budget, although the bundle itself is small: 40 one-line notes"
     },
     "restore-overwrites-concurrent-edit": {
-      "status": "open",
+      "status": "fixed",
+      "fixedIn": "sophia >= 2904711",
       "what": "`sophia doc restore --yes` reads the document's revision again at write time, so an edit made after the preview is replaced without a refusal (expectedRevision guards only the instant between that read and the write)"
     },
     "refused-effect-unnamed": {
