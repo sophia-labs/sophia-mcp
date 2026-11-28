@@ -63,7 +63,10 @@ pub const COMMANDS: &[Spec] = &[
         hosts: LD,
         json: true,
         exit_codes: C0134,
-        proofs: &[],
+        proofs: &[
+            "daily/find-lexical-finds-the-words",
+            "daily/find-semantic-says-whether-the-index-answered",
+            "daily/find-viewer-can-search",],
         example: "sophia find heron --json",
     },
     Spec {
@@ -72,7 +75,11 @@ pub const COMMANDS: &[Spec] = &[
         hosts: LD,
         json: true,
         exit_codes: C0134,
-        proofs: &[],
+        proofs: &[
+            "daily/doc-read-prints-the-whole-paged-document-and-nothing-else",
+            "daily/doc-read-closed-pipe-exits-0",
+            "daily/doc-read-missing-id-exits-1",
+            "daily/doc-read-viewer-gets-the-same",],
         example: "sophia doc read d1",
     },
     Spec {
@@ -81,7 +88,13 @@ pub const COMMANDS: &[Spec] = &[
         hosts: LD,
         json: true,
         exit_codes: C0134,
-        proofs: &[],
+        proofs: &[
+            "daily/doc-write-says-created-then-replaced",
+            "daily/doc-read-pipe-doc-write-is-byte-identical",
+            "daily/doc-write-refuses-nul-bytes",
+            "daily/doc-write-refuses-invalid-utf8",
+            "daily/doc-write-refuses-more-than-8-mib",
+            "daily/doc-write-viewer-exits-4-writes-nothing",],
         example: "sophia doc write d1 --title Notes < notes.md",
     },
     Spec {
@@ -90,7 +103,11 @@ pub const COMMANDS: &[Spec] = &[
         hosts: LD,
         json: true,
         exit_codes: C0134,
-        proofs: &[],
+        proofs: &[
+            "daily/doc-append-lands-last",
+            "daily/doc-append-missing-id-exits-1-pointing-to-doc-write",
+            "daily/doc-append-viewer-exits-4",
+            "daily/adversarial-two-appends-racing",],
         example: "echo 'one more line' | sophia doc append d1",
     },
     Spec {
@@ -99,7 +116,10 @@ pub const COMMANDS: &[Spec] = &[
         hosts: LD,
         json: true,
         exit_codes: C0134,
-        proofs: &[],
+        proofs: &[
+            "daily/doc-ls-lists-every-document-across-pages",
+            "daily/doc-ls-folder-lists-only-that-folder",
+            "daily/doc-ls-viewer-can-list",],
         example: "sophia doc ls --json",
     },
     Spec {
@@ -108,7 +128,9 @@ pub const COMMANDS: &[Spec] = &[
         hosts: LD,
         json: true,
         exit_codes: C0134,
-        proofs: &[],
+        proofs: &[
+            "daily/query-json-is-the-engines-sparql-result",
+            "daily/query-zero-rows-without-graph-hints-on-stderr-only",],
         example: "sophia query 'SELECT ?d ?t WHERE { GRAPH ?g { ?d <http://purl.org/dc/terms/title> ?t } }'",
     },
     Spec {
@@ -117,7 +139,9 @@ pub const COMMANDS: &[Spec] = &[
         hosts: LD,
         json: true,
         exit_codes: C0134,
-        proofs: &[],
+        proofs: &[
+            "daily/doc-rm-needs-yes-then-deletes",
+            "daily/doc-rm-viewer-exits-4",],
         example: "sophia doc rm d1 --yes",
     },
     Spec {
@@ -126,7 +150,12 @@ pub const COMMANDS: &[Spec] = &[
         hosts: LD,
         json: true,
         exit_codes: C0134,
-        proofs: &[],
+        proofs: &[
+            "daily/local-graph-use-sets-the-default",
+            "daily/door-graph-use-sets-the-default",
+            "daily/local-graph-flag-and-env-override-the-default",
+            "daily/door-graph-use-of-an-unlisted-graph-exits-1-stores-nothing",
+            "daily/no-graph-chosen-exits-2-and-lists-graphs",],
         example: "sophia graph use notes",
     },
 
@@ -136,7 +165,8 @@ pub const COMMANDS: &[Spec] = &[
         hosts: LD,
         json: false,
         exit_codes: C01,
-        proofs: &["cli/mcp-over-stdio-lists-same-graph"],
+        proofs: &[
+            "verbs/sophia-mcp-verb-answers-as-sophia-mcp-does","cli/mcp-over-stdio-lists-same-graph"],
         example: "sophia mcp --tools daily",
     },
     Spec {
@@ -145,7 +175,10 @@ pub const COMMANDS: &[Spec] = &[
         hosts: NONE,
         json: false,
         exit_codes: C01,
-        proofs: &[],
+        proofs: &[
+            "update/mcp-update-check-reports-the-newer-version",
+            "update/mcp-update-installs-the-verified-release",
+            "update/mcp-update-refuses-a-tampered-archive",],
         example: "sophia mcp update --check",
     },
     Spec {
@@ -615,16 +648,11 @@ mod tests {
     #[test]
     fn help_comes_from_the_manifest() {
         let mut cmd = apply(super::super::SophiaCli::command());
-        let mcp = cmd.find_subcommand_mut("mcp").unwrap();
-        let update = mcp.find_subcommand_mut("update").unwrap();
+        let chat = cmd.find_subcommand_mut("chat").unwrap();
         assert!(
-            update
-                .get_about()
-                .unwrap()
-                .to_string()
-                .ends_with("(unproven)"),
+            chat.get_about().unwrap().to_string().ends_with("(unproven)"),
             "{:?}",
-            update.get_about()
+            chat.get_about()
         );
         let up = cmd.find_subcommand_mut("up").unwrap();
         assert!(!up.get_about().unwrap().to_string().contains("unproven"));
@@ -659,7 +687,14 @@ mod tests {
                 let found = if let Some(case) = check.strip_prefix("resolver-client-") {
                     src.contains(&format!("\"name\": \"{case}\""))
                 } else {
+                    // A literal name, or a template `${x}-rest` whose
+                    // prefix value appears in the suite as a string.
                     src.contains(&format!("'{check}'"))
+                        || check.match_indices('-').any(|(i, _)| {
+                            let (prefix, rest) = (&check[..i], &check[i..]);
+                            src.contains(&format!("}}{rest}`"))
+                                && src.contains(&format!("'{prefix}'"))
+                        })
                 };
                 assert!(found, "{p}: no such check in conformance/{dir}");
             }
