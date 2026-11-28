@@ -57,6 +57,14 @@ fn handle(mut stream: TcpStream, root: &Path) {
 
 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Removes a temporary directory when the test ends.
+struct Cleanup(PathBuf);
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 fn tempdir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "sophia-engine-fetch-{tag}-{}-{}",
@@ -134,9 +142,11 @@ const FAKE: &str = "#!/bin/sh\necho 'gardend fake'\n";
 #[tokio::test]
 async fn fetch_installs_the_verified_engine_with_its_ui_and_services() {
     let root = tempdir("release");
+    let _cleanup_root = Cleanup(root.clone());
     publish(&root, "0.9.1", FAKE, Tamper::None);
     let base = serve(root);
     let dir = tempdir("engines");
+    let _cleanup_dir = Cleanup(dir.clone());
     let target = update::current_target().unwrap();
 
     let got = engines::fetch(&base, target, &dir).await.unwrap();
@@ -163,9 +173,11 @@ async fn fetch_installs_the_verified_engine_with_its_ui_and_services() {
 #[tokio::test]
 async fn a_tampered_checksum_is_refused_and_nothing_is_installed() {
     let root = tempdir("tampered");
+    let _cleanup_root = Cleanup(root.clone());
     publish(&root, "0.9.2", FAKE, Tamper::Checksum);
     let base = serve(root);
     let dir = tempdir("engines-tampered");
+    let _cleanup_dir = Cleanup(dir.clone());
     let err = engines::fetch(&base, update::current_target().unwrap(), &dir)
         .await
         .unwrap_err();
@@ -180,9 +192,11 @@ async fn a_tampered_checksum_is_refused_and_nothing_is_installed() {
 #[tokio::test]
 async fn an_entry_that_climbs_out_is_refused() {
     let root = tempdir("traversal");
+    let _cleanup_root = Cleanup(root.clone());
     publish(&root, "0.9.3", FAKE, Tamper::Traversal);
     let base = serve(root);
     let dir = tempdir("engines-traversal");
+    let _cleanup_dir = Cleanup(dir.clone());
     let err = engines::fetch(&base, update::current_target().unwrap(), &dir)
         .await
         .unwrap_err();
@@ -224,9 +238,11 @@ fn up_with_no_engine_and_a_tampered_release_fails_and_installs_nothing() {
         return;
     }
     let root = tempdir("cli-tampered");
+    let _cleanup_root = Cleanup(root.clone());
     publish(&root, "0.9.4", FAKE, Tamper::Checksum);
     let base = serve(root);
     let home = tempdir("cli-home-tampered");
+    let _cleanup_home = Cleanup(home.clone());
     let out = sophia(&home, &base, &["up", "--json"]);
     assert_eq!(out.status.code(), Some(1));
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -253,10 +269,12 @@ fn up_with_no_engine_fetches_one_and_runs_it() {
     };
     let real = PathBuf::from(real);
     let root = tempdir("cli-ok");
+    let _cleanup_root = Cleanup(root.clone());
     let script = format!("#!/bin/sh\nexec '{}' \"$@\"\n", real.display());
     publish(&root, "0.9.5", &script, Tamper::None);
     let base = serve(root);
     let home = tempdir("cli-home-ok");
+    let _cleanup_home = Cleanup(home.clone());
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
