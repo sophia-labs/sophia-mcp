@@ -40,6 +40,7 @@ import { runDaily } from './daily/suite.mjs';
 import { runUpdate } from './update/suite.mjs';
 import { runTokens } from './tokens/suite.mjs';
 import { runIntegrity } from './integrity/suite.mjs';
+import { runRecovery } from './recovery/suite.mjs';
 import { Engine } from './lib/engine.mjs';
 import { brief, callTool } from './lib/mcp-http.mjs';
 import { cleanEnv, describeProc, freePort, listProcs, makeRoot, procsUnder, reap, run, sleep } from './lib/proc.mjs';
@@ -63,7 +64,7 @@ const oldEngine = a['old-engine'] ? path.resolve(a['old-engine']) : archiveDir &
 const allowKnownRed = Boolean(a['allow-known-red']);
 const allowOpenRed = Boolean(a['allow-open-red']);
 for (const f of [engine, mcp]) if (!fs.existsSync(f)) { console.error(`not found: ${f}`); process.exit(2); }
-const only = new Set(String(a.only || 'home,engine,integrity,door,tokens,cli,ride,ride-host,web,fresh,travel,verbs,daily,update,commands').split(','));
+const only = new Set(String(a.only || 'home,engine,integrity,recovery,door,tokens,cli,ride,ride-host,web,fresh,travel,verbs,daily,update,commands').split(','));
 const root = makeRoot('sophia-prove-');
 const t00 = Date.now();
 
@@ -162,6 +163,7 @@ const tasks = [
   ['daily', async () => [await runDaily({ engine, sophia, root: path.join(root, 'daily') })]],
   ['tokens', async () => [await runTokens({ engine, root: path.join(root, 'tokens') })]],
   ['integrity', async () => [await runIntegrity({ engine, oldEngine, root: path.join(root, 'integrity') })]],
+  ['recovery', async () => [await runRecovery({ engine, oldEngine, sophia, root: path.join(root, 'recovery') })]],
   ['update', async () => [await runUpdate({ sophia, mcp, root: path.join(root, 'update') })]],
   ['fresh', async () => { const f = await runFresh({ sophia, mcp, engine, network: Boolean(a.network), root: path.join(root, 'fresh') }); if (f.mode) notes.push(`fresh: ${f.mode}` + (f.firstGraphSeconds ? `; install start to first graph ${f.firstGraphSeconds.toFixed(1)} s` : '')); return [f]; }],
   ['door', doorTask],

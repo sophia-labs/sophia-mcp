@@ -328,6 +328,27 @@ Then `offline-pull-admits-what-the-bundle-carries`: 40 one-line notes and one `s
 
 The labels are `create-identity-window` and `create-resend-wipes`, both fixed in engine >= e267925. The rows map to demonstration 5.
 
+## recovery suite (`recovery/suite.mjs`; needs `--sophia` and an old 0.1.4 engine)
+
+Three notes are wiped with the 0.1.4 engine by `scripts/make-wiped-note.mjs`; the third is then repaired by the newest engine. The newest engine then serves the home, through a named door with an owner token.
+
+The rows:
+- `doctor --wiped` lists a wiped note with its snapshot and the exact restore command, and exits 1.
+- `doc history` marks the wipe.
+- `doc read --at` prints exactly the lost text.
+- `doc restore` without `--yes` previews and changes nothing.
+- An empty snapshot is refused.
+- `--yes` restores the text.
+- An edit made after the preview is not silently replaced. This row is red under the open label `restore-overwrites-concurrent-edit`.
+- A pull after restoring holds on the newest engine.
+- `doctor --wiped` is clean after the restores.
+- A note emptied on purpose is not flagged.
+- `--ledger` names the adoption, and the default signal still flags the repaired note.
+
+On a second home that only 0.1.4 ever opened, "restore, then one pull" reads empty. That row is red under `pull-rewipes` and documents the order rule: upgrade first, then restore.
+
+The rows map to demonstration 5.
+
 ## tokens suite (`tokens/suite.mjs`)
 
 This suite runs on its own engine, with the echo stand-in service. It checks the engine's round-5 claims.
