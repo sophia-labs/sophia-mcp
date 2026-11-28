@@ -3,7 +3,7 @@
 //
 //   node conformance/integrity/suite.mjs --engine <gardend> [--old-engine <older gardend>] [--creates 12]
 //
-// After scratchpad scripts push-then-blob.mjs (the identity window) and
+// After two reproduction scripts from the app and engine seats: push-then-blob.mjs (the identity window) and
 // damage-then-open.mjs (the wipe), cut down to what a check needs.
 import fs from 'node:fs';
 import path from 'node:path';
