@@ -547,7 +547,16 @@ pub const COMMANDS: &[Spec] = &[
         hosts: L,
         json: true,
         exit_codes: C0134,
-        proofs: &[],
+        proofs: &[
+            "chat/grapevine-setup-asks-consent-before-anything",
+            "chat/grapevine-setup-says-the-name-is-forever-before-the-first-start",
+            "chat/grapevine-setup-answers-a-mention-in-the-thread",
+            "chat/grapevine-setup-checks-the-model-key-by-name-only",
+            "chat/grapevine-setup-never-prints-the-password",
+            "chat/grapevine-setup-without-compute-says-the-reply",
+            "chat/grapevine-under-a-long-home-path",
+            "chat/grapevine-not-installed-exits-3",
+        ],
         example: "sophia grapevine setup --allow-grapevine --client-port 8010",
     },
     Spec {
@@ -556,7 +565,10 @@ pub const COMMANDS: &[Spec] = &[
         hosts: L,
         json: true,
         exit_codes: C0134,
-        proofs: &[],
+        proofs: &[
+            "chat/grapevine-status-shows-services-room-and-reply",
+            "chat/grapevine-not-installed-exits-3",
+        ],
         example: "sophia grapevine status --json",
     },
     Spec {
@@ -565,7 +577,10 @@ pub const COMMANDS: &[Spec] = &[
         hosts: L,
         json: true,
         exit_codes: C0134,
-        proofs: &[],
+        proofs: &[
+            "chat/grapevine-off-stops-all-and-leaves-nothing-running",
+            "chat/grapevine-not-installed-exits-3",
+        ],
         example: "sophia grapevine off",
     },
     Spec {
