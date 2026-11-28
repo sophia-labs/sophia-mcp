@@ -10,6 +10,7 @@ import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { alive, cleanEnv, enginesUnder, describeProc, freePort, listTree, makeRoot, readJson, reap, run, sleep, waitGone } from '../lib/proc.mjs';
 import { Suite, ensure, fail, parseArgs, printMatrix } from '../lib/runner.mjs';
+import { Engine } from '../lib/engine.mjs';
 
 const PREDATES = 'engine predates this:';
 
@@ -123,6 +124,102 @@ export async function runEngine(ctx) {
       });
     }
     await reap(troot);
+  });
+
+  // Write fidelity: what a full-document XML write, an insert and a delete store (after the engine seat's
+  // marks-roundtrip, xml-replace, dup-ids and restore-snapshot scripts).
+  await suite.scenario('writes', async (t) => {
+    const wroot = path.join(root, 'writes');
+    const eng = new Engine({ bin: ctx.engine, root: wroot, home: path.join(wroot, 'home'), profile: path.join(wroot, 'profile'), name: 'writes' });
+    await eng.start();
+    try {
+      const H = { authorization: `Bearer ${eng.key}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
+      let n = 0;
+      const call = async (name, args) => {
+        const r = await fetch(eng.mcpUrl, { method: 'POST', headers: H, body: JSON.stringify({ jsonrpc: '2.0', id: ++n, method: 'tools/call', params: { name, arguments: { graphId: 'g', ...args } } }) });
+        const j = await r.json();
+        if (j.error) return { rpcError: j.error };
+        if (j.result?.isError) return { rpcError: { message: String(j.result?.content?.[0]?.text ?? '').slice(0, 200) } };
+        return j.result?.structuredContent ?? JSON.parse(j.result?.content?.[0]?.text ?? 'null');
+      };
+      await call('create_graph', { graph_id: 'g', title: 'G' });
+      const read = async (d) => (await call('read_document', { documentId: d }))?.content ?? '';
+      const ids = (x) => [...String(x).matchAll(/data-block-id="([^"]+)"/g)].map((m) => m[1]);
+      const twice = (x) => { const a = ids(x); return a.filter((v, i) => a.indexOf(v) !== i); };
+      const p = (id, text) => `<paragraph data-block-id="${id}">${text}</paragraph>`;
+
+      await t.check('xml-write-over-content-keeps-marks-whole', { known: 'write-splits-marks' }, async () => {
+        const bad = [];
+        for (const [i, mark] of ['bold', 'italic', 'code', 'strike', 'underline'].entries()) {
+          const xml = `<paragraph data-block-id="block-m${i}">Some <${mark}>${mark} text</${mark}> and <${mark}>code</${mark}>.</paragraph>`;
+          for (const [k, over] of [null, 'other words entirely', 'Some code and code.'].entries()) {
+            const doc = `marks-${i}-${k}`;
+            if (over) await call('write_document', { document_id: doc, content: over });
+            await call('write_document', { document_id: doc, content: xml, format: 'xml' });
+            const back = await read(doc);
+            if (back !== xml) bad.push(`${mark} over ${over ? JSON.stringify(over) : 'nothing'}: ${back.slice(0, 120)}`);
+          }
+        }
+        ensure(!bad.length, `${bad.length} of 15 round-trips differ; first: ${bad[0]}`);
+        return 'bold, italic, code, strike and underline round-trip whole, fresh and over content';
+      });
+      const target = p('block-aaaa0001', 'first') + p('block-aaaa0002', 'second');
+      const replaced = {};
+      for (const [k, first] of [['same-id', p('block-aaaa0001', '')], ['other-id', p('block-zzzz0009', '')], ['content', p('block-zzzz0009', 'old') + p('block-zzzz0008', 'older')], ['new', null]]) {
+        const doc = `rep-${k}`;
+        if (first) await call('write_document', { document_id: doc, content: first, format: 'xml' });
+        await call('write_document', { document_id: doc, content: target, format: 'xml' });
+        replaced[k] = await read(doc);
+      }
+      await t.check('xml-write-replaces-empty-only-note', { known: 'xml-write-keeps-empty-block' }, () => {
+        const bad = Object.entries(replaced).filter(([, back]) => back !== target);
+        ensure(!bad.length, `a full XML write over ${bad.map(([k, b]) => `${k} left ${b.slice(0, 140)}`).join('; ')}`);
+        return 'replaced exactly over an empty block (same id, other id), over content and on a new note';
+      });
+      await t.check('no-write-stores-a-block-id-twice', { known: 'xml-write-keeps-empty-block' }, async () => {
+        const seen = {};
+        for (const [k, back] of Object.entries(replaced)) seen[`xml write over ${k}`] = back;
+        await call('write_document', { document_id: 'x1', content: p('block-dup1', 'a') + p('block-dup1', 'b'), format: 'xml' });
+        seen['xml write naming one id twice'] = await read('x1');
+        await call('write_document', { document_id: 'x2', tiptapJson: { type: 'doc', content: [
+          { type: 'paragraph', attrs: { 'data-block-id': 'block-dup2' }, content: [{ type: 'text', text: 'a' }] },
+          { type: 'paragraph', attrs: { 'data-block-id': 'block-dup2' }, content: [{ type: 'text', text: 'b' }] }] } });
+        seen['tiptapJson write naming one id twice'] = await read('x2');
+        await call('write_document', { document_id: 'x3', content: p('block-have', 'a'), format: 'xml' });
+        await call('insert_blocks', { documentId: 'x3', content: p('block-have', 'again'), format: 'xml' });
+        seen['insert_blocks with an id already present'] = await read('x3');
+        await call('write_document', { document_id: 'x4', content: p('block-u1', 'a') + p('block-u2', 'b'), format: 'xml' });
+        await call('update_blocks', { documentId: 'x4', blockId: 'block-u1', content: p('block-u2', 'c'), format: 'xml' });
+        seen['update_blocks giving a block a present id'] = await read('x4');
+        await call('insert_blocks', { documentId: 'x4', content: p('block-n1', 'n') + p('block-n1', 'm'), format: 'xml' });
+        seen['insert_blocks naming one new id twice'] = await read('x4');
+        const bad = Object.entries(seen).filter(([, x]) => twice(x).length).map(([k, x]) => `${k} (${[...new Set(twice(x))].join(', ')})`);
+        ensure(!bad.length, `block ids stored twice: ${bad.join('; ')}`);
+        return `${Object.keys(seen).length} writes, every block id once`;
+      });
+      await t.check('delete-blocks-refuses-stale-expected-revision', { known: 'delete-blocks-ignores-revision' }, async () => {
+        const d = await call('read_document', { documentId: 'rep-content' });
+        const del = await call('delete_blocks', { documentId: 'rep-content', blockIds: ['block-aaaa0002'], expectedRevision: d.revision - 1 });
+        const after = await read('rep-content');
+        ensure(del?.rpcError && after.includes('block-aaaa0002'), `delete_blocks with expectedRevision ${d.revision - 1} (the note is at ${d.revision}): ${del?.rpcError ? 'refused' : 'applied'}; the block is ${after.includes('block-aaaa0002') ? 'still there' : 'gone'}`);
+        return `refused: ${String(del.rpcError.message).slice(0, 100)}`;
+      });
+      await t.check('snapshot-restore-equals-the-snapshot', { known: 'snapshot-restore-inexact' }, async () => {
+        await call('write_document', { document_id: 'snap', title: 'Restore me', format: 'markdown', content: '# A heading\n\nSome **bold** and *italic* text with `code`.\n\n- first item\n- second item\n\n- [x] a done task\n' });
+        await call('write_document', { document_id: 'snap', content: 'emptied' });
+        const hist = await call('get_document_history', { documentId: 'snap' });
+        let snap = null;
+        for (const s of hist?.snapshots || []) { const r = await call('read_document_at_snapshot', { documentId: 'snap', snapshotId: s.snapshotId }); if (r?.tiptapXml?.includes('A heading')) { snap = r; break; } }
+        ensure(snap, 'no snapshot answers its stored document as XML (.tiptapXml)');
+        const cur = await call('read_document', { documentId: 'snap' });
+        const w = await call('write_document', { document_id: 'snap', title: snap.title, content: snap.tiptapXml, format: 'xml', expectedRevision: cur.revision });
+        const after = await read('snap');
+        ensure(!w?.rpcError, `the restore write: ${w?.rpcError?.message}`);
+        ensure(ids(after).join() === ids(snap.tiptapXml).join(), `block ids: snapshot [${ids(snap.tiptapXml)}], restored [${ids(after)}]`);
+        ensure(after === snap.tiptapXml, `the restored XML differs from the snapshot's: ${after.slice(0, 120)}`);
+        return `${ids(after).length} block ids and the XML equal the snapshot's`;
+      });
+    } finally { await eng.stop(); }
   });
 
   await reap(root);

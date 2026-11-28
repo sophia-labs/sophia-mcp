@@ -131,6 +131,31 @@
       "status": "fixed",
       "fixedIn": "engine >= 6e71e7e",
       "what": "the repair waited for a hosted room rather than for connected editors: it adopted while an editor held the old identity, or never after the editor left; the adoption record had no atMs or ledgerRevision"
+    },
+    "write-splits-marks": {
+      "status": "fixed",
+      "fixedIn": "engine >= c2e51a7",
+      "what": "a full XML write over content split a mark into one-letter marks (bold, italic, code, strike, underline)"
+    },
+    "xml-write-keeps-empty-block": {
+      "status": "fixed",
+      "fixedIn": "engine >= c2e51a7",
+      "what": "a full XML write over a note holding only an empty block kept that block (and so a block id twice); writes and inserts naming an id twice, or a present id, stored it twice"
+    },
+    "delete-blocks-ignores-revision": {
+      "status": "fixed",
+      "fixedIn": "engine >= c2e51a7",
+      "what": "delete_blocks applied with a stale expectedRevision"
+    },
+    "snapshot-restore-inexact": {
+      "status": "fixed",
+      "fixedIn": "engine >= c2e51a7",
+      "what": "a snapshot could not be written back exactly: read_document_at_snapshot gave no tiptapXml (before ee7fa71), and the write split marks (before c2e51a7)"
+    },
+    "create-crash-loses-identity": {
+      "status": "fixed",
+      "fixedIn": "engine >= 3877581",
+      "what": "an engine that crashed between a create's write and its identity publication left the document without the requested identity: after restart a reader minted another"
     }
   }
 }

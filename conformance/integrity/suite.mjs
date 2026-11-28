@@ -16,8 +16,8 @@ import { Suite, ensure, parseArgs, printMatrix, skip } from '../lib/runner.mjs';
 const GRAPH = 'garden';
 
 /** An engine on `profile` with the helpers the checks need. */
-async function open(bin, root, profile, name) {
-  const eng = new Engine({ bin, root, home: path.join(root, 'home'), profile, name });
+async function open(bin, root, profile, name, envExtra) {
+  const eng = new Engine({ bin, root, home: path.join(root, 'home'), profile, name, envExtra });
   await eng.start();
   const H = { authorization: `Bearer ${eng.key}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
   let id = 0;
@@ -319,6 +319,28 @@ export async function runIntegrity(ctx) {
         } finally { for (const ed of Object.values(editors)) ed?.close?.(); await ne.eng.stop(); }
       }
     }
+    // ---- the crash gap: the engine aborts between a create's write and the publication of its identity.
+    await t.check('a-create-survives-a-crash-before-its-identity-is-published', { known: 'create-crash-loses-identity' }, async () => {
+      const croot = path.join(root, 'crash'), cprofile = path.join(croot, 'profile');
+      const s0 = await open(ctx.engine, croot, cprofile, 'crash-setup');
+      await s0.call('create_graph', { graph_id: GRAPH, title: 'Garden' });
+      const g = (await s0.call('source_pull', { graphId: GRAPH }))?.graphIncarnation;
+      await s0.eng.stop();
+      const op = createOp(`doc-crash-${randomUUID().slice(0, 8)}`);
+      const c = await open(ctx.engine, croot, cprofile, 'crash', { GARDEN_SOURCE_SYNC_TEST_CRASH_AFTER_CREATE_WRITE_DOCUMENT_ID: op.documentId });
+      await c.call('source_push', { graphId: GRAPH, graphIncarnation: g, operations: [op] }).catch(() => undefined);
+      const exit = await Promise.race([c.eng.exited, sleep(5000).then(() => undefined)]);
+      if (!exit) { await c.eng.stop(); skip('the engine did not abort at the crash seam (GARDEN_SOURCE_SYNC_TEST_CRASH_AFTER_CREATE_WRITE_DOCUMENT_ID): it predates 3877581, which added the seam with the fix'); }
+      const r = await open(ctx.engine, croot, cprofile, 'crash-restart');
+      try {
+        const b = await r.blob(op.documentId);
+        const again = await r.call('source_push', { graphId: GRAPH, graphIncarnation: g, operations: [op] });
+        const rc = again?.receipts?.[0];
+        ensure(b.status === 200 && b.inc === op.newDocumentIncarnation, `after the crash and a restart a reader sees ${b.status === 200 ? (b.inc ? 'another identity' : 'no identity') : `HTTP ${b.status}`}`);
+        ensure(rc?.status === 'applied' && !rc?.outcome?.adoptedIdentity, `the re-sent create: ${rc?.status}${rc?.outcome?.adoptedIdentity ? ', adopted (a repair, not the requested identity kept)' : ''} ${rc?.effectErrorCode ?? ''}`);
+        return `the engine aborted (${JSON.stringify(exit)}); after restart the reader's identity is the requested one; the re-send is applied without adoptedIdentity`;
+      } finally { await r.eng.stop(); }
+    });
     // ---- the offline pull's budget: a bundle that carries a few dozen notes.
     let growth;
     await t.check('offline-pull-admits-what-the-bundle-carries', { known: 'pull-budget-counts-store' }, async () => {

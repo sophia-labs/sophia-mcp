@@ -237,7 +237,10 @@
         "recovery/restore-refuses-after-a-concurrent-edit-since-the-preview",
         "recovery/restore-yes-alone-on-a-note-with-content-exits-1",
         "recovery/restore-then-pull-holds-on-the-newest-engine",
-        "recovery/order-rule-on-0-1-4-a-restore-does-not-survive-a-pull"
+        "recovery/order-rule-on-0-1-4-a-restore-does-not-survive-a-pull",
+        "integrity/a-create-survives-a-crash-before-its-identity-is-published",
+        "engine/delete-blocks-refuses-stale-expected-revision",
+        "engine/snapshot-restore-equals-the-snapshot"
       ],
       "cf-local": [],
       "cf-real": [],
