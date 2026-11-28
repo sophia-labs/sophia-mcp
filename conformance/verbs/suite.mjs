@@ -12,6 +12,7 @@ import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { toolEnv } from '../lib/engine.mjs';
 import { makeRoot, readJson, reap, run } from '../lib/proc.mjs';
+import { StdioClient } from '../lib/mcp-stdio.mjs';
 import { Suite, ensure, parseArgs, printMatrix, skip } from '../lib/runner.mjs';
 
 const parse = (s) => { try { return JSON.parse(s); } catch {} for (const l of String(s).trim().split('\n').reverse()) { try { return JSON.parse(l); } catch {} } return undefined; };
@@ -151,6 +152,24 @@ export async function runVerbs(ctx) {
       ensure(rl.code !== 0 && (await doorLs())?.doors?.some((d) => nameOf(d) === 'local'), `door rm local: ${said(rl)} (expected a refusal)`);
       return `default fell back to local; door rm local exits ${rl.code}`;
     });
+    await t.check('sophia-mcp-verb-answers-as-sophia-mcp-does', {}, async () => {
+      if (!ctx.mcp) skip('no --mcp given: needs the sophia-mcp binary to compare with');
+      const canon = (x) => JSON.stringify(x, (k, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map((key) => [key, v[key]])) : v));
+      const exchange = async (bin, args, log) => {
+        const c = new StdioClient(bin, args, { env, log: path.join(root, log), cwd: root }).start();
+        try {
+          await c.initialize(30000);
+          const tl = await c.request('tools/list', {}, 30000);
+          const lg = await c.callTool('list_graphs', {}, 30000);
+          return { tools: (tl.result?.tools || []).map((x) => ({ name: x.name, inputSchema: x.inputSchema })).sort((p, q) => p.name.localeCompare(q.name)), answer: lg.payload };
+        } finally { await c.close('eof'); }
+      };
+      const verb = await exchange(ctx.sophia, ['mcp'], 'sophia-mcp-verb.log');
+      const bin = await exchange(ctx.mcp, [], 'sophia-mcp-binary.log');
+      ensure(verb.tools.length && canon(verb.tools) === canon(bin.tools), `tools/list differs: sophia mcp ${verb.tools.length} tools, sophia-mcp ${bin.tools.length}`);
+      ensure(canon(verb.answer) === canon(bin.answer), `list_graphs differs: ${canon(verb.answer).slice(0, 80)} vs ${canon(bin.answer).slice(0, 80)}`);
+      return `${verb.tools.length} tools and the list_graphs answer identical`;
+    });
     await t.check('mcp-home-agrees-with-home', {}, async () => {
       if (!has('mcp home')) skip(lacks('mcp home'));
       const m = parse((await go(['mcp', 'home', '--json'])).stdout);
@@ -185,7 +204,7 @@ export async function runVerbs(ctx) {
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const a = parseArgs(process.argv.slice(2));
-  const s = await runVerbs({ engine: a.engine && path.resolve(a.engine), sophia: a.sophia && path.resolve(a.sophia), keep: a.keep });
+  const s = await runVerbs({ engine: a.engine && path.resolve(a.engine), sophia: a.sophia && path.resolve(a.sophia), mcp: a.mcp && path.resolve(a.mcp), keep: a.keep });
   printMatrix(s.sorted());
   process.exit(s.sorted().some((r) => r.result === 'fail' || r.result === 'error') ? 1 : 0);
 }

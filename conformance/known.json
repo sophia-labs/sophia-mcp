@@ -70,6 +70,10 @@
     "archive-import-false-failure": {
       "status": "open",
       "what": "POST /graphs/import of the bundled onboarding archive ends with job status failed (after about 26-42 s) although the graph arrives"
+    },
+    "update-swaps-binaries": {
+      "status": "open",
+      "what": "`sophia mcp update` replaces the running `sophia` executable with the release's `sophia-mcp` binary (it updates its own path with the sophia-mcp bytes), so `sophia --version` then reports sophia-mcp"
     }
   }
 }

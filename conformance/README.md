@@ -266,6 +266,35 @@ This runs the vehicle repo's own ride-host suite (`run.mjs`) against its referen
 
 Each suite has its own temporary root, so its own homes and ports, and `freePort` never hands out the same port twice. `prove.mjs` therefore runs the suites concurrently: `--jobs 4` by default, or `--serial` for one at a time. Rows print in a fixed order whatever order the suites finish in. The commands suite runs last, on everyone's rows. The time line shows each suite, then the suites' wall time and the mode.
 
+## daily suite (`daily/suite.mjs`; needs `--sophia`)
+
+This suite checks the everyday verbs, both locally and through the engine's own address as a door (editor token stored with `login`, viewer token passed in `SOPHIA_TOKEN`):
+- `graph use`: sets the default, which `door ls` and `status` show. `--graph` and `SOPHIA_GRAPH` override it. An unlisted graph exits 1 and stores nothing. With no graph chosen, a verb exits 2 and lists the graphs.
+- `doc ls`: 230 documents across pages; `--folder`; works for a viewer.
+- `doc read`: a 180 KB document the engine pages; a closed pipe exits 0; a missing id exits 1; a viewer gets the same bytes.
+- `doc write`: says created, then replaced. `doc read a | doc write b` is byte-identical. NUL bytes, invalid UTF-8 and more than 8 MiB are each refused with exit 1 and nothing written. A viewer exits 4.
+- `doc append`: the new text lands last. A missing id exits 1 and points to `doc write`. A viewer exits 4.
+- `doc rm`: needs `--yes`, and the owner deletes. An editor through the door exits 4, because a member grant has no deletes. A viewer exits 4.
+- `find`: lexical search; `--semantic` says whether the index answered; works for a viewer.
+- `query --json`: the engine's `sparql_query` result, compared canonically. A zero-row SELECT without a GRAPH clause puts its hint on stderr only.
+
+The adversarial pass covers:
+- ids with a space or a slash (refused cleanly);
+- a title with quotes and a newline;
+- a code fence holding `---`;
+- empty stdin;
+- two appends racing.
+
+## update suite (`update/suite.mjs`; needs `--sophia` and `--mcp`)
+
+`sophia mcp update` runs against a local release server, with copies of the installed binaries. The newer release's binaries are stand-ins that report the newer version and run the real binaries otherwise. The checks:
+- `--check` reports the newer version and changes nothing.
+- The update installs after verifying the checksum.
+- Each binary stays what it was. This one is red under `update-swaps-binaries`: `sophia mcp update` replaces the `sophia` executable with the `sophia-mcp` one.
+- A tampered archive is refused, both binaries are unchanged, and nothing is left behind.
+
+The verbs suite also runs one MCP exchange (tools/list, then a list_graphs call) through `sophia mcp` and through `sophia-mcp`. Both must give identical answers.
+
 ## known-defect labels (`known.json`)
 
 Every label a check carries is registered in `known.json`, as `open` or as `fixed` (with `fixedIn`).

@@ -3,6 +3,7 @@
   "proofs": {
     "mcp": [
       "cli/mcp-over-stdio-lists-same-graph",
+      "verbs/sophia-mcp-verb-answers-as-sophia-mcp-does",
       "home/both-clients-list-same-graphs",
       "door/unmodified-client-through-door"
     ],
@@ -100,17 +101,65 @@
     "skill": [
       "verbs/skill-writes-skill-md-naming-every-verb"
     ],
-    "mcp update": [],
+    "mcp update": [
+      "update/mcp-update-check-reports-the-newer-version",
+      "update/mcp-update-installs-the-verified-release",
+      "update/mcp-update-refuses-a-tampered-archive"
+    ],
     "graph export": [
       "travel/cli-export-file-matches-printed-sha256",
       "travel/cli-export-leaves-source-unchanged",
-      "travel/cli-interrupted-export-leaves-no-partial-file",
-      "travel/travel-export-carries-no-absolute-path"
+      "travel/cli-interrupted-export-leaves-no-partial-file"
     ],
     "graph import": [
       "travel/cli-import-into-another-home-reproduces-the-graph",
       "travel/cli-import-onto-existing-graph-refused",
       "travel/travel-block-ids-and-formatting-survive"
+    ],
+    "graph use": [
+      "daily/local-graph-use-sets-the-default",
+      "daily/door-graph-use-sets-the-default",
+      "daily/local-graph-flag-and-env-override-the-default",
+      "daily/door-graph-use-of-an-unlisted-graph-exits-1-stores-nothing",
+      "daily/no-graph-chosen-exits-2-and-lists-graphs"
+    ],
+    "doc ls": [
+      "daily/doc-ls-lists-every-document-across-pages",
+      "daily/doc-ls-folder-lists-only-that-folder",
+      "daily/doc-ls-viewer-can-list"
+    ],
+    "doc read": [
+      "daily/doc-read-prints-the-whole-paged-document-and-nothing-else",
+      "daily/doc-read-closed-pipe-exits-0",
+      "daily/doc-read-missing-id-exits-1",
+      "daily/doc-read-viewer-gets-the-same"
+    ],
+    "doc write": [
+      "daily/doc-write-says-created-then-replaced",
+      "daily/doc-read-pipe-doc-write-is-byte-identical",
+      "daily/doc-write-refuses-nul-bytes",
+      "daily/doc-write-refuses-invalid-utf8",
+      "daily/doc-write-refuses-more-than-8-mib",
+      "daily/doc-write-viewer-exits-4-writes-nothing"
+    ],
+    "doc append": [
+      "daily/doc-append-lands-last",
+      "daily/doc-append-missing-id-exits-1-pointing-to-doc-write",
+      "daily/doc-append-viewer-exits-4",
+      "daily/adversarial-two-appends-racing"
+    ],
+    "doc rm": [
+      "daily/doc-rm-needs-yes-then-deletes",
+      "daily/doc-rm-viewer-exits-4"
+    ],
+    "find": [
+      "daily/find-lexical-finds-the-words",
+      "daily/find-semantic-says-whether-the-index-answered",
+      "daily/find-viewer-can-search"
+    ],
+    "query": [
+      "daily/query-json-is-the-engines-sparql-result",
+      "daily/query-zero-rows-without-graph-hints-on-stderr-only"
     ]
   }
 }
