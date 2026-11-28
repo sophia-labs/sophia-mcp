@@ -10,6 +10,14 @@
       "id": 1,
       "title": "fresh machine to working Sophia in one install command and `sophia up`",
       "laptop": [
+        "fresh/install-script-installs-both-binaries",
+        "fresh/doctor-on-the-fresh-machine",
+        "fresh/up-starts-the-engine",
+        "fresh/first-graph-created",
+        "fresh/connect-claude-entry-answers",
+        "fresh/down-stops-the-engine",
+        "fresh/uninstall-leaves-only-the-home",
+        "fresh/tampered-release-refused-and-nothing-left",
         "cli/doctor-on-clean-home",
         "cli/up-starts-one-engine",
         "cli/status-shows-engine",
@@ -18,8 +26,9 @@
       "cf-local": [],
       "cf-real": [],
       "notCovered": [
-        "the one install command (binaries are given to the harness)",
-        "`sophia up` fetching an engine when none is installed"
+        "the desktop app is not exercised (the browser journey note drives the web UI only)",
+        "the release is built locally from the given binaries and served from 127.0.0.1, not the published GitHub release",
+        "the engine fetch from GitHub runs only with --network; by default the engine is placed on PATH"
       ],
       "notes": [
         {
@@ -53,7 +62,7 @@
       "cf-local": [],
       "cf-real": [],
       "notCovered": [
-        "the app is driven only by the browser-journey note (web suite), not counted here; a bare `gardend serve` stands in, see cli/up-then-bare-serve-same-home",
+        "the desktop app is not exercised; a bare `gardend serve` stands in (cli/up-then-bare-serve-same-home) and the web UI is a note (browser journey), not counted",
         "the ride client is probed with one read-only verb (`vehicle sessions --json`), not a chat"
       ],
       "notes": [

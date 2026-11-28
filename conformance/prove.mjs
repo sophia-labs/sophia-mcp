@@ -5,10 +5,12 @@
 //
 //   node conformance/prove.mjs --engine <gardend> --mcp <sophia-mcp> [--sophia <sophia>]
 //        [--target laptop] [--only home,engine,door,cli] [--door-target auto|bare,adapter,native]
-//        [--vehicle <vehicle>] [--engine-archive-dir <unpacked release>]
+//        [--vehicle <vehicle>] [--engine-archive-dir <unpacked release>] [--network]
 //        [--json out.jsonl] [--keep] [--verbose] [--allow-known-red]
 //
 // --verbose also prints, under each demonstration, what its checks do not cover.
+// --network: the fresh suite lets `sophia up` fetch the released engine from GitHub
+// (off by default: the engine given with --engine is used).
 // --allow-known-red: exit 0 when the only red is FAIL on checks labelled with a
 // known defect; any harness ERROR or unlabelled FAIL still exits 1 (for CI).
 //
@@ -27,6 +29,7 @@ import { runEngine } from './engine/suite.mjs';
 import { runCli } from './cli/suite.mjs';
 import { runRide } from './ride/suite.mjs';
 import { runWeb } from './web/suite.mjs';
+import { runFresh } from './fresh/suite.mjs';
 import { Engine } from './lib/engine.mjs';
 import { brief, callTool } from './lib/mcp-http.mjs';
 import { cleanEnv, describeProc, freePort, listProcs, makeRoot, procsUnder, reap, run, sleep } from './lib/proc.mjs';
@@ -34,7 +37,7 @@ import { Suite, isRed, parseArgs, printMatrix } from './lib/runner.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const a = parseArgs(process.argv.slice(2));
-const usage = 'usage: node conformance/prove.mjs --engine <gardend> --mcp <sophia-mcp> [--sophia <sophia>] [--target laptop] [--only home,engine,door,cli] [--door-target auto|bare,adapter,native] [--vehicle <vehicle>] [--engine-archive-dir <dir>] [--json out.jsonl] [--keep] [--verbose] [--allow-known-red]';
+const usage = 'usage: node conformance/prove.mjs --engine <gardend> --mcp <sophia-mcp> [--sophia <sophia>] [--target laptop] [--only home,engine,door,cli] [--door-target auto|bare,adapter,native] [--vehicle <vehicle>] [--engine-archive-dir <dir>] [--network] [--json out.jsonl] [--keep] [--verbose] [--allow-known-red]';
 if (!a.engine || !a.mcp) { console.error(usage); process.exit(2); }
 const target = a.target || 'laptop';
 if (target !== 'laptop') { console.error(`--target ${target}: only the laptop target can run here (cf-local and cf-real need a deployment)`); process.exit(2); }
@@ -44,7 +47,7 @@ const vehicle = a.vehicle ? path.resolve(a.vehicle) : undefined;
 const archiveDir = a['engine-archive-dir'] ? path.resolve(a['engine-archive-dir']) : undefined;
 const allowKnownRed = Boolean(a['allow-known-red']);
 for (const f of [engine, mcp]) if (!fs.existsSync(f)) { console.error(`not found: ${f}`); process.exit(2); }
-const only = new Set(String(a.only || 'home,engine,door,cli,ride,web').split(','));
+const only = new Set(String(a.only || 'home,engine,door,cli,ride,web,fresh').split(','));
 const root = makeRoot('sophia-prove-');
 const t00 = Date.now();
 
@@ -77,6 +80,11 @@ if (only.has('engine')) suites.push(await timed('engine', () => runEngine({ engi
 if (only.has('cli')) suites.push(await timed('cli', () => runCli({ engine, sophia, root: path.join(root, 'cli') })));
 if (only.has('ride')) suites.push(await timed('ride', () => runRide({ engine, sophia, vehicle, root: path.join(root, 'ride') })));
 if (only.has('web')) suites.push(await timed('web', () => runWeb({ archiveDir, sophia, root: path.join(root, 'web') })));
+if (only.has('fresh')) {
+  const f = await timed('fresh', () => runFresh({ sophia, mcp, engine, network: Boolean(a.network), root: path.join(root, 'fresh') }));
+  if (f.mode) notes.push(`fresh: ${f.mode}` + (f.firstGraphSeconds ? `; install start to first graph ${f.firstGraphSeconds.toFixed(1)} s` : ''));
+  suites.push(f);
+}
 
 let laptopDoor;
 if (only.has('door')) {
