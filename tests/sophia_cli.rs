@@ -745,11 +745,40 @@ fn logs_open_connect_replace_and_uninstall_against_a_real_engine() {
     // uninstall: stops the engine sophia started, removes its data, keeps the home.
     let data = u.0.join(".local/share/sophia-cli");
     assert!(data.is_dir());
+    // What sophia-mcp's update check and `sophia door`/`login` leave.
+    let cache = u.0.join(".cache/sophia-mcp");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(cache.join("update-check.json"), "{}").unwrap();
+    assert_eq!(
+        u.json(&["door", "add", "far", "https://far.example", "--json"])
+            .0,
+        0
+    );
+    let out = with_stdin(&u, &["login", "far", "--json"], "sophia-lb-far\n");
+    assert_eq!(out.status.code(), Some(0));
+    let config = u.0.join(".config/sophia");
+    assert!(config.join("credentials/far.token").is_file());
     let (code, v) = u.json(&["uninstall", "--json"]);
     assert_eq!(code, 0, "{v}");
     assert_eq!(v["stoppedEngine"], pid);
     assert!(!sophia_home::pid_alive(pid));
     assert!(!data.exists());
+    assert!(!cache.exists(), "update-check cache left");
+    assert!(!config.exists(), "doors and credentials left");
+    let removed: Vec<&str> = v["removed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["what"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        removed,
+        vec![
+            "fetched engines, logs, notes",
+            "the update-check cache",
+            "doors and stored tokens"
+        ]
+    );
     assert!(u.sophia_home().join("graphs").is_dir() || u.sophia_home().is_dir());
     assert_eq!(v["purgedHome"], Value::Null);
 

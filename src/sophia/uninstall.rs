@@ -1,5 +1,8 @@
-//! `sophia uninstall`: remove what sophia put on this machine outside the
-//! home: fetched engines, engine logs and its notes (`<data dir>/sophia-cli`).
+//! `sophia uninstall`: remove what sophia and sophia-mcp put on this machine
+//! outside the home: fetched engines, engine logs and notes
+//! (`<data dir>/sophia-cli`), the update-check cache
+//! (`~/.cache/sophia-mcp`), and the config directory with doors and stored
+//! tokens (`~/.config/sophia`, keychain entries included).
 //!
 //! An engine sophia started for this home (or one running a fetched engine)
 //! is stopped first. Without `--purge` the home is never touched. `--purge`
@@ -10,7 +13,7 @@
 
 use std::path::Path;
 
-use anyhow::bail;
+use anyhow::{bail, Context};
 use serde_json::json;
 
 use super::down::{stop, Stop};
@@ -94,21 +97,59 @@ pub async fn run(a: &UninstallArgs) -> anyhow::Result<Outcome> {
         }
     }
 
-    // 3. sophia's own data directory.
-    match &data {
-        Some(d) if d.exists() => {
-            std::fs::remove_dir_all(d)?;
-            out["removed"] = json!([d.display().to_string()]);
-            text.push(format!(
-                "Removed {} (fetched engines, logs, notes).",
-                d.display()
-            ));
+    // 3. Everything the CLI and the client wrote outside the home:
+    //    the data directory (fetched engines, logs, notes), the update-check
+    //    cache, and the config directory (doors and their stored tokens,
+    //    keychain entries included).
+    let mut removed = Vec::new();
+    if let Ok(cfg) = super::doors::config_dir_for_process() {
+        // Keychain entries are not files: forget each door's first.
+        if let Ok(file) = super::doors::load(&cfg) {
+            for name in file.doors.keys() {
+                super::doors::forget_token(&cfg, name);
+            }
         }
-        _ => {
-            out["removed"] = json!([]);
-            text.push("No fetched engines or logs to remove.".into());
+        super::doors::forget_token(&cfg, super::doors::LOCAL);
+    }
+    let targets = [
+        (data.clone(), "fetched engines, logs, notes"),
+        // A cache dir named by SOPHIA_MCP_CACHE_DIR may be shared: only the
+        // stamp is removed from it, below.
+        (
+            crate::update::cache_dir()
+                .filter(|_| std::env::var_os("SOPHIA_MCP_CACHE_DIR").is_none()),
+            "the update-check cache",
+        ),
+        (
+            super::doors::config_dir_for_process().ok(),
+            "doors and stored tokens",
+        ),
+    ];
+    for (dir, what) in targets {
+        let Some(dir) = dir else { continue };
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir).with_context(|| format!("removing {}", dir.display()))?;
+            text.push(format!("Removed {} ({what}).", dir.display()));
+            removed.push(json!({"path": dir.display().to_string(), "what": what}));
         }
     }
+    if std::env::var_os("SOPHIA_MCP_CACHE_DIR").is_some() {
+        if let Some(stamp) = crate::update::cache_dir().map(|d| d.join("update-check.json")) {
+            if std::fs::remove_file(&stamp).is_ok() {
+                text.push(format!(
+                    "Removed {} (the update-check stamp).",
+                    stamp.display()
+                ));
+                removed.push(
+                    json!({"path": stamp.display().to_string(), "what": "the update-check stamp"}),
+                );
+            }
+        }
+    }
+    if removed.is_empty() {
+        text.push("Nothing of sophia's was left outside the home.".into());
+    }
+    out["removed"] = json!(removed);
 
     // 4. The home, only with --purge --yes.
     if a.purge && home.dir.exists() {

@@ -97,7 +97,7 @@ pub struct UninstallArgs {
     #[command(flatten)]
     pub common: Common,
     /// Also remove the home and every graph in it. Needs --yes.
-    #[arg(long, requires = "yes")]
+    #[arg(long, alias = "purge-home", requires = "yes")]
     pub purge: bool,
     /// Confirm --purge.
     #[arg(long)]
