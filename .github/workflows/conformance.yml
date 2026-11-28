@@ -1,0 +1,81 @@
+name: conformance
+
+# Black-box conformance: build the client, fetch one pinned engine, run the
+# scoreboard. Known-defect red (checks labelled with a defect) does not fail
+# the job; a harness error or an unlabelled red does. The JSON lines are kept
+# as an artifact either way.
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  # The engine under test: one commit of the engine's `main-latest` prerelease.
+  # Assets there are gardend-<sha>-<target>, each with a .sha256 beside it.
+  GARDEND_SHA: c2f6e697419bdaafa6faed3338304b8d7cf40e57
+  GARDEND_TARGET: x86_64-unknown-linux-gnu
+  GARDEND_RELEASE: https://github.com/sophia-labs/gardend/releases/download/main-latest
+
+jobs:
+  prove:
+    name: prove (laptop target)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install pinned stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo registry and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-conformance-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-conformance-cargo-
+
+      - name: Install Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build sophia-mcp and sophia
+        run: cargo build --locked
+
+      - name: Fetch and verify the pinned engine
+        run: |
+          set -euo pipefail
+          name="gardend-${GARDEND_SHA}-${GARDEND_TARGET}"
+          mkdir -p "$RUNNER_TEMP/engine"
+          cd "$RUNNER_TEMP/engine"
+          curl -fsSL --retry 3 -o "$name" "$GARDEND_RELEASE/$name"
+          curl -fsSL --retry 3 -o "$name.sha256" "$GARDEND_RELEASE/$name.sha256"
+          sha256sum -c "$name.sha256"
+          chmod +x "$name"
+          echo "GARDEND_BIN=$RUNNER_TEMP/engine/$name" >> "$GITHUB_ENV"
+
+      - name: Run the scoreboard
+        run: |
+          node conformance/prove.mjs \
+            --engine "$GARDEND_BIN" \
+            --mcp target/debug/sophia-mcp \
+            --sophia target/debug/sophia \
+            --json "$RUNNER_TEMP/conformance.jsonl" \
+            --verbose \
+            --allow-known-red
+
+      - name: Upload the JSON lines
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: conformance-jsonl
+          path: ${{ runner.temp }}/conformance.jsonl
+          if-no-files-found: warn

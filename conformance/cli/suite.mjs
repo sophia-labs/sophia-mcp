@@ -217,7 +217,7 @@ export async function runCli(ctx) {
       if (f) serveHome = path.dirname(f); else await sleep(100);
     }
     serve.kill('SIGTERM'); await waitGone(serve.pid, 15000);
-    await t.check('up-then-bare-serve-same-home', { ms: Date.now() - tTrap }, () => {
+    await t.check('up-then-bare-serve-same-home', { known: 'split-home', ms: Date.now() - tTrap }, () => {
       ensure(tu.code === 0 && sophiaHome, `sophia up on a fresh HOME: ${said(tu)}`);
       ensure(serveHome, 'bare gardend serve wrote no discovery record within 30 s');
       const rel = (p) => `~/${path.relative(th, p)}`;

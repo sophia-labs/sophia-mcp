@@ -34,7 +34,7 @@ export function makeRoot(prefix = 'sophia-conformance-') {
 export function cleanEnv(extra = {}) {
   const env = { ...process.env };
   for (const k of Object.keys(env)) {
-    if (/^(GARDEN_|SOPHIA_MCP_|XDG_DATA_HOME$|XDG_CONFIG_HOME$|XDG_STATE_HOME$)/.test(k)) delete env[k];
+    if (/^(GARDEN_|SOPHIA_MCP_|SOPHIA_HOME$|SOPHIA_TOKEN$|SOPHIA_DOOR$|VEHICLE_|XDG_DATA_HOME$|XDG_CONFIG_HOME$|XDG_STATE_HOME$)/.test(k)) delete env[k];
   }
   return { ...env, RUST_BACKTRACE: '0', NO_COLOR: '1', GARDEN_NO_UPDATE_CHECK: '1', ...extra };
 }

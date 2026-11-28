@@ -50,6 +50,7 @@ export async function resolverGroup(t, ctx) {
   }
   const eng = await engineHasHomeVerb(ctx.engine, root);
   const seen = new Set();
+  const clientSaid = {};
   let i = 0;
   for (const c of cases) {
     const dir = path.join(root, String(i++));
@@ -72,9 +73,12 @@ export async function resolverGroup(t, ctx) {
         ensure(r.code === 0, `${path.basename(bin)} ${args.join(' ')}: exit ${r.code ?? r.signal}; ${(r.stderr || '').trim().split('\n')[0].slice(0, 120)}`);
         const j = parseOut(r);
         ensure(j && j.home && j.rule, `no {home, rule} JSON: ${r.stdout.trim().slice(0, 120)}`);
-        if (side === 'client') seen.add(j.rule);
         const rel = path.relative(home, j.home) || '.';
-        ensure(j.rule === c.expect.rule && rel === c.expect.dir, `expected ${c.expect.rule} -> ~/${c.expect.dir}; got ${j.rule} -> ${rel.startsWith('..') ? j.home : `~/${rel}`}`);
+        const got = `${j.rule} -> ${rel.startsWith('..') ? j.home : `~/${rel}`}`;
+        if (side === 'client') { seen.add(j.rule); clientSaid[c.name] = got; }
+        const other = side === 'engine' ? `; the client said ${clientSaid[c.name] ?? '(not run)'}` : '';
+        ensure(j.rule === c.expect.rule && rel === c.expect.dir, `expected ${c.expect.rule} -> ~/${c.expect.dir}; the ${side} said ${got}${other}`);
+        if (side === 'engine' && clientSaid[c.name]) ensure(got === clientSaid[c.name], `the engine said ${got}; the client said ${clientSaid[c.name]}`);
         const after = listTree(home).join('\n');
         ensure(before === after, 'resolving the home created or removed files');
         return `${j.rule} -> ~/${rel}`;
