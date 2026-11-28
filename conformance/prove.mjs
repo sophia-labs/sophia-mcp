@@ -41,7 +41,7 @@ import { runUpdate } from './update/suite.mjs';
 import { runTokens } from './tokens/suite.mjs';
 import { runIntegrity } from './integrity/suite.mjs';
 import { runRecovery } from './recovery/suite.mjs';
-import { Engine } from './lib/engine.mjs';
+import { Engine, portRetries } from './lib/engine.mjs';
 import { brief, callTool } from './lib/mcp-http.mjs';
 import { cleanEnv, describeProc, freePort, listProcs, makeRoot, procsUnder, reap, run, sleep } from './lib/proc.mjs';
 import { Suite, isRed, parseArgs, printMatrix } from './lib/runner.mjs';
@@ -215,6 +215,7 @@ printMatrix(records);
 const order = (l) => { const i = tasks.findIndex(([n]) => l === n || l.startsWith(`${n}[`) || l.startsWith(`${n} `)); return i < 0 ? 99 : i; };
 timings.sort((x, y) => order(x[0]) - order(y[0]));
 console.log(timings.map(([l, ms]) => `${l} ${(ms / 1000).toFixed(1)} s`).join(' · ') + ` · suites wall ${(wallMs / 1000).toFixed(1)} s (${jobs === 1 ? 'serial' : `${jobs} at a time`}) · total ${((Date.now() - t00) / 1000).toFixed(1)} s`);
+for (const r of portRetries) notes.push(`port moved once: ${r}`);
 for (const n of notes) console.log(n);
 
 // ---- demonstrations

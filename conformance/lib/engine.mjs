@@ -1,5 +1,6 @@
 // Start, stop and query a `gardend serve` on a temporary home and a free port.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { alive, cleanEnv, findFiles, freePort, readJson, run, sleep, waitGone } from './proc.mjs';
@@ -18,6 +19,19 @@ export function toolEnv(root, home, engineBin, extra = {}) {
   // SOPHIA_MCP_LOCAL_PORT=0: a client that starts an engine must never take
   // the real default port 7674 (some clients default to it when it is free).
   return cleanEnv({ HOME: home, PATH: `${binDirFor(root, engineBin)}:${process.env.PATH}`, SOPHIA_MCP_LOCAL_PORT: '0', ...extra });
+}
+
+/** Engine starts that had to move port once (prove.mjs prints them). */
+export const portRetries = [];
+/** Copy a failed engine's log out of the suite root, which is removed when the suite ends. */
+function keepLog(file, name) {
+  try {
+    const dir = path.join(process.env.CONFORMANCE_KEEP_DIR || path.join(os.tmpdir(), 'sophia-conformance-kept-logs'));
+    fs.mkdirSync(dir, { recursive: true });
+    const dest = path.join(dir, `${name}-${Date.now()}.log`);
+    fs.copyFileSync(file, dest);
+    return dest;
+  } catch { return file; }
 }
 
 export class Engine {
@@ -57,7 +71,22 @@ export class Engine {
     let early;
     this.exited.then((x) => { early = x; });
     while (Date.now() - t0 < timeoutMs) {
-      if (early) throw new Error(`engine exited during start (${JSON.stringify(early)}); see logs/${this.name}.${this.starts}.log`);
+      if (early) {
+        const logFile = path.join(this.root, 'logs', `${this.name}.${this.starts}.log`);
+        let tail = ''; try { tail = fs.readFileSync(logFile, 'utf8').trim().split('\n').slice(-12).join('\n'); } catch {}
+        // The port was taken between our check and the engine's bind (exit 1 "is not free" from serve's probe,
+        // exit 2 "bind loopback API: Address already in use" after it): once, on another port.
+        if (!this.portRetried && /is not free|bind loopback API: Address already in use/.test(tail)) {
+          this.portRetried = true;
+          const was = this.port;
+          this.port = await freePort();
+          this.portNote = `port ${was} was taken before the engine bound it (exit ${early.code}); started again on another port`;
+          portRetries.push(`${this.name}: ${this.portNote}`);
+          return this.start({ timeoutMs });
+        }
+        const kept = keepLog(logFile, this.name);
+        throw new Error(`engine exited during start (${JSON.stringify(early)}); log kept at ${kept}; last lines: ${tail.split('\n').slice(-3).join(' | ').slice(0, 400)}`);
+      }
       const rec = this.findRecord();
       if (rec && rec.json.pid === this.pid) {
         try {

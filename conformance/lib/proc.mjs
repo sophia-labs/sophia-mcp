@@ -7,21 +7,25 @@ import { spawn } from 'node:child_process';
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** A port that was free a moment ago (bind 0, read, close). Never 7674, and
- * never one this process handed out before (suites run concurrently). */
+/** A port that was free a moment ago. Never 7674, and never one this process handed out before (suites run
+ * concurrently). Taken below the kernel's ephemeral range: a port from bind(0) is in that range, where every
+ * outgoing connection on the machine (other seats' too) also takes its source port, so one can be taken between
+ * this check and the engine's bind (gardend serve then exits 2, "bind loopback API: Address already in use"). */
 const handedOut = new Set();
+const ephemeralLow = (() => { try { return Number(fs.readFileSync('/proc/sys/net/ipv4/ip_local_port_range', 'utf8').trim().split(/\s+/)[0]) || 32768; } catch { return 32768; } })();
+const PORT_LOW = 20000, PORT_HIGH = Math.max(PORT_LOW + 1000, Math.min(ephemeralLow, 32768));
+const canBind = (port) => new Promise((resolve) => {
+  const s = net.createServer();
+  s.once('error', () => resolve(false));
+  s.listen(port, '127.0.0.1', () => s.close(() => resolve(true)));
+});
 export async function freePort() {
-  for (;;) {
-    const port = await new Promise((resolve, reject) => {
-      const s = net.createServer();
-      s.on('error', reject);
-      s.listen(0, '127.0.0.1', () => {
-        const p = s.address().port;
-        s.close(() => resolve(p));
-      });
-    });
-    if (port !== 7674 && !handedOut.has(port)) { handedOut.add(port); return port; }
+  for (let i = 0; i < 2000; i++) {
+    const port = PORT_LOW + Math.floor(Math.random() * (PORT_HIGH - PORT_LOW));
+    if (port === 7674 || handedOut.has(port)) continue;
+    if (await canBind(port)) { handedOut.add(port); return port; }
   }
+  throw new Error(`no free port in ${PORT_LOW}-${PORT_HIGH}`);
 }
 
 /** A fresh temporary directory (real path, so /proc matching is exact). */

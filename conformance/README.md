@@ -299,6 +299,10 @@ Demonstration 10 maps the memory and SQLite rows to the laptop column, and the w
 
 ## running time
 
+Ports: `freePort` takes them below the kernel's ephemeral range (20000 up to `ip_local_port_range`'s low end). A port from bind(0) sits in that range, where every outgoing connection on the machine also takes its source port, so it can be gone again before the engine binds it. `gardend serve` then exits 1 if its probe sees the port taken, and exit 2 ("gardend API setup failed: bind loopback API: Address already in use") if the port is taken after the probe; `gardend cell` on a held port shows the exit 2 directly. On either of those messages `Engine.start` takes another port and starts once more. The row's note and prove.mjs's notes say when this happened ("port moved once"). Any other early exit fails with the log's last lines, and the log is kept in `$TMPDIR/sophia-conformance-kept-logs/`.
+
+ride-host[worker]: the start budget for the local Workers runtime is 60 s times the one-minute load per core, between one and three times. The wait stops early if wrangler exits.
+
 Each suite (task) has its own temporary root, so its own homes and ports, and `freePort` never hands out the same port twice. `prove.mjs` runs the tasks concurrently: `--jobs 4` by default, or `--serial` for one at a time. Rows print in a fixed order whatever order the tasks finish in. The commands suite runs last, on everyone's rows. The time line shows each task, then the wall time and the mode.
 
 How the time is kept down:

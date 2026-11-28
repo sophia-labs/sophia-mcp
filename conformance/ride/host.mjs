@@ -11,6 +11,7 @@
 //   ride-durability[sqlite], ride-durability[worker]   durability.mjs --host reference|worker
 // Rows keep run.mjs's and durability.mjs's own verdicts. Every host here is a no-model host, so run.mjs gets --no-model.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -84,7 +85,15 @@ export async function runRideHost(ctx) {
     fs.closeSync(log);
     // Stop the whole process group (a pid alone leaves workerd children) and wait.
     const stop = async () => { try { process.kill(-w.pid, 'SIGTERM'); } catch {} for (let i = 0; i < 100; i++) { try { process.kill(-w.pid, 0); await sleep(100); } catch { return; } } try { process.kill(-w.pid, 'SIGKILL'); } catch {} };
-    if (!(await waitPort(port, 60000))) { await stop(); out.push(await fold('ride-host[worker]', [], 'wrangler dev did not answer within 60 s', ['cf-local'])); }
+    // The local Workers runtime starts slowly on a busy machine: 60 s, scaled by the one-minute load per core
+    // (at most three times), and given up early if wrangler exits.
+    const perCore = os.loadavg()[0] / Math.max(1, os.cpus().length);
+    const budget = Math.round(60000 * Math.min(3, Math.max(1, perCore)));
+    let gone = false; w.once('exit', () => { gone = true; });
+    const t0 = Date.now();
+    let up = false;
+    while (!gone && Date.now() - t0 < budget) { if (await waitPort(port, 1000)) { up = true; break; } }
+    if (!up) { await stop(); out.push(await fold('ride-host[worker]', [], `wrangler dev did not answer within ${Math.round((Date.now() - t0) / 1000)} s (budget ${budget / 1000} s at load ${os.loadavg()[0].toFixed(1)} on ${os.cpus().length} cores${gone ? '; wrangler exited' : ''}); see worker-host.log`, ['cf-local'])); }
     else out.push(await suiteAgainst('ride-host[worker]', dir, root, env, `http://127.0.0.1:${port}/services/vehicle/g/notes`, ta, tb, stop, ['cf-local']));
   }
 

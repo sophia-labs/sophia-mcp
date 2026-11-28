@@ -338,7 +338,8 @@ export async function runIntegrity(ctx) {
         const rc = again?.receipts?.[0];
         ensure(b.status === 200 && b.inc === op.newDocumentIncarnation, `after the crash and a restart a reader sees ${b.status === 200 ? (b.inc ? 'another identity' : 'no identity') : `HTTP ${b.status}`}`);
         ensure(rc?.status === 'applied' && !rc?.outcome?.adoptedIdentity, `the re-sent create: ${rc?.status}${rc?.outcome?.adoptedIdentity ? ', adopted (a repair, not the requested identity kept)' : ''} ${rc?.effectErrorCode ?? ''}`);
-        return `the engine aborted (${JSON.stringify(exit)}); after restart the reader's identity is the requested one; the re-send is applied without adoptedIdentity`;
+        const moved = [s0, c, r].map((x) => x.eng.portNote).filter(Boolean);
+        return `the engine aborted (${JSON.stringify(exit)}); after restart the reader's identity is the requested one; the re-send is applied without adoptedIdentity` + (moved.length ? `; ${moved.join('; ')}` : '');
       } finally { await r.eng.stop(); }
     });
     // ---- the offline pull's budget: a bundle that carries a few dozen notes.
