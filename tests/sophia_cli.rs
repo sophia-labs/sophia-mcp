@@ -171,6 +171,29 @@ fn doctor_reports_a_missing_gardend_as_an_error() {
     assert!(codes.contains(&"no-node"), "{v}");
 }
 
+/// Findings are the verb's result: in text mode they go to stdout, with exit
+/// 1, and nothing to stderr (piped, as a script reads them).
+#[test]
+fn doctor_findings_go_to_stdout_with_exit_1() {
+    let u = UserHome::new("doctor-stdout");
+    let out = u
+        .cmd(env!("CARGO_BIN_EXE_sophia"))
+        .args(["doctor", "--garden-bin", "/nonexistent/gardend"])
+        .env("PATH", "/nonexistent")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("error:"), "stdout: {stdout:?}");
+    assert!(
+        out.stderr.is_empty(),
+        "stderr: {:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// `down` signals only a process that holds the home's lock. Here the record
 /// is live (this test process, a port it listens on) but no lock is held, so
 /// `down` refuses, and this process is still here to see it.
@@ -1537,4 +1560,101 @@ fn token_limits_and_door_api_keys_and_graph_new_through_the_door() {
     assert_eq!(v["graph"]["graphId"], "notes");
     assert_eq!(v["graph"]["state"], "active");
     assert_eq!(go(None, &["down", "--json"]).0, 0);
+}
+
+/// History verbs on any engine with document history: a note emptied with
+/// `doc write` shows its emptying marked in `doc history`; `doc read --at`
+/// prints the earlier text; `doc restore` without --yes prints its preview
+/// on stdout and exits 2 (and writes nothing); with --yes it restores; the
+/// doctor does not flag a note emptied by an ordinary write, and says so on
+/// stdout. (A note wiped by 0.1.4 needs that engine:
+/// scripts/sophia-recovery-session.sh.)
+#[test]
+fn history_read_at_restore_and_doctor_wiped_on_stdout() {
+    let Some(bin) = gardend("history_read_at_restore_and_doctor_wiped_on_stdout") else {
+        return;
+    };
+    let bin_s = bin.display().to_string();
+    let u = UserHome::new("history");
+    assert_eq!(
+        run_json(&u, &["up", "--json"], &engine_args(&bin_s, free_port())).0,
+        0
+    );
+    let go = |args: &[&str], stdin: &str| {
+        use std::io::Write as _;
+        let mut child = u
+            .cmd(env!("CARGO_BIN_EXE_sophia"))
+            .args(args)
+            .args(["--garden-bin", &bin_s])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stdin.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        (
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stdout).to_string(),
+            String::from_utf8_lossy(&out.stderr).to_string(),
+        )
+    };
+    assert_eq!(go(&["graph", "new", "garden", "--json"], "").0, 0);
+    let g = ["--graph", "garden"];
+    let with =
+        |a: &[&str]| -> Vec<String> { a.iter().chain(g.iter()).map(|s| s.to_string()).collect() };
+    let run = |a: &[&str], stdin: &str| {
+        let v = with(a);
+        let r: Vec<&str> = v.iter().map(String::as_str).collect();
+        go(&r, stdin)
+    };
+    assert_eq!(run(&["doc", "write", "n1"], "Buy bread and apples.\n").0, 0);
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert_eq!(run(&["doc", "write", "n1"], "").0, 0);
+    let (c, out, _) = run(&["doc", "history", "n1", "--json"], "");
+    assert_eq!(c, 0, "{out}");
+    let h: Value = serde_json::from_str(out.trim()).unwrap();
+    let rows = h["snapshots"].as_array().unwrap();
+    assert_eq!(rows[0]["wipe"], true, "{h}");
+    let snap = rows
+        .iter()
+        .find(|r| r["empty"] == false)
+        .and_then(|r| r["snapshotId"].as_str())
+        .unwrap()
+        .to_string();
+    let (c, out, _) = run(&["doc", "read", "n1", "--at", &snap], "");
+    assert_eq!((c, out.trim()), (0, "Buy bread and apples."));
+    let (c, out, err) = run(&["doc", "restore", "n1", "--at", &snap], "");
+    assert_eq!(c, 2, "{out}{err}");
+    assert!(
+        out.contains("would replace an empty document"),
+        "stdout: {out:?}"
+    );
+    assert!(out.contains("Buy bread and apples."), "{out}");
+    assert!(err.is_empty(), "stderr: {err:?}");
+    assert_eq!(
+        run(&["doc", "read", "n1"], "").1.trim(),
+        "",
+        "no write without --yes"
+    );
+    let (c, out, err) = run(&["doctor", "--wiped"], "");
+    assert_eq!(c, 0, "{out}{err}");
+    assert!(out.contains("not flagged: garden / n1"), "stdout: {out:?}");
+    let (c, out, _) = run(
+        &["doc", "restore", "n1", "--at", &snap, "--yes", "--json"],
+        "",
+    );
+    assert_eq!(c, 0, "{out}");
+    let v: Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(v["applied"], true);
+    assert_eq!(
+        run(&["doc", "read", "n1"], "").1.trim(),
+        "Buy bread and apples."
+    );
+    assert_eq!(run_json(&u, &["down", "--json"], &[]).0, 0);
 }
