@@ -6,7 +6,9 @@
 // `sophia graph import <file> [--as <graph>]`; each skips plainly until
 // `sophia commands --json` lists those paths. Two engine-level checks use the
 // engine's own export route (POST /graphs/{graph}/export -> a job whose result
-// is a TriG dump) and do not depend on the CLI.
+// is a TriG dump) and do not depend on the CLI. `sophia graph backup` and
+// `graph restore` (the whole folder, engine stopped) carry the same source
+// graph into a third home.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -257,6 +259,159 @@ export async function runTravel(ctx) {
       ensure(status === 'succeeded', `the job ended ${status} after ${secs} s; the graph ${arrived ? 'did arrive' : 'did not arrive'}`);
       return `succeeded in ${secs} s`;
     });
+
+    // -------- graph backup / graph restore: the local way a graph travels whole.
+    const noBackup = !(has('graph backup') && has('graph restore')) && 'this sophia has no `graph backup` and `graph restore` verbs yet';
+    const bk = path.join(root, 'out', 'travel.tar.gz');
+    const tree = (d) => { const out = []; const walk = (x) => { for (const e of fs.readdirSync(x, { withFileTypes: true })) { const p = path.join(x, e.name); out.push(path.relative(d, p)); if (e.isDirectory()) walk(p); } }; if (fs.existsSync(d)) walk(d); return out.sort().join('\n'); };
+    if (archiveJob) await archiveJob; // the archive job runs on A: let it end before A stops
+    await t.check('backup-while-the-engine-runs-exits-1-and-leaves-no-file', {}, async () => {
+      if (noBackup) skip(noBackup);
+      const r = await A.go(['graph', 'backup', GRAPH, '--out', bk, '--json']);
+      ensure(r.code === 1 && !fs.existsSync(bk), `backup with the engine up: ${said(r)}; file left: ${fs.existsSync(bk)}`);
+      return said(r);
+    });
+    let bj;
+    await t.check('backup-after-down-matches-its-printed-sha256', {}, async () => {
+      if (noBackup) skip(noBackup);
+      await A.go(['down', '--json'], 30000);
+      const r = await A.go(['graph', 'backup', GRAPH, '--out', bk, '--json']);
+      bj = parse(r.stdout);
+      ensure(r.code === 0 && fs.existsSync(bk), `backup after sophia down: ${said(r)}`);
+      ensure(bj?.sha256 === sha256(bk), `.sha256 ${bj?.sha256}, the file is ${sha256(bk)}`);
+      return `${bj.files} files, ${fs.statSync(bk).size} bytes, sha256 matches`;
+    });
+    const tarList = async (f) => (await run('tar', ['-tzf', f], { timeoutMs: 30000 })).stdout.trim().split('\n').filter(Boolean);
+    await t.check('backup-archive-holds-no-lock-or-log-files', {}, async () => {
+      if (noBackup) skip(noBackup);
+      ensure(bj, 'cannot judge: no backup');
+      const names = await tarList(bk);
+      const bad = names.filter((n) => /(^|\/)(LOCK|LOG(\.old.*)?)$|\.lock$/.test(n));
+      ensure(names[0] === 'sophia-backup.json', `the first entry is ${names[0]}`);
+      ensure(!bad.length, `the archive holds ${bad.join(', ')}`);
+      return `${names.length} entries, the manifest first, no LOCK, LOG or .lock`;
+    });
+    for (const verb of ['backup', 'restore']) {
+      await t.check(`${verb}-through-a-door-exits-3`, {}, async () => {
+        if (noBackup) skip(noBackup);
+        const args = verb === 'backup' ? ['graph', 'backup', GRAPH, '--out', path.join(root, 'out', 'door.tar.gz')] : ['graph', 'restore', bk];
+        const r = await A.go([...args, '--door', 'http://127.0.0.1:9', '--json']);
+        ensure(r.code === 3, `graph ${verb} --door <url>: ${said(r)}`);
+      });
+    }
+    // The second home: up once (the engine records its storage format), down, restore.
+    let C, fc;
+    const cHome = path.join(root, 'home-c', 'home');
+    await t.check('restore-into-another-home', {}, async () => {
+      if (noBackup) skip(noBackup);
+      ensure(bj, 'cannot judge: no backup');
+      C = await home(ctx, root, 'home-c');
+      await C.go(['down', '--json'], 30000);
+      const r = await C.go(['graph', 'restore', bk, '--json']);
+      ensure(r.code === 0, `graph restore: ${said(r)}`);
+      return said(r);
+    });
+    await t.check('restore-a-second-time-exits-1', {}, async () => {
+      if (noBackup) skip(noBackup);
+      ensure(C, 'cannot judge: no first restore');
+      const pre = tree(cHome);
+      const r = await C.go(['graph', 'restore', bk, '--json']);
+      ensure(r.code === 1 && tree(cHome) === pre, `a second restore: ${said(r)}; home changed: ${tree(cHome) !== pre}`);
+    });
+    await t.check('restore-as-another-id-exits-3', {}, async () => {
+      if (noBackup) skip(noBackup);
+      const r = await (C || A).go(['graph', 'restore', bk, '--as', 'travel-copy', '--json']);
+      ensure(r.code === 3, `graph restore --as: ${said(r)}`);
+    });
+    // Damaged archives, into a home of their own: nothing may be placed.
+    const remade = async (name, edit) => {
+      const x = path.join(root, 'out', `${name}.d`); fs.mkdirSync(x, { recursive: true });
+      const names = await tarList(bk);
+      await run('tar', ['-xzf', bk, '-C', x], { timeoutMs: 30000 });
+      edit(x, names);
+      const f = path.join(root, 'out', `${name}.tar.gz`);
+      const r = await run('tar', ['-czf', f, '-C', x, '--no-recursion', ...names], { timeoutMs: 30000 });
+      if (r.code !== 0) throw new Error(`tar: ${said(r)}`);
+      fs.rmSync(x, { recursive: true, force: true });
+      return f;
+    };
+    let D;
+    const damaged = async (f) => {
+      if (!D) { D = await home(ctx, root, 'home-d'); await D.go(['down', '--json'], 30000); }
+      const dHome = path.join(D.dir, 'home');
+      const pre = tree(dHome);
+      const r = await D.go(['graph', 'restore', f, '--json']);
+      const was = new Set(pre.split('\n')), added = tree(dHome).split('\n').filter((n) => n && !was.has(n));
+      const placed = added.filter((n) => !fs.statSync(path.join(dHome, n)).isDirectory()), dirs = added.filter((n) => !placed.includes(n));
+      ensure(r.code === 1 && !placed.length, `restore of a damaged archive: ${said(r)}; files placed: ${placed.slice(0, 4).join(', ')}`);
+      return `exit 1, no file placed` + (dirs.length ? `; empty directories left: ${dirs.join(', ')}` : '');
+    };
+    await t.check('restore-of-an-archive-with-one-changed-byte-exits-1-and-places-nothing', {}, async () => {
+      if (noBackup) skip(noBackup);
+      ensure(bj, 'cannot judge: no backup');
+      const f = await remade('flipped', (x, names) => {
+        const victim = names.map((n) => path.join(x, n)).find((p) => !p.endsWith('sophia-backup.json') && fs.statSync(p).isFile() && fs.statSync(p).size > 0);
+        const b = fs.readFileSync(victim); b[Math.floor(b.length / 2)] ^= 0x01; fs.writeFileSync(victim, b);
+      });
+      return damaged(f);
+    });
+    await t.check('restore-of-a-newer-storage-format-exits-1-and-places-nothing', {}, async () => {
+      if (noBackup) skip(noBackup);
+      ensure(bj, 'cannot judge: no backup');
+      const f = await remade('format99', (x) => {
+        const p = path.join(x, 'sophia-backup.json'); const m = JSON.parse(fs.readFileSync(p, 'utf8'));
+        m.engine = { ...(m.engine || {}), storageFormat: 99 }; fs.writeFileSync(p, JSON.stringify(m));
+      });
+      return damaged(f);
+    });
+    if (C) {
+      const up = await C.go(['up', '--json']);
+      const j = parse(up.stdout);
+      if (up.code === 0 && j?.home) {
+        const rec = readJson(path.join(j.home, 'loopback.json'));
+        C = { ...C, base: `http://127.0.0.1:${rec.port}`, mcp: `http://127.0.0.1:${rec.port}/mcp`, key: readJson(path.join(j.home, 'selfhost-key.json'))?.key };
+        // A's own engine is down: the source facts are fa, taken while it ran.
+        fc = await facts(C);
+      }
+    }
+    const needC = () => { if (noBackup) skip(noBackup); ensure(fc, 'cannot judge: no restored home to read'); };
+    await t.check('backup-keeps-documents-folder-and-place', {}, async () => {
+      needC();
+      const got = await snapshot(C);
+      ensure(same(before, got), `documents ${JSON.stringify(got.docs)} RDF ${got.rdf}; expected ${JSON.stringify(before.docs)} RDF ${before.rdf}`);
+      ensure(fc.inTrips, `after restore: ${fc.folders} folder(s), travel-b's parent ${fc.parentOfB}`);
+      return `2 documents and ${got.rdf} RDF triples; travel-b in Trips`;
+    });
+    await t.check('backup-keeps-document-history', {}, () => {
+      needC();
+      ensure(fc.snapshots === fa.snapshots && fc.revision === fa.revision, `source: ${fa.snapshots} snapshots, revision ${fa.revision}; restored: ${fc.snapshots}, revision ${fc.revision}`);
+      return `${fc.snapshots} snapshots, revision ${fc.revision}`;
+    });
+    await t.check('backup-keeps-the-restore-point', {}, () => {
+      needC();
+      ensure(fa.restorePoints > 0 && fc.restorePoints === fa.restorePoints, `restore points: source ${fa.restorePoints}, restored ${fc.restorePoints}`);
+    });
+    await t.check('backup-keeps-the-artifact', {}, () => {
+      needC();
+      ensure(fc.artifact, `restored: ${fc.artifacts} artifacts, no itinerary.txt`);
+    });
+    await t.check('backup-keeps-created-at-and-block-ids', {}, () => {
+      needC();
+      ensure(fa.createdAt && fc.createdAt === fa.createdAt, `createdAt of travel-a: source ${fa.createdAt}, restored ${fc.createdAt}`);
+      ensure(fa.blockIds.join() === fc.blockIds.join() && fc.heading && fc.bold, `block ids or formatting differ`);
+      return `createdAt ${fc.createdAt}; ${fc.blockIds.length} block ids`;
+    });
+    await t.check('backup-carries-no-source-path', { known: 'backup-carries-source-path' }, async () => {
+      if (noBackup) skip(noBackup);
+      ensure(bj, 'cannot judge: no backup');
+      const x = path.join(root, 'out', 'scan.d'); fs.mkdirSync(x, { recursive: true });
+      await run('tar', ['-xzf', bk, '-C', x], { timeoutMs: 30000 });
+      const srcHome = path.join(A.dir, 'home');
+      const hits = tree(x).split('\n').filter((n) => { const p = path.join(x, n); return fs.statSync(p).isFile() && fs.readFileSync(p).includes(srcHome); });
+      fs.rmSync(x, { recursive: true, force: true });
+      ensure(!hits.length, `the source home's path is inside ${hits.length} file(s): ${hits.slice(0, 4).join(', ')}`);
+    });
+    for (const h of [C, D].filter(Boolean)) await h.go(['down', '--json'], 30000);
 
     for (const h of [A, B].filter(Boolean)) await h.go(['down', '--json'], 30000);
   });

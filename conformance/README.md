@@ -245,7 +245,16 @@ Two more rows, each with its own label:
 - `travel-export-carries-no-absolute-path` (`export-leaks-paths`): a privacy defect.
 - `engine-archive-import-ends-succeeded` (`archive-import-false-failure`): imports the onboarding archive given with `--onboarding-archive` (in the engine source at `src-tauri/resources/onboarding/onboarding-v2.tar.gz`). It is started early because the route takes tens of seconds.
 
-All of these are mapped to demonstration 7, whose `notCovered` notes list what it still lacks.
+`graph backup` and `graph restore`, the local way a graph travels whole. The same source graph is backed up and restored into a second home:
+- While the engine runs, backup exits 1 and leaves no file. After `sophia down` it exits 0 and `.sha256` equals the file's.
+- The archive lists the manifest first and no LOCK, LOG or `.lock` files.
+- `--door <url>` exits 3 for either verb, and `restore --as` exits 3.
+- A second restore exits 1 and changes nothing.
+- These archives exit 1 and place no file, in a home of their own: one with a byte changed inside a file, and one whose manifest says storageFormat 99. The changed-byte restore leaves an empty `.graph-staging` directory, which the row reports.
+- The restored graph keeps its documents, folder and place, history, restore point, artifact, createdAt and block ids.
+- `backup-carries-no-source-path` (open label `backup-carries-source-path`) is red: the source home's path is inside graph.json, artifact manifests and RDF.
+
+Demonstration 7 counts the backup and restore rows. The export and import rows are a note on it: the v0 that works through a door and loses things, with its rows still labelled. `notCovered` lists what 7 still lacks.
 
 ## verbs suite (`verbs/suite.mjs`; needs `--sophia`)
 

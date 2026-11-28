@@ -266,30 +266,56 @@
       "id": 7,
       "title": "backup, restore, move with one writer",
       "laptop": [
-        "travel/engine-export-job-returns-the-graph",
-        "travel/engine-export-leaves-source-unchanged",
-        "travel/cli-export-file-matches-printed-sha256",
-        "travel/cli-export-leaves-source-unchanged",
-        "travel/cli-interrupted-export-leaves-no-partial-file",
-        "travel/cli-import-into-another-home-reproduces-the-graph",
-        "travel/cli-import-onto-existing-graph-refused",
-        "travel/travel-folder-and-place-survive",
-        "travel/travel-document-history-survives",
-        "travel/travel-restore-point-survives",
-        "travel/travel-artifact-survives",
-        "travel/travel-created-at-survives",
-        "travel/travel-block-ids-and-formatting-survive",
-        "travel/travel-export-carries-no-absolute-path",
-        "travel/engine-archive-import-ends-succeeded"
+        "travel/backup-while-the-engine-runs-exits-1-and-leaves-no-file",
+        "travel/backup-after-down-matches-its-printed-sha256",
+        "travel/backup-archive-holds-no-lock-or-log-files",
+        "travel/backup-through-a-door-exits-3",
+        "travel/restore-through-a-door-exits-3",
+        "travel/restore-into-another-home",
+        "travel/restore-a-second-time-exits-1",
+        "travel/restore-as-another-id-exits-3",
+        "travel/restore-of-an-archive-with-one-changed-byte-exits-1-and-places-nothing",
+        "travel/restore-of-a-newer-storage-format-exits-1-and-places-nothing",
+        "travel/backup-keeps-documents-folder-and-place",
+        "travel/backup-keeps-document-history",
+        "travel/backup-keeps-the-restore-point",
+        "travel/backup-keeps-the-artifact",
+        "travel/backup-keeps-created-at-and-block-ids",
+        "travel/backup-carries-no-source-path"
       ],
       "cf-local": [],
       "cf-real": [],
       "notCovered": [
+        "which is which: graph backup and graph restore are the local way a graph travels whole (the counted rows); graph export and graph import are the v0 that works through a door and loses things (the note)",
+        "a new graph id on restore: --as is refused today (exit 3), and the engine's duplicate_graph drops restore points",
+        "backup while the engine runs: refused; it needs an engine checkpoint",
+        "the source machine's home path still travels inside graph.json, artifact manifests and a few RDF triples (backup-carries-no-source-path, open label backup-carries-source-path)",
         "move with one writer: nothing checks that the source stops accepting writes once the graph has moved",
         "the fence: an old incarnation refused after the move",
         "any hosted target (cf-local, cf-real) as source or destination",
-        "backup and restore on a schedule; artifacts (the engine's export refuses include_artifacts)",
-        "the final checkpoint format: v0 export is the engine's RDF dump and v0 import rebuilds through tools, which is why the travel-lossy rows are red"
+        "backup on a schedule"
+      ],
+      "notes": [
+        {
+          "label": "graph export|import (v0: works through a door, loses folders, history, restore points, artifacts and createdAt; the five travel-lossy rows stay labelled)",
+          "checks": [
+            "travel/engine-export-job-returns-the-graph",
+            "travel/engine-export-leaves-source-unchanged",
+            "travel/cli-export-file-matches-printed-sha256",
+            "travel/cli-export-leaves-source-unchanged",
+            "travel/cli-interrupted-export-leaves-no-partial-file",
+            "travel/cli-import-into-another-home-reproduces-the-graph",
+            "travel/cli-import-onto-existing-graph-refused",
+            "travel/travel-folder-and-place-survive",
+            "travel/travel-document-history-survives",
+            "travel/travel-restore-point-survives",
+            "travel/travel-artifact-survives",
+            "travel/travel-created-at-survives",
+            "travel/travel-block-ids-and-formatting-survive",
+            "travel/travel-export-carries-no-absolute-path",
+            "travel/engine-archive-import-ends-succeeded"
+          ]
+        }
       ]
     },
     {

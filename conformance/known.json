@@ -121,6 +121,10 @@
       "status": "fixed",
       "fixedIn": "engine >= 0b927f5",
       "what": "a re-sent create whose effect was refused (its identity was named by another client) carried no effectErrorCode or effectRetryable in its receipt, and the engine re-ran it on later pushes and pulls"
+    },
+    "backup-carries-source-path": {
+      "status": "open",
+      "what": "a graph backup carries the source machine's home path inside graph.json and a few RDF triples"
     }
   }
 }
