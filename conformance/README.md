@@ -285,6 +285,17 @@ Publishing an Operation: a workflow source in a code block, its `wf:Workflow` in
 - `publish-operation-converges`: two publishes leave one Operation, and the second inserts and deletes nothing.
 - `invoke-published-operation-through-door`: POST `/o/<owner>/g/<graph>/operations/<id>/invoke` returns the workflow's answer, with the release archive's Compute enabled. It skips, saying why, when no archive gives Compute.
 
+The grapevine grant, on two graphs:
+- `grapevine-grant-needs-a-graph-list`: minting it with no `--graph` is refused.
+- `grapevine-grant-reads-and-updates-rdf`: SPARQL query and update on its graph, and 403 on the other graph.
+- `service-grant-only-with-owner-consent`: the `probe` fixture's manifest says `requestsGrant: grapevine`, and that alone gives it no `SOPHIA_SERVICE_GRANT` and no `SOPHIA_SERVICE_GRAPHS`. After `gardend service enable probe --grant grapevine --graph <g>` it has both.
+- An operations.invoke caller (the grapevine token), against a published Operation with Compute running:
+  - `operations-invoke-caller-starts-published-operation`
+  - `operations-invoke-caller-cannot-write-documents`
+  - `operations-invoke-caller-cannot-publish-or-stop-services`: publish, stop and start all get 403.
+- `read-only-cannot-invoke`
+- `capabilities-report-grant`: /me/capabilities and the control plane's list_graphs both name the grant.
+
 ## verbs suite (`verbs/suite.mjs`; needs `--sophia`)
 
 Small checks for the verbs no other suite proves:

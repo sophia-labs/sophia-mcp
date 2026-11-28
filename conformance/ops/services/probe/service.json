@@ -1,0 +1,2 @@
+{ "serviceId": "probe", "command": "node", "args": ["main.mjs"], "workingDir": ".", "healthPath": "/health",
+  "proxyMount": "/services/probe", "autostart": false, "requestsGrant": "grapevine" }

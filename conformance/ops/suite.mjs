@@ -161,6 +161,90 @@ INSERT DATA { GRAPH <urn:mnemosyne:local:graph:${G}:user:rdf> { <${wfUri}> a wf:
     } finally { if (compute) await e.cli(['service', 'disable', 'choreograph']); await e.eng.stop(); }
   });
 
+  // ---- 3. The grapevine grant: graph-bound, owner-consented for a service, and what an operations.invoke caller can do.
+  await suite.scenario('grant', async (t) => {
+    const groot = path.join(root, 'grant');
+    const e = await open(ctx.engine, groot, 'grant', { GARDEN_SERVICES_DIR: servicesDir(groot, ['probe'], ctx.archiveDir) });
+    let compute;
+    try {
+      const G = 'ops-grape', O = 'ops-other';
+      await e.mcp('create_graph', { graph_id: G, title: 'Grapevine' });
+      await e.mcp('create_graph', { graph_id: O, title: 'Other' });
+      await t.check('grapevine-grant-needs-a-graph-list', {}, async () => {
+        const r = await e.cli(['token', 'create', '--label', 'gv-nograph', '--grant', 'grapevine', '--json']);
+        ensure(r.code !== 0 && !/"token"/.test(r.stdout), `minting the grapevine grant with no --graph: exit ${r.code} ${r.stdout.slice(0, 80)}`);
+        return `exit ${r.code}: ${(r.stderr || r.stdout).trim().split('\n')[0].slice(0, 140)}`;
+      });
+      const gv = await e.token('--grant', 'grapevine', '--graph', G);
+      await t.check('grapevine-grant-reads-and-updates-rdf', {}, async () => {
+        ensure(gv, 'setup: could not mint a grapevine token for one graph');
+        const q = await e.post(`${e.door(G)}/api/sparql/query`, { query: 'ASK { ?s ?p ?o }' }, gv);
+        const u = await e.post(`${e.door(G)}/api/sparql/update`, { update: 'INSERT DATA { <urn:ops:t> <urn:ops:says> "testimony" }' }, gv);
+        const oq = await e.post(`${e.door(O)}/api/sparql/query`, { query: 'ASK { ?s ?p ?o }' }, gv);
+        const ou = await e.post(`${e.door(O)}/api/sparql/update`, { update: 'INSERT DATA { <urn:ops:t> <urn:ops:says> "x" }' }, gv);
+        ensure(q.status === 200 && u.status === 200, `on its graph: query HTTP ${q.status}, update HTTP ${u.status} ${u.text.slice(0, 100)}`);
+        ensure(oq.status === 403 && ou.status === 403, `on another graph: query HTTP ${oq.status}, update HTTP ${ou.status}`);
+        return 'query and update on its graph; another graph refused (403)';
+      });
+      await t.check('service-grant-only-with-owner-consent', {}, async () => {
+        const report = async () => { for (let i = 0; i < 75; i++) { const r = await e.req('GET', '/services/probe/report'); if (r.status === 200 && r.json) return r.json; await sleep(200); } return undefined; };
+        await e.cli(['service', 'enable', 'probe']);
+        const before = await report();
+        ensure(before, 'setup: the probe service never answered');
+        ensure(before.grantEnv === null && before.graphsEnv === null, `with requestsGrant alone the service got SOPHIA_SERVICE_GRANT ${before.grantEnv}, SOPHIA_SERVICE_GRAPHS ${before.graphsEnv}`);
+        await e.cli(['service', 'disable', 'probe']);
+        const en = await e.cli(['service', 'enable', 'probe', '--grant', 'grapevine', '--graph', G]);
+        ensure(en.code === 0, `service enable --grant grapevine --graph ${G}: exit ${en.code} ${en.stderr.trim().slice(0, 120)}`);
+        let after;
+        for (let i = 0; i < 25; i++) { after = await report(); if (after?.grantEnv) break; await sleep(200); }
+        ensure(after?.grantEnv === 'grapevine' && String(after?.graphsEnv).split(',').includes(G), `after consent: SOPHIA_SERVICE_GRANT ${after?.grantEnv}, SOPHIA_SERVICE_GRAPHS ${after?.graphsEnv}`);
+        return `requestsGrant alone: no grant; after enable --grant: SOPHIA_SERVICE_GRANT ${after.grantEnv}, SOPHIA_SERVICE_GRAPHS ${after.graphsEnv}`;
+      });
+      await e.cli(['service', 'disable', 'probe']);
+      // The roles: a published Operation and Compute, then what a grapevine (operations.invoke) caller can do.
+      const records = await workflow(e, G);
+      const pub = await e.post(`/emporium/ingest/${G}`, { vocab: 'workflow', payload: { kind: 'generic', records } });
+      const ro = await e.token('--grant', 'read-only');
+      await t.check('operations-invoke-caller-starts-published-operation', {}, async () => {
+        if (!hasCompute) skip('no Compute: give --engine-archive-dir with services/choreograph');
+        ensure(pub.status === 200, `setup: publish HTTP ${pub.status} ${pub.text.slice(0, 100)}`);
+        compute = await startCompute(e);
+        ensure(compute.ok, compute.why);
+        const r = await e.post(`${e.door(G)}/operations/ops.respond/invoke`, { text: 'from the grant' }, gv);
+        ensure(r.status === 200 && r.text.includes('heard: from the grant'), `the grapevine token invokes: HTTP ${r.status} ${r.text.slice(0, 160)}`);
+        return 'HTTP 200 "heard: from the grant"';
+      });
+      await t.check('operations-invoke-caller-cannot-write-documents', {}, async () => {
+        const r = await e.mcpAt(`${e.door(G)}/mcp`, 'write_document', { document_id: 'gv-doc', content: 'not allowed' }, gv);
+        const read = await e.mcp('read_document', { graphId: G, documentId: 'gv-doc' });
+        ensure(r.error && !String(read.payload?.content ?? '').includes('not allowed'), `write_document with the grapevine token: ${r.error ? 'refused' : 'accepted'} (${r.text.slice(0, 140)})`);
+        return `refused: ${String(r.error.message).slice(0, 100)}`;
+      });
+      await t.check('operations-invoke-caller-cannot-publish-or-stop-services', {}, async () => {
+        const p = await e.post(`/emporium/ingest/${G}`, { vocab: 'workflow', payload: { kind: 'generic', records } }, gv);
+        const st = await e.post('/api/services/choreograph/stop', {}, gv);
+        const sa = await e.post('/api/services/probe/start', {}, gv);
+        ensure(p.status === 403 && st.status === 403 && sa.status === 403, `publish HTTP ${p.status}, stop a service HTTP ${st.status}, start a service HTTP ${sa.status}`);
+        return 'publish, stop and start: 403';
+      });
+      await t.check('read-only-cannot-invoke', {}, async () => {
+        ensure(ro, 'setup: could not mint a read-only token');
+        const r = await e.post(`${e.door(G)}/operations/ops.respond/invoke`, { text: 'x' }, ro);
+        ensure(r.status === 403, `a read-only token invokes: HTTP ${r.status} ${r.text.slice(0, 140)}`);
+        return `HTTP 403 ${r.text.slice(0, 100)}`;
+      });
+      await t.check('capabilities-report-grant', {}, async () => {
+        const caps = (await e.req('GET', '/me/capabilities', undefined, gv)).json;
+        const lg = await e.mcpAt('/control/mcp', 'list_graphs', {}, gv);
+        const rows = lg.payload?.graphs ?? lg.payload ?? [];
+        const row = (Array.isArray(rows) ? rows : []).find((x) => (x.graphId ?? x.graph_id) === G);
+        ensure(caps?.grant === 'grapevine' && (caps.graphs || []).includes(G), `/me/capabilities: ${JSON.stringify({ role: caps?.role, grant: caps?.grant, graphs: caps?.graphs })}`);
+        ensure(row?.grant === 'grapevine', `list_graphs: ${JSON.stringify(row ?? lg.payload).slice(0, 160)}`);
+        return `/me/capabilities role ${caps.role}, grant ${caps.grant}, graphs [${caps.graphs}]; list_graphs names the grant`;
+      });
+    } finally { if (compute) await e.cli(['service', 'disable', 'choreograph']); await e.cli(['service', 'disable', 'probe']); await e.eng.stop(); }
+  });
+
   await reap(root);
   if (ownRoot && !ctx.keep) fs.rmSync(root, { recursive: true, force: true });
   return suite;
