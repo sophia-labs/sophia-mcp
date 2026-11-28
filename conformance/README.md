@@ -319,6 +319,19 @@ Backup while the engine runs: `backup_graph` on the control plane (POST /control
 - `backup-copy-restores-whole`: the copy, placed under graphs/ in a second home, reads all 40 notes and the restore point, and takes a write. Its busy note holds a value written before the backup, and its quad count equals the source's when the backup started.
 - `backup-of-old-folder-carries-no-source-path`: a folder that an older engine wrote, backed up by the engine under test. No file in the copy names the old home. Every file is scanned, the store included.
 
+## chat suite (`chat/suite.mjs`; `--tuwunel`, `--grapevine <checkout>`, `--python`, and the archive's Compute)
+
+Local chat end to end. The engine under test supervises a Tuwunel homeserver (matrix), Grapevine and Sophia Compute, and the owner's Matrix client mentions the Agent. Nothing is reimplemented: `chat/shim.py` loads the checkout's `scripts/local_chat_run.py` and calls its `run()` the way the checkout's tests do, with Compute's mock model `mock:done` (no key, no network). Everything listens on 127.0.0.1, and nothing is downloaded. Without every input the suite is one skip that names what is missing.
+
+Rows, from what the run saw:
+- `chat-agent-replies-in-the-thread-from-its-own-user`: the reply comes from the Agent's own user, in the thread, and is the mock model's output.
+- `chat-message-is-testimony-through-the-door`: SPARQL through the door finds the message as testimony.
+- `chat-without-consent-grapevine-does-not-start`: stopped, and it says what to run.
+- `chat-supervisor-restarts-matrix`, `-grapevine` and `-compute`: after a SIGKILL there is a new pid, and the Agent answers again.
+- `chat-leaves-nothing-running`
+
+No demonstration covers local Matrix chat, so these rows are unmapped. Ten (one ride suite on both chat hosts) is the vehicle client's chat host, not this.
+
 ## verbs suite (`verbs/suite.mjs`; needs `--sophia`)
 
 Small checks for the verbs no other suite proves:
