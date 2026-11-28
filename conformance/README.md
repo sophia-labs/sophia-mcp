@@ -259,7 +259,7 @@ Two more rows, each with its own label:
 - The archive lists the manifest first and no LOCK, LOG or `.lock` files.
 - `--door <url>` exits 3 for either verb, and `restore --as` exits 3.
 - A second restore exits 1 and changes nothing.
-- These archives exit 1 and place no file, in a home of their own: one with a byte changed inside a file, and one whose manifest says storageFormat 99. The changed-byte restore leaves an empty `.graph-staging` directory, which the row reports.
+- These archives exit 1 and place nothing, not even an empty `.graph-staging` directory, in a home of their own: one with a byte changed inside a file, and one whose manifest says storageFormat 99.
 - The restored graph keeps its documents, folder and place, history, restore point, artifact, createdAt and block ids.
 - `backup-carries-no-source-path` (open label `backup-carries-source-path`) is red: the source home's path is inside graph.json, artifact manifests and RDF.
 
@@ -370,7 +370,11 @@ The rows:
 - `--yes` restores the text.
 - The preview exits 2 and its `.confirm` ends with `--yes --revision <n>`.
 - Running that command after an edit exits 1 with "refused, nothing written", and the edit is kept. The row carries `restore-overwrites-concurrent-edit`, fixed.
-- `--yes` alone on a note with content exits 1. `--yes` alone on an empty note restores it (`doc-restore-yes-brings-the-text-back`).
+- `--yes` alone on a note with content exits 1. `--yes` alone on an empty note restores it (`restore-yes-alone-on-an-empty-note-restores`, on the repaired note).
+- `doc-restore-is-one-xml-write-with-the-snapshot-blocks`: `--yes --revision n --json` on the wiped two-paragraph note gives `.revision` n+1 and a `.route` naming xml. The block ids from `doc read --format xml` equal those of `doc read --at <snap> --format xml`, with no id twice and no trailing empty block.
+- `doctor-ledger-places-the-wipe-before-the-repair`: for the note 0.1.4 wiped and the newest engine repaired, `--ledger` exits 1 and the signal says "before the repair at".
+- `a-repaired-note-emptied-after-its-restore-is-not-flagged`: once that note is restored and then emptied with `doc write`, doctor exits 0 and lists it in `.emptiedNotFlagged`, saying "after the engine repaired its create".
+- `doc-read-at-format-xml-exits-3-on-0-1-4`, on the old home.
 - A pull after restoring holds on the newest engine.
 - `doctor --wiped` is clean after the restores.
 - A note emptied on purpose is not flagged.

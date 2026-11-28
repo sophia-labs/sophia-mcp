@@ -275,6 +275,23 @@ export async function runDaily(ctx) {
       ensure(canon(parse(r.stdout)) === canon(engine.payload) && !/hint/i.test(r.stdout), `stdout is not just the engine's result: ${r.stdout.slice(0, 120)}`);
     });
 
+    // XML writes that name a block id twice, or one the document holds: warned, never stored twice.
+    const P = (id, text) => `<paragraph data-block-id="${id}">${text}</paragraph>`;
+    await t.check('doc-write-xml-naming-an-id-twice-warns', {}, async () => {
+      const r = await go(['doc', 'write', 'xml-twice', ...D, '--format', 'xml', '--json'], { input: P('block-twice', 'a') + P('block-twice', 'b') });
+      const j = parse(r.stdout);
+      ensure(r.code === 0 && /warning: block-contract duplicate id/.test(r.stderr), `doc write --format xml with an id twice: ${said(r)}; stderr ${r.stderr.trim().slice(0, 120)}`);
+      ensure(Array.isArray(j?.warnings) && j.warnings.length, `.warnings is ${JSON.stringify(j?.warnings)}`);
+      return r.stderr.trim().split('\n').find((l) => /duplicate id/.test(l))?.slice(0, 140);
+    });
+    await t.check('doc-append-xml-with-a-present-id-inserts-nothing', {}, async () => {
+      await go(['doc', 'write', 'xml-have', ...D, '--format', 'xml'], { input: P('block-have', 'a') });
+      const r = await go(['doc', 'append', 'xml-have', ...D, '--format', 'xml', '--json'], { input: P('block-have', 'again') });
+      const j = parse(r.stdout);
+      ensure(r.code === 0 && /not inserted/.test(r.stdout + r.stderr) && (r.stdout + r.stderr).includes('block-have'), `doc append --format xml with a present id: ${said(r)}`);
+      ensure(j?.blocksInserted === 0, `.blocksInserted is ${JSON.stringify(j?.blocksInserted)}`);
+      return (r.stderr.trim() || 'not inserted').split('\n').find((l) => /not inserted/.test(l))?.slice(0, 140) ?? 'not inserted';
+    });
       }),
       group('adversarial', async (t) => {
     const D = ['--door', 'here', '--graph', 'daily-adv'];

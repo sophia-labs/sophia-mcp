@@ -47,7 +47,7 @@ export async function runRecovery(ctx) {
   };
 
   await suite.scenario('recovery', async (t) => {
-    const lost = { a: 'Remember the milk and the eggs.', b: 'The plan: ask Ana about the boat on Friday.', c: 'Adopted, but the words were gone.' };
+    const lost = { a: 'Remember the milk and the eggs.', b: 'The plan: ask Ana about the boat on Friday.\n\nThen book the ferry.', c: 'Adopted, but the words were gone.' };
     const profile = path.join(home, 'sophia');
     const wa = await wipe(profile, lost.a), wb = await wipe(profile, lost.b), wc = await wipe(profile, lost.c, ctx.engine);
     const up = await go(['up', '--json']);
@@ -67,6 +67,11 @@ export async function runRecovery(ctx) {
       ensure(row && /adopt/i.test(JSON.stringify(row.signal)), `--ledger signal for the repaired note: ${JSON.stringify(row?.signal ?? ledj).slice(0, 160)}`);
       return String(row.signal).slice(0, 140);
     });
+    await t.check('doctor-ledger-places-the-wipe-before-the-repair', {}, () => {
+      const row = (ledj?.wiped || []).find((w) => w.documentId === wc.documentId);
+      ensure(led.code === 1 && row && /before the repair at/.test(JSON.stringify(row.signal)), `doctor --wiped --ledger: exit ${led.code}; signal ${JSON.stringify(row?.signal).slice(0, 200)}`);
+      return String(row.signal).match(/before the repair at[^.;"]*/)?.[0];
+    });
     const dflt = await go(['doctor', '--wiped', ...D, '--json'], E);
     const dj = parse(dflt.stdout);
     await t.check('a-repaired-note-is-still-flagged-by-the-default-signal', {}, () => {
@@ -81,6 +86,7 @@ export async function runRecovery(ctx) {
       return `${(dj.wiped || []).length} flagged; the restore command is on stdout`;
     });
     const snapB = (dj?.wiped || []).find((w) => w.documentId === wb.documentId)?.restoreFrom?.snapshotId;
+    let restoredB;
     await t.check('doc-history-marks-the-wipe', {}, async () => {
       const h = parse((await go(['doc', 'history', wb.documentId, ...D, '--json'], E)).stdout);
       ensure(h?.snapshots?.[0]?.wipe === true, `.snapshots[0].wipe is ${h?.snapshots?.[0]?.wipe}`);
@@ -104,11 +110,30 @@ export async function runRecovery(ctx) {
       ensure(r.code === 1, `restoring the empty snapshot: ${said(r)}`);
     });
     await t.check('doc-restore-yes-brings-the-text-back', {}, async () => {
-      // --yes alone, on a note that is empty: the one case it replaces.
-      const r = await go(['doc', 'restore', wb.documentId, '--at', snapB, '--yes', ...D, '--json'], E);
+      // The preview's own confirm: --yes --revision <n>.
+      const pv = parse((await go(['doc', 'restore', wb.documentId, '--at', snapB, ...D, '--json'], E)).stdout);
+      const n = pv?.replaces?.revision;
+      ensure(Number.isInteger(n), `setup: the preview names no revision (${JSON.stringify(pv).slice(0, 120)})`);
+      const r = await go(['doc', 'restore', wb.documentId, '--at', snapB, '--yes', '--revision', String(n), ...D, '--json'], E);
+      const j = parse(r.stdout);
       const now = await go(['doc', 'read', wb.documentId, ...D], E);
-      ensure(parse(r.stdout)?.applied === true, `restore --yes: ${said(r)}`);
+      ensure(j?.applied === true, `restore --yes --revision ${n}: ${said(r)}`);
       ensure(now.stdout.trimEnd() === lost.b, `doc read after the restore: ${JSON.stringify(now.stdout)}`);
+      restoredB = { n, j };
+    });
+    await t.check('doc-restore-is-one-xml-write-with-the-snapshot-blocks', {}, async () => {
+      ensure(restoredB, 'cannot judge: the restore did not run');
+      const { n, j } = restoredB;
+      const ids = (x) => [...String(x).matchAll(/data-block-id="([^"]+)"/g)].map((m) => m[1]);
+      const cur = (await go(['doc', 'read', wb.documentId, '--format', 'xml', ...D], E)).stdout.trim();
+      const at = (await go(['doc', 'read', wb.documentId, '--at', snapB, '--format', 'xml', ...D], E)).stdout.trim();
+      const a = ids(cur);
+      ensure(j.revision === n + 1, `.revision ${j.revision} after a preview at ${n} (one write is ${n + 1})`);
+      ensure(/xml/.test(String(j.route ?? '')), `.route is ${JSON.stringify(j.route)}`);
+      ensure(a.length && a.join() === ids(at).join(), `block ids: now [${a}], the snapshot [${ids(at)}]`);
+      ensure(a.length === new Set(a).size, `a block id twice: [${a}]`);
+      ensure(!/<paragraph[^>]*>\s*<\/paragraph>\s*$|<paragraph[^>]*\/>\s*$/.test(cur), `a trailing empty block: ${cur.slice(-120)}`);
+      return `revision ${n} -> ${j.revision}; route ${j.route}; ${a.length} block ids equal the snapshot's, none twice, no trailing empty block`;
     });
     // The confirm: a preview names its revision; --yes --revision <n> writes only while the note is at n.
     const snapA = (dj?.wiped || []).find((w) => w.documentId === wa.documentId)?.restoreFrom?.snapshotId;
@@ -139,10 +164,17 @@ export async function runRecovery(ctx) {
       return said(r);
     });
     // Put the other two back, then a pull, then the doctor.
-    for (const w of [wa, wc]) {
+    for (const w of [wa]) {
       const snap = (dj.wiped.find((x) => x.documentId === w.documentId) || {}).restoreFrom?.snapshotId;
       if (snap) await go(['doc', 'restore', w.documentId, '--at', snap, '--yes', ...D], E);
     }
+    await t.check('restore-yes-alone-on-an-empty-note-restores', {}, async () => {
+      const snap = (dj.wiped.find((x) => x.documentId === wc.documentId) || {}).restoreFrom?.snapshotId;
+      ensure(snap, 'setup: no snapshot for the repaired note');
+      const r = await go(['doc', 'restore', wc.documentId, '--at', snap, '--yes', ...D], E);
+      const now = (await go(['doc', 'read', wc.documentId, ...D], E)).stdout.trimEnd();
+      ensure(r.code === 0 && now === lost.c, `--yes alone on the empty repaired note: ${said(r)}; it reads ${JSON.stringify(now.slice(0, 60))}`);
+    });
     await t.check('restore-then-pull-holds-on-the-newest-engine', {}, async () => {
       await go(['call', 'source_pull', '{"graphId":"garden"}', ...D, '--json'], E);
       const r = await go(['doc', 'read', wb.documentId, ...D], E);
@@ -161,12 +193,22 @@ export async function runRecovery(ctx) {
       ensure(r.code === 0 && !(j?.wiped || []).some((w) => w.documentId === 'on-purpose'), `doctor flags it (exit ${r.code})`);
       ensure((j?.emptiedNotFlagged || []).some((w) => w.documentId === 'on-purpose'), 'not listed in .emptiedNotFlagged');
     });
+    await t.check('a-repaired-note-emptied-after-its-restore-is-not-flagged', {}, async () => {
+      await go(['doc', 'write', wc.documentId, ...D], { ...E, input: '' });
+      const r = await go(['doctor', '--wiped', ...D, '--ledger', '--json'], E);
+      const j = parse(r.stdout);
+      const row = (j?.emptiedNotFlagged || []).find((w) => w.documentId === wc.documentId);
+      ensure(r.code === 0 && !(j?.wiped || []).some((w) => w.documentId === wc.documentId), `doctor flags it (exit ${r.code})`);
+      ensure(row && /after the engine repaired its create/.test(JSON.stringify(row)), `.emptiedNotFlagged: ${JSON.stringify(row ?? (j?.emptiedNotFlagged || []).map((w) => w.documentId)).slice(0, 200)}`);
+      return JSON.stringify(row).match(/[^"]*after the engine repaired its create[^"]*/)?.[0]?.slice(0, 140);
+    });
     await go(['down', '--json']);
 
     // The order rule, on a home only the 0.1.4 engine has opened: there a
     // restore does not survive the next pull, so upgrade first, then restore.
     // This row passes while that holds; a failure means the rule no longer
     // needs stating.
+    let atXml;
     await t.check('order-rule-on-0-1-4-a-restore-does-not-survive-a-pull', {}, async () => {
       const h2 = path.join(root, 'home-old'); fs.mkdirSync(h2, { recursive: true });
       const w = await wipe(path.join(h2, 'sophia'), 'Only the old engine saw this.');
@@ -177,6 +219,7 @@ export async function runRecovery(ctx) {
         const doc = parse((await g2(['doctor', '--wiped', '--graph', 'garden', '--json'])).stdout);
         const snap = (doc?.wiped || []).find((x) => x.documentId === w.documentId)?.restoreFrom?.snapshotId;
         ensure(snap, 'setup: doctor --wiped found nothing on the old engine');
+        atXml = await g2(['doc', 'read', w.documentId, '--at', snap, '--format', 'xml', '--graph', 'garden']);
         await g2(['doc', 'restore', w.documentId, '--at', snap, '--yes', '--graph', 'garden']);
         const before = (await g2(['doc', 'read', w.documentId, '--graph', 'garden'])).stdout.trimEnd();
         await g2(['call', 'source_pull', '{"graphId":"garden"}', '--graph', 'garden', '--json']);
@@ -185,6 +228,11 @@ export async function runRecovery(ctx) {
         ensure(after === '', `restored on the 0.1.4 engine, one source_pull later the note still reads ${JSON.stringify(after.slice(0, 60))}: the order rule may no longer need stating`);
         return 'restored, then one source_pull emptied it again: upgrade the engine first, then restore';
       } finally { await g2(['down', '--json']); }
+    });
+    await t.check('doc-read-at-format-xml-exits-3-on-0-1-4', {}, () => {
+      ensure(atXml, 'cannot judge: the 0.1.4 home did not come up');
+      ensure(atXml.code === 3, `doc read --at --format xml on 0.1.4: ${said(atXml)}`);
+      return said(atXml);
     });
   });
   await reap(root);

@@ -144,13 +144,15 @@
       "daily/doc-write-refuses-nul-bytes",
       "daily/doc-write-refuses-invalid-utf8",
       "daily/doc-write-refuses-more-than-8-mib",
-      "daily/doc-write-viewer-exits-4-writes-nothing"
+      "daily/doc-write-viewer-exits-4-writes-nothing",
+      "daily/doc-write-xml-naming-an-id-twice-warns"
     ],
     "doc append": [
       "daily/doc-append-lands-last",
       "daily/doc-append-missing-id-exits-1-pointing-to-doc-write",
       "daily/doc-append-viewer-exits-4",
-      "daily/adversarial-two-appends-racing"
+      "daily/adversarial-two-appends-racing",
+      "daily/doc-append-xml-with-a-present-id-inserts-nothing"
     ],
     "doc rm": [
       "daily/doc-rm-needs-yes-then-deletes",
@@ -176,7 +178,8 @@
       "recovery/restore-then-pull-holds-on-the-newest-engine",
       "recovery/doc-restore-preview-names-its-revision-and-the-confirming-command",
       "recovery/restore-refuses-after-a-concurrent-edit-since-the-preview",
-      "recovery/restore-yes-alone-on-a-note-with-content-exits-1"
+      "recovery/restore-yes-alone-on-a-note-with-content-exits-1",
+      "recovery/doc-restore-is-one-xml-write-with-the-snapshot-blocks"
     ],
     "chat": [
       "verbs/chat-without-vehicle-exits-3-with-one-line",

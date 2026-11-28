@@ -344,7 +344,8 @@ export async function runTravel(ctx) {
       const was = new Set(pre.split('\n')), added = tree(dHome).split('\n').filter((n) => n && !was.has(n));
       const placed = added.filter((n) => !fs.statSync(path.join(dHome, n)).isDirectory()), dirs = added.filter((n) => !placed.includes(n));
       ensure(r.code === 1 && !placed.length, `restore of a damaged archive: ${said(r)}; files placed: ${placed.slice(0, 4).join(', ')}`);
-      return `exit 1, no file placed` + (dirs.length ? `; empty directories left: ${dirs.join(', ')}` : '');
+      ensure(!dirs.length, `exit 1 and no file placed, but it left ${dirs.join(', ')}`);
+      return 'exit 1; nothing placed, no directory left';
     };
     await t.check('restore-of-an-archive-with-one-changed-byte-exits-1-and-places-nothing', {}, async () => {
       if (noBackup) skip(noBackup);
