@@ -36,6 +36,8 @@ import { runCommands } from './commands/suite.mjs';
 import { runTravel } from './travel/suite.mjs';
 import { runVerbs } from './verbs/suite.mjs';
 import { runRideHost } from './ride/host.mjs';
+import { runDaily } from './daily/suite.mjs';
+import { runUpdate } from './update/suite.mjs';
 import { Engine } from './lib/engine.mjs';
 import { brief, callTool } from './lib/mcp-http.mjs';
 import { cleanEnv, describeProc, freePort, listProcs, makeRoot, procsUnder, reap, run, sleep } from './lib/proc.mjs';
@@ -56,7 +58,7 @@ const onboardingArchive = a['onboarding-archive'] ? path.resolve(a['onboarding-a
 const allowKnownRed = Boolean(a['allow-known-red']);
 const allowOpenRed = Boolean(a['allow-open-red']);
 for (const f of [engine, mcp]) if (!fs.existsSync(f)) { console.error(`not found: ${f}`); process.exit(2); }
-const only = new Set(String(a.only || 'home,engine,door,cli,ride,ride-host,web,fresh,travel,verbs,commands').split(','));
+const only = new Set(String(a.only || 'home,engine,door,cli,ride,ride-host,web,fresh,travel,verbs,daily,update,commands').split(','));
 const root = makeRoot('sophia-prove-');
 const t00 = Date.now();
 
@@ -147,14 +149,16 @@ const tasks = [
   ['ride-host', async () => [await runRideHost({ dir: rideSuiteDir, root: path.join(root, 'ride-host') })]],
   ['web', async () => [await runWeb({ archiveDir, sophia, root: path.join(root, 'web') })]],
   ['travel', async () => [await runTravel({ engine, sophia, onboardingArchive, root: path.join(root, 'travel') })]],
-  ['verbs', async () => [await runVerbs({ engine, sophia, root: path.join(root, 'verbs') })]],
+  ['verbs', async () => [await runVerbs({ engine, sophia, mcp, root: path.join(root, 'verbs') })]],
+  ['daily', async () => [await runDaily({ engine, sophia, root: path.join(root, 'daily') })]],
+  ['update', async () => [await runUpdate({ sophia, mcp, root: path.join(root, 'update') })]],
   ['fresh', async () => { const f = await runFresh({ sophia, mcp, engine, network: Boolean(a.network), root: path.join(root, 'fresh') }); if (f.mode) notes.push(`fresh: ${f.mode}` + (f.firstGraphSeconds ? `; install start to first graph ${f.firstGraphSeconds.toFixed(1)} s` : '')); return [f]; }],
   ['door', doorTask],
 ].filter(([name]) => only.has(name));
 
 const slots = new Array(tasks.length);
 // Start the longest suites first so they overlap the rest; print in task order.
-const LONG = ['travel', 'fresh', 'web', 'cli'];
+const LONG = ['travel', 'daily', 'fresh', 'web', 'cli'];
 const startOrder = tasks.map((_, i) => i).sort((x, y) => (LONG.indexOf(tasks[x][0]) + 1 || 99) - (LONG.indexOf(tasks[y][0]) + 1 || 99) || x - y);
 let next = 0;
 const tWall = Date.now();
