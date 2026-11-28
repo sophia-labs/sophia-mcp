@@ -38,6 +38,7 @@ pub mod composed;
 pub use composed::ComposedBackend;
 
 pub mod mode;
+pub mod profile;
 pub use mode::{ModeBackend, ModeOptions};
 
 #[cfg(feature = "local-garden-lib")]

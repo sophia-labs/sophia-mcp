@@ -63,7 +63,10 @@ pub const COMMANDS: &[Spec] = &[
         hosts: LD,
         json: true,
         exit_codes: C0134,
-        proofs: &[],
+        proofs: &[
+            "daily/find-lexical-finds-the-words",
+            "daily/find-semantic-says-whether-the-index-answered",
+            "daily/find-viewer-can-search",],
         example: "sophia find heron --json",
     },
     Spec {
@@ -72,7 +75,11 @@ pub const COMMANDS: &[Spec] = &[
         hosts: LD,
         json: true,
         exit_codes: C0134,
-        proofs: &[],
+        proofs: &[
+            "daily/doc-read-prints-the-whole-paged-document-and-nothing-else",
+            "daily/doc-read-closed-pipe-exits-0",
+            "daily/doc-read-missing-id-exits-1",
+            "daily/doc-read-viewer-gets-the-same",],
         example: "sophia doc read d1",
     },
     Spec {
@@ -81,7 +88,13 @@ pub const COMMANDS: &[Spec] = &[
         hosts: LD,
         json: true,
         exit_codes: C0134,
-        proofs: &[],
+        proofs: &[
+            "daily/doc-write-says-created-then-replaced",
+            "daily/doc-read-pipe-doc-write-is-byte-identical",
+            "daily/doc-write-refuses-nul-bytes",
+            "daily/doc-write-refuses-invalid-utf8",
+            "daily/doc-write-refuses-more-than-8-mib",
+            "daily/doc-write-viewer-exits-4-writes-nothing",],
         example: "sophia doc write d1 --title Notes < notes.md",
     },
     Spec {
@@ -90,7 +103,11 @@ pub const COMMANDS: &[Spec] = &[
         hosts: LD,
         json: true,
         exit_codes: C0134,
-        proofs: &[],
+        proofs: &[
+            "daily/doc-append-lands-last",
+            "daily/doc-append-missing-id-exits-1-pointing-to-doc-write",
+            "daily/doc-append-viewer-exits-4",
+            "daily/adversarial-two-appends-racing",],
         example: "echo 'one more line' | sophia doc append d1",
     },
     Spec {
@@ -99,7 +116,10 @@ pub const COMMANDS: &[Spec] = &[
         hosts: LD,
         json: true,
         exit_codes: C0134,
-        proofs: &[],
+        proofs: &[
+            "daily/doc-ls-lists-every-document-across-pages",
+            "daily/doc-ls-folder-lists-only-that-folder",
+            "daily/doc-ls-viewer-can-list",],
         example: "sophia doc ls --json",
     },
     Spec {
@@ -108,7 +128,9 @@ pub const COMMANDS: &[Spec] = &[
         hosts: LD,
         json: true,
         exit_codes: C0134,
-        proofs: &[],
+        proofs: &[
+            "daily/query-json-is-the-engines-sparql-result",
+            "daily/query-zero-rows-without-graph-hints-on-stderr-only",],
         example: "sophia query 'SELECT ?d ?t WHERE { GRAPH ?g { ?d <http://purl.org/dc/terms/title> ?t } }'",
     },
     Spec {
@@ -117,7 +139,9 @@ pub const COMMANDS: &[Spec] = &[
         hosts: LD,
         json: true,
         exit_codes: C0134,
-        proofs: &[],
+        proofs: &[
+            "daily/doc-rm-needs-yes-then-deletes",
+            "daily/doc-rm-viewer-exits-4",],
         example: "sophia doc rm d1 --yes",
     },
     Spec {
@@ -126,26 +150,35 @@ pub const COMMANDS: &[Spec] = &[
         hosts: LD,
         json: true,
         exit_codes: C0134,
-        proofs: &[],
+        proofs: &[
+            "daily/local-graph-use-sets-the-default",
+            "daily/door-graph-use-sets-the-default",
+            "daily/local-graph-flag-and-env-override-the-default",
+            "daily/door-graph-use-of-an-unlisted-graph-exits-1-stores-nothing",
+            "daily/no-graph-chosen-exits-2-and-lists-graphs",],
         example: "sophia graph use notes",
     },
 
     Spec {
         path: &["mcp"],
-        summary: "Serve MCP over stdio for an agent: exactly sophia-mcp, same flags",
+        summary: "Serve MCP over stdio for an agent: exactly sophia-mcp, same flags; --tools daily|read lists about ten tools instead of ~134",
         hosts: LD,
         json: false,
         exit_codes: C01,
-        proofs: &["cli/mcp-over-stdio-lists-same-graph"],
-        example: "sophia mcp",
+        proofs: &[
+            "verbs/sophia-mcp-verb-answers-as-sophia-mcp-does","cli/mcp-over-stdio-lists-same-graph"],
+        example: "sophia mcp --tools daily",
     },
     Spec {
         path: &["mcp", "update"],
-        summary: "Replace the sophia-mcp binary with the newest release (checksum-verified)",
+        summary: "Replace sophia and sophia-mcp, side by side, each with its own binary from the newest release (checksum-verified, atomic per file; the old pair stays if anything fails)",
         hosts: NONE,
         json: false,
         exit_codes: C01,
-        proofs: &[],
+        proofs: &[
+            "update/mcp-update-check-reports-the-newer-version",
+            "update/mcp-update-installs-the-verified-release",
+            "update/mcp-update-refuses-a-tampered-archive",],
         example: "sophia mcp update --check",
     },
     Spec {
@@ -229,34 +262,34 @@ pub const COMMANDS: &[Spec] = &[
     },
     Spec {
         path: &["token", "new"],
-        summary: "Mint a token (viewer, editor or owner); shown once",
-        hosts: L,
+        summary: "Mint a token (viewer, editor or owner), shown once; --graph limits it to graphs, --expires 90s|10m|12h|30d sets its life; --door mints through a door's /me/api-keys",
+        hosts: LD,
         json: true,
-        exit_codes: C01,
+        exit_codes: C0134,
         proofs: &["cli/token-new-viewer"],
-        example: "sophia token new --label laptop --role editor --json",
+        example: "sophia token new --label agent --role editor --graph notes --expires 12h --json",
     },
     Spec {
         path: &["token", "ls"],
-        summary: "List the home's tokens, never their secrets",
-        hosts: L,
+        summary: "List the home's tokens (or a door's with --door), never their secrets",
+        hosts: LD,
         json: true,
-        exit_codes: C01,
+        exit_codes: C0134,
         proofs: &["cli/token-ls-lists-without-secrets"],
         example: "sophia token ls --json",
     },
     Spec {
         path: &["token", "revoke"],
-        summary: "Revoke a token by id",
-        hosts: L,
+        summary: "Revoke a token by id or a unique prefix (at a door with --door)",
+        hosts: LD,
         json: true,
-        exit_codes: C01,
+        exit_codes: C0134,
         proofs: &["cli/token-revoke-takes-effect"],
         example: "sophia token revoke 0dec7262 --json",
     },
     Spec {
         path: &["connect"],
-        summary: "Mint a token for a harness and write its MCP configuration (claude: ./.mcp.json)",
+        summary: "Mint a token for a harness and write its MCP configuration (claude: ./.mcp.json); --skill writes the agent skill, --tools sets the server's tool profile, --remove undoes",
         hosts: L,
         json: true,
         exit_codes: C01,
@@ -264,7 +297,7 @@ pub const COMMANDS: &[Spec] = &[
             "cli/connect-claude-writes-a-working-mcp-json",
             "fresh/connect-claude-entry-answers",
         ],
-        example: "sophia connect claude --json",
+        example: "sophia connect claude --skill --tools daily --json",
     },
     Spec {
         path: &["open"],
@@ -371,7 +404,7 @@ pub const COMMANDS: &[Spec] = &[
     },
     Spec {
         path: &["graph", "info"],
-        summary: "One graph: owner, role, state and (grammar doors) its address",
+        summary: "One graph: owner, role, state and (grammar doors) its address; the control plane's graph_info when the door offers it",
         hosts: LD,
         json: true,
         exit_codes: C0134,
@@ -382,7 +415,7 @@ pub const COMMANDS: &[Spec] = &[
     },
     Spec {
         path: &["graph", "new"],
-        summary: "Create a graph through a door (exit 3 when the door offers no creation)",
+        summary: "Create a graph through a door's control plane (exit 4 without graphs.write; exit 3 when the door offers no creation)",
         hosts: LD,
         json: true,
         exit_codes: C0134,
@@ -417,6 +450,24 @@ pub const COMMANDS: &[Spec] = &[
             "travel/cli-import-onto-existing-graph-refused",
         ],
         example: "sophia graph import notes.tar.gz --as notes --json",
+    },
+    Spec {
+        path: &["chat"],
+        summary: "Chat through the vehicle client (vehicle room, or any vehicle verb), bound to the door and graph; exit 3 when vehicle is not installed",
+        hosts: LD,
+        json: true,
+        exit_codes: C0134,
+        proofs: &[],
+        example: "sophia chat sessions --json",
+    },
+    Spec {
+        path: &["ride"],
+        summary: "The JSONL ride for agents through vehicle ride, bound to the door and graph; exit 3 when vehicle is not installed",
+        hosts: LD,
+        json: true,
+        exit_codes: C0134,
+        proofs: &[],
+        example: "sophia ride --new --client-id agent-7",
     },
     Spec {
         path: &["commands"],
@@ -597,16 +648,14 @@ mod tests {
     #[test]
     fn help_comes_from_the_manifest() {
         let mut cmd = apply(super::super::SophiaCli::command());
-        let mcp = cmd.find_subcommand_mut("mcp").unwrap();
-        let update = mcp.find_subcommand_mut("update").unwrap();
+        let chat = cmd.find_subcommand_mut("chat").unwrap();
         assert!(
-            update
-                .get_about()
+            chat.get_about()
                 .unwrap()
                 .to_string()
                 .ends_with("(unproven)"),
             "{:?}",
-            update.get_about()
+            chat.get_about()
         );
         let up = cmd.find_subcommand_mut("up").unwrap();
         assert!(!up.get_about().unwrap().to_string().contains("unproven"));
@@ -641,7 +690,14 @@ mod tests {
                 let found = if let Some(case) = check.strip_prefix("resolver-client-") {
                     src.contains(&format!("\"name\": \"{case}\""))
                 } else {
+                    // A literal name, or a template `${x}-rest` whose
+                    // prefix value appears in the suite as a string.
                     src.contains(&format!("'{check}'"))
+                        || check.match_indices('-').any(|(i, _)| {
+                            let (prefix, rest) = (&check[..i], &check[i..]);
+                            src.contains(&format!("}}{rest}`"))
+                                && src.contains(&format!("'{prefix}'"))
+                        })
                 };
                 assert!(found, "{p}: no such check in conformance/{dir}");
             }

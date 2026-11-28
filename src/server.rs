@@ -196,7 +196,10 @@ fn redact_error_message(e: &anyhow::Error) -> String {
 /// else the backend raised (transport, upstream HTTP, activation timeout) →
 /// `BACKEND_ERROR` with the full error chain as the message.
 fn error_code(e: &anyhow::Error) -> i64 {
-    if e.downcast_ref::<ToolNotFound>().is_some() {
+    if e.downcast_ref::<ToolNotFound>().is_some()
+        || e.downcast_ref::<crate::backend::profile::NotInProfile>()
+            .is_some()
+    {
         mcp::METHOD_NOT_FOUND
     } else {
         mcp::BACKEND_ERROR

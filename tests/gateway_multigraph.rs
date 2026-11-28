@@ -1517,3 +1517,55 @@ async fn cell_tool_object_structured_content_is_unchanged_at_the_client() {
     );
     assert!(seen["structuredContent"].get("items").is_none());
 }
+
+/// A tool profile applies to the gateway backend too: `daily` keeps the
+/// daily tools the gateway lists (here the cell's and the control plane's
+/// list_graphs), drops the rest,
+/// leaves schemas untouched, and refuses a call outside it before it
+/// reaches the gateway.
+#[tokio::test]
+async fn a_tool_profile_filters_the_gateway_union_and_refuses_outside_calls() {
+    use sophia_mcp::backend::profile::{NotInProfile, Profile, ProfileBackend};
+    let server = MockServer::start().await;
+    mount_control(&server, "/control/mcp", &["notes"]).await;
+    mount_warm_cell(&server, "notes").await;
+    let gw: std::sync::Arc<dyn Backend> = std::sync::Arc::new(connect(&server, "notes").await);
+    let full = gw.list_tools(json!({})).await.unwrap();
+    let daily = ProfileBackend::wrap(gw.clone(), Profile::Daily);
+    let tools = daily.list_tools(json!({})).await.unwrap();
+    let names: Vec<&str> = tools["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["list_graphs", "control_list_graphs"]);
+    let original = full["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "list_graphs")
+        .unwrap();
+    assert_eq!(
+        &tools["tools"][0], original,
+        "schemas pass through untouched"
+    );
+    let before = requests_to(&server, "/control/mcp").await;
+    let err = daily
+        .call_tool(json!({ "name": "control_create_graph", "arguments": { "graphId": "n2" } }))
+        .await
+        .unwrap_err();
+    let refusal = err.downcast_ref::<NotInProfile>().expect("NotInProfile");
+    assert_eq!(refusal.profile, "daily");
+    assert!(err.to_string().contains("--tools all"), "{err}");
+    assert_eq!(
+        requests_to(&server, "/control/mcp").await,
+        before,
+        "no request for a refused call"
+    );
+    let ok = daily
+        .call_tool(json!({ "name": "control_list_graphs", "arguments": {} }))
+        .await
+        .unwrap();
+    assert!(ok["structuredContent"].is_array());
+}

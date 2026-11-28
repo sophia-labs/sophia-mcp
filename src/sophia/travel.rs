@@ -46,7 +46,7 @@ async fn reach(door: &super::DoorArgs) -> anyhow::Result<Connected> {
 
 /// A non-2xx answer from a REST route, as a coded error: 404/405 means the
 /// door does not offer the route (3); 403 a role refusal (4).
-async fn check(resp: reqwest::Response, what: &str) -> anyhow::Result<Value> {
+pub(super) async fn check(resp: reqwest::Response, what: &str) -> anyhow::Result<Value> {
     let status = resp.status();
     let body = resp.text().await.unwrap_or_default();
     let parsed: Value = serde_json::from_str(&body).unwrap_or(Value::Null);

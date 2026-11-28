@@ -201,6 +201,56 @@ pub fn check(i: &Inputs) -> Vec<Finding> {
     out
 }
 
+/// How the project in `dir` reaches Sophia: its `.mcp.json` `sophia` entry
+/// (and its tool profile) and a sophia skill in the project or the user's
+/// skills folder. `recommended` is the skill plus the `daily` profile.
+pub fn project_setup(dir: &Path) -> serde_json::Value {
+    let entry = std::fs::read_to_string(dir.join(".mcp.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v["mcpServers"].get("sophia").cloned());
+    let profile = entry.as_ref().map(|e| {
+        let args: Vec<String> = e["args"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        args.windows(2)
+            .find(|w| w[0] == "--tools")
+            .map(|w| w[1].clone())
+            .or_else(|| e["env"]["SOPHIA_MCP_TOOLS"].as_str().map(str::to_string))
+            .unwrap_or_else(|| "all".into())
+    });
+    let ours = |p: PathBuf| {
+        std::fs::read_to_string(&p)
+            .is_ok_and(|t| t.starts_with("---\nname: sophia\n"))
+            .then(|| p.display().to_string())
+    };
+    let project_skill = ours(dir.join(".claude/skills/sophia/SKILL.md"));
+    let user_skill = sophia_home::home_dir_from(std::env::consts::OS, &sophia_home::process_env)
+        .and_then(|h| ours(h.join(".claude/skills/sophia/SKILL.md")));
+    let skill = project_skill.clone().or(user_skill.clone());
+    let recommended = skill.is_some() && profile.as_deref() == Some("daily");
+    let summary = match (&profile, &skill) {
+        (None, None) => "no sophia MCP entry and no sophia skill here (`sophia connect claude --skill --tools daily` sets both up)".to_string(),
+        (Some(p), None) => format!("MCP entry with the {p:?} tool profile, no skill{}", if p == "all" { " (every tool in context: consider `sophia connect claude --skill --tools daily`)" } else { "" }),
+        (None, Some(s)) => format!("the sophia skill ({s}), no MCP entry"),
+        (Some(p), Some(s)) if recommended => format!("the recommended setup: the skill ({s}) and an MCP entry with the {p:?} profile"),
+        (Some(p), Some(s)) => format!("the skill ({s}) and an MCP entry with the {p:?} profile"),
+    };
+    json!({
+        "mcpEntry": entry.is_some(),
+        "toolsProfile": profile,
+        "projectSkill": project_skill,
+        "userSkill": user_skill,
+        "recommended": recommended,
+        "summary": summary,
+    })
+}
+
 /// `v22.19.0` -> `(22, 19, 0)`. Missing minor/patch count as 0.
 pub fn parse_node_version(raw: &str) -> Option<(u64, u64, u64)> {
     let raw = raw.trim().trim_start_matches('v');
@@ -249,8 +299,45 @@ pub async fn run(a: &DoctorArgs) -> anyhow::Result<Outcome> {
     out["gardend"] = json!(inputs.gardend.as_ref().map(|p| p.display().to_string()));
     out["node"] = json!(inputs.node_version);
     out["findings"] = json!(findings);
+    let setup = project_setup(&std::env::current_dir().unwrap_or_default());
+    let vehicle = super::vehicle::find();
+    let vehicle_version = vehicle.as_deref().and_then(super::vehicle::version);
+    out["setup"] = setup.clone();
+    let vehicle_sha = vehicle
+        .as_ref()
+        .and_then(|p| std::fs::read(p).ok())
+        .map(|b| {
+            use sha2::Digest;
+            sha2::Sha256::digest(&b)
+                .iter()
+                .take(6)
+                .map(|x| format!("{x:02x}"))
+                .collect::<String>()
+        });
+    out["vehicle"] = json!({
+        "path": vehicle.as_ref().map(|p| p.display().to_string()),
+        "version": vehicle_version,
+        "sha256Prefix": vehicle_sha,
+    });
+    let mut info = vec![format!(
+        "setup: {}",
+        setup["summary"].as_str().unwrap_or("")
+    )];
+    info.push(match (&vehicle, &vehicle_version) {
+        (Some(p), Some(v)) => format!("vehicle: {v} ({})", p.display()),
+        (Some(p), None) => format!(
+            "vehicle: {} (it reports no version; sha256 {}…)",
+            p.display(),
+            vehicle_sha.as_deref().unwrap_or("?")
+        ),
+        (None, _) => "vehicle: not installed (sophia chat and sophia ride need it)".into(),
+    });
     let text = if findings.is_empty() {
-        format!("No problems found for {}.", resolved.dir.display())
+        format!(
+            "No problems found for {}.\n{}",
+            resolved.dir.display(),
+            info.join("\n")
+        )
     } else {
         findings
             .iter()
