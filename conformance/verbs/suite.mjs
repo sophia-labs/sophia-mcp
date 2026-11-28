@@ -21,7 +21,7 @@ const stdin = (bin, args, input, opts) => new Promise((resolve) => {
   const c = spawn(bin, args, { env: opts.env, cwd: opts.cwd, stdio: ['pipe', 'pipe', 'pipe'] });
   let stdout = '', stderr = '';
   c.stdout.on('data', (d) => { stdout += d; }); c.stderr.on('data', (d) => { stderr += d; });
-  c.on('close', (code) => resolve({ code, stdout, stderr })); c.stdin.end(input);
+  c.on('close', (code) => resolve({ code, stdout, stderr })); c.stdin.on('error', () => {}); c.stdin.end(input);
 });
 
 export async function runVerbs(ctx) {

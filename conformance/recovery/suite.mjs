@@ -22,7 +22,7 @@ const said = (r) => `exit ${r.code ?? r.signal}; ${(r.stderr || r.stdout || '').
 const sh = (bin, args, { env, cwd, input }) => new Promise((resolve) => {
   const c = spawn(bin, args, { env, cwd, stdio: ['pipe', 'pipe', 'pipe'] });
   let stdout = '', stderr = ''; c.stdout.on('data', (d) => { stdout += d; }); c.stderr.on('data', (d) => { stderr += d; });
-  c.on('close', (code) => resolve({ code, stdout, stderr })); c.stdin.end(input ?? '');
+  c.on('close', (code) => resolve({ code, stdout, stderr })); c.stdin.on('error', () => {}); c.stdin.end(input ?? '');
 });
 
 export async function runRecovery(ctx) {

@@ -21,7 +21,7 @@ function runIn(bin, args, input, opts) {
     c.stdout.on('data', (d) => { stdout += d; }); c.stderr.on('data', (d) => { stderr += d; });
     const timer = setTimeout(() => c.kill('SIGKILL'), 30000);
     c.on('close', (code, signal) => { clearTimeout(timer); resolve({ code, signal, stdout, stderr }); });
-    c.stdin.end(input);
+    c.stdin.on('error', () => {}); c.stdin.end(input);
   });
 }
 
