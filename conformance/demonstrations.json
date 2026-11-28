@@ -217,6 +217,7 @@
         "integrity/a-pull-does-not-wipe-a-note-with-a-stuck-create",
         "integrity/repair-adopts-the-client-identity",
         "integrity/repair-does-not-adopt-a-named-identity",
+        "integrity/a-refused-repair-names-its-error-and-is-not-re-run",
         "integrity/repair-keeps-history-of-a-wiped-note",
         "integrity/offline-pull-admits-what-the-bundle-carries",
         "recovery/doctor-wiped-lists-the-note-with-the-restore-command",
@@ -230,7 +231,8 @@
         "recovery/a-repaired-note-is-still-flagged-by-the-default-signal",
         "recovery/restoring-an-empty-snapshot-is-refused",
         "recovery/restore-refuses-after-a-concurrent-edit-since-the-preview",
-        "recovery/restore-then-pull-holds-on-the-newest-engine"
+        "recovery/restore-then-pull-holds-on-the-newest-engine",
+        "recovery/order-rule-on-0-1-4-a-restore-does-not-survive-a-pull"
       ],
       "cf-local": [],
       "cf-real": [],
@@ -239,8 +241,7 @@
         "the browser's own offline queue: the integrity rows push creates over MCP as the app does, not through the app",
         "a stuck create made by racing a fixed engine: the stuck-create row needs --old-engine to build the damage, and skips without it (CI's built-engine job has none)",
         "updates and moves under a foreign identity: only creates, recreates and their re-sends are checked",
-        "what recovery cannot bring back: live edits made after the last snapshot, and block ids and formatting (a restore writes the snapshot back as markdown, until the engine offers an exact restore)",
-        "the order rule on the released engine: a note restored there is emptied again by the next pull (recovery/restore-then-pull-on-a-profile-only-0-1-4-opened documents it and is not counted); upgrade first, then restore"
+        "what recovery cannot bring back: live edits made after the last snapshot, and block ids and formatting (a restore writes the snapshot back as markdown, until the engine offers an exact restore)"
       ]
     },
     {

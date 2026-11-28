@@ -116,6 +116,11 @@
       "status": "fixed",
       "fixedIn": "sophia >= 2904711",
       "what": "`sophia doc restore --yes` reads the document's revision again at write time, so an edit made after the preview is replaced without a refusal (expectedRevision guards only the instant between that read and the write)"
+    },
+    "refused-effect-unnamed": {
+      "status": "fixed",
+      "fixedIn": "engine >= 0b927f5",
+      "what": "a re-sent create whose effect was refused (its identity was named by another client) carried no effectErrorCode or effectRetryable in its receipt, and the engine re-ran it on later pushes and pulls"
     }
   }
 }
