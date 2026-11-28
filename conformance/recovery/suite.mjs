@@ -143,8 +143,11 @@ export async function runRecovery(ctx) {
     });
     await go(['down', '--json']);
 
-    // The order rule, on a home only the 0.1.4 engine has opened.
-    await t.check('restore-then-pull-on-a-profile-only-0-1-4-opened', { known: 'pull-rewipes' }, async () => {
+    // The order rule, on a home only the 0.1.4 engine has opened: there a
+    // restore does not survive the next pull, so upgrade first, then restore.
+    // This row passes while that holds; a failure means the rule no longer
+    // needs stating.
+    await t.check('order-rule-on-0-1-4-a-restore-does-not-survive-a-pull', {}, async () => {
       const h2 = path.join(root, 'home-old'); fs.mkdirSync(h2, { recursive: true });
       const w = await wipe(path.join(h2, 'sophia'), 'Only the old engine saw this.');
       const env2 = toolEnv(root, h2, ctx.oldEngine, { SOPHIA_MCP_NO_UPDATE_CHECK: '1', SOPHIA_MCP_GARDEN_BIN: ctx.oldEngine });
@@ -159,7 +162,8 @@ export async function runRecovery(ctx) {
         await g2(['call', 'source_pull', '{"graphId":"garden"}', '--graph', 'garden', '--json']);
         const after = (await g2(['doc', 'read', w.documentId, '--graph', 'garden'])).stdout.trimEnd();
         ensure(before === 'Only the old engine saw this.', `setup: the restore read back ${JSON.stringify(before)}`);
-        ensure(after === before, `restored on the 0.1.4 engine, one source_pull later the note reads ${JSON.stringify(after)}: upgrade the engine first, then restore`);
+        ensure(after === '', `restored on the 0.1.4 engine, one source_pull later the note still reads ${JSON.stringify(after.slice(0, 60))}: the order rule may no longer need stating`);
+        return 'restored, then one source_pull emptied it again: upgrade the engine first, then restore';
       } finally { await g2(['down', '--json']); }
     });
   });

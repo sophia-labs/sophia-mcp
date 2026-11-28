@@ -171,8 +171,8 @@ export async function runIntegrity(ctx) {
     // makes all of them, one session of the engine under test judges them.
     {
       const rroot = path.join(root, 'repair'), profile = path.join(rroot, 'profile');
-      const names = ['repair-adopts-the-client-identity', 'repair-does-not-adopt-a-named-identity', 'repair-keeps-history-of-a-wiped-note', 'a-pull-does-not-wipe-a-note-with-a-stuck-create'];
-      const labels = { 'a-pull-does-not-wipe-a-note-with-a-stuck-create': 'pull-rewipes' };
+      const names = ['repair-adopts-the-client-identity', 'repair-does-not-adopt-a-named-identity', 'a-refused-repair-names-its-error-and-is-not-re-run', 'repair-keeps-history-of-a-wiped-note', 'a-pull-does-not-wipe-a-note-with-a-stuck-create'];
+      const labels = { 'a-pull-does-not-wipe-a-note-with-a-stuck-create': 'pull-rewipes', 'a-refused-repair-names-its-error-and-is-not-re-run': 'refused-effect-unnamed' };
       if (!ctx.oldEngine || !fs.existsSync(ctx.oldEngine)) {
         for (const n of names) await t.skip(n, { known: labels[n] || 'stuck-create-repair' }, 'no --old-engine given: a stuck create cannot be made by racing a fixed engine');
       } else {
@@ -207,6 +207,7 @@ export async function runIntegrity(ctx) {
         try {
           const need = (s) => { if (!s) skip('the --old-engine left no stuck create in 20 tries (it may already be fixed)'); };
           const adopted = (r) => r?.receipts?.[0]?.outcome?.adoptedIdentity;
+          let namedReceipt;
           // First, before any push here: a pull alone must not empty a stuck note.
           await t.check('a-pull-does-not-wipe-a-note-with-a-stuck-create', { known: 'pull-rewipes' }, async () => {
             need(S.pull);
@@ -233,9 +234,24 @@ export async function runIntegrity(ctx) {
             need(S.named);
             const { op, X } = S.named;
             const r = await ne.call('source_push', { graphId: GRAPH, graphIncarnation: g, operations: [op] });
+            namedReceipt = r?.receipts?.[0];
             const now = (await ne.blob(op.documentId)).inc;
             ensure(!adopted(r) && now === X, `a create whose foreign identity another client named: adoptedIdentity ${JSON.stringify(adopted(r))}, identity now ${now === X ? 'the foreign one' : now === op.newDocumentIncarnation ? "the client's" : now}`);
             return `not adopted (receipt ${receipt(r)}); the identity stays the one a client named`;
+          });
+          await t.check('a-refused-repair-names-its-error-and-is-not-re-run', { known: 'refused-effect-unnamed' }, async () => {
+            need(S.named);
+            ensure(namedReceipt, 'setup: the named-identity row left no receipt');
+            const { op, X } = S.named;
+            const { effectErrorCode: code, effectRetryable: retry } = namedReceipt;
+            ensure(code === 'stale_document_incarnation' && retry === false, `the refused create's receipt: status ${namedReceipt.status}, effectErrorCode ${JSON.stringify(code)}, effectRetryable ${JSON.stringify(retry)}`);
+            const before = await ne.content(op.documentId);
+            await ne.call('source_pull', { graphId: GRAPH });
+            await ne.call('source_push', { graphId: GRAPH, graphIncarnation: g, operations: [update(S.adopt?.op.documentId || op.documentId, S.adopt?.op.newDocumentIncarnation || X)] });
+            const after = await ne.content(op.documentId);
+            const now = (await ne.blob(op.documentId)).inc;
+            ensure(after === before && now === X, `after a pull and a push the named note reads ${JSON.stringify(String(after).slice(0, 60))} under ${now === X ? 'the named identity' : 'another identity'}`);
+            return `effectErrorCode ${code}, effectRetryable false; a later pull and push left the note and its identity alone`;
           });
           await t.check('repair-keeps-history-of-a-wiped-note', { known: 'stuck-create-repair' }, async () => {
             need(S.wiped);
