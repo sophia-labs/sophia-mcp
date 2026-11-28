@@ -1,5 +1,5 @@
 {
-  "about": "The proof ids this harness would give each `sophia` verb (sophia.commands/1 `proofs`). door/<check> means the native door. `graph export` and `graph import` are for the verbs HOME is building. A verb with an empty list has no check yet; a proof id is only valid if it exists and passes in the same run, so `commands/...` ids are circular for the `commands` verb and may be dropped. A proof id is valid only if it exists and passes in the same run; the commands suite runs last and cannot prove itself. doc restore leaves out recovery/restore-refuses-after-a-concurrent-edit-since-the-preview while its label is open.",
+  "about": "The proof ids this harness would give each `sophia` verb (sophia.commands/1 `proofs`). door/<check> means the native door. `graph export` and `graph import` are for the verbs HOME is building. A verb with an empty list has no check yet; a proof id is only valid if it exists and passes in the same run, so `commands/...` ids are circular for the `commands` verb and may be dropped. A proof id is valid only if it exists and passes in the same run; the commands suite runs last and cannot prove itself.",
   "proofs": {
     "mcp": [
       "cli/mcp-over-stdio-lists-same-graph",
@@ -173,7 +173,10 @@
       "recovery/doc-restore-without-yes-previews-and-changes-nothing",
       "recovery/doc-restore-yes-brings-the-text-back",
       "recovery/restoring-an-empty-snapshot-is-refused",
-      "recovery/restore-then-pull-holds-on-the-newest-engine"
+      "recovery/restore-then-pull-holds-on-the-newest-engine",
+      "recovery/doc-restore-preview-names-its-revision-and-the-confirming-command",
+      "recovery/restore-refuses-after-a-concurrent-edit-since-the-preview",
+      "recovery/restore-yes-alone-on-a-note-with-content-exits-1"
     ],
     "chat": [
       "verbs/chat-without-vehicle-exits-3-with-one-line",
@@ -183,6 +186,25 @@
     "ride": [
       "verbs/ride-without-vehicle-exits-3-with-one-line",
       "verbs/ride-dispatches-to-vehicle-ride-bound-to-door-and-graph"
+    ],
+    "graph backup": [
+      "travel/backup-while-the-engine-runs-exits-1-and-leaves-no-file",
+      "travel/backup-after-down-matches-its-printed-sha256",
+      "travel/backup-archive-holds-no-lock-or-log-files",
+      "travel/backup-through-a-door-exits-3"
+    ],
+    "graph restore": [
+      "travel/restore-into-another-home",
+      "travel/restore-a-second-time-exits-1",
+      "travel/restore-as-another-id-exits-3",
+      "travel/restore-through-a-door-exits-3",
+      "travel/restore-of-an-archive-with-one-changed-byte-exits-1-and-places-nothing",
+      "travel/restore-of-a-newer-storage-format-exits-1-and-places-nothing",
+      "travel/backup-keeps-documents-folder-and-place",
+      "travel/backup-keeps-document-history",
+      "travel/backup-keeps-the-restore-point",
+      "travel/backup-keeps-the-artifact",
+      "travel/backup-keeps-created-at-and-block-ids"
     ]
   }
 }
