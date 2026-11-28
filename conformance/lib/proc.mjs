@@ -1,0 +1,139 @@
+// Process and filesystem helpers shared by every suite. No dependencies.
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+
+export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** A port that was free a moment ago (bind 0, read, close). Never 7674. */
+export async function freePort() {
+  for (;;) {
+    const port = await new Promise((resolve, reject) => {
+      const s = net.createServer();
+      s.on('error', reject);
+      s.listen(0, '127.0.0.1', () => {
+        const p = s.address().port;
+        s.close(() => resolve(p));
+      });
+    });
+    if (port !== 7674) return port;
+  }
+}
+
+/** A fresh temporary directory (real path, so /proc matching is exact). */
+export function makeRoot(prefix = 'sophia-conformance-') {
+  return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+}
+
+/**
+ * The environment for every child: the caller's, minus anything that would
+ * steer an engine or client to a real profile, plus `extra`.
+ */
+export function cleanEnv(extra = {}) {
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) {
+    if (/^(GARDEN_|SOPHIA_MCP_|XDG_DATA_HOME$|XDG_CONFIG_HOME$|XDG_STATE_HOME$)/.test(k)) delete env[k];
+  }
+  return { ...env, RUST_BACKTRACE: '0', NO_COLOR: '1', ...extra };
+}
+
+/** Every live process with pid, ppid, argv, environ and exe. */
+export function listProcs() {
+  const out = [];
+  for (const d of fs.readdirSync('/proc')) {
+    if (!/^\d+$/.test(d)) continue;
+    try {
+      const stat = fs.readFileSync(`/proc/${d}/stat`, 'utf8');
+      const rest = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+      const cmd = fs.readFileSync(`/proc/${d}/cmdline`, 'utf8').split('\0').filter(Boolean);
+      let env = '';
+      try { env = fs.readFileSync(`/proc/${d}/environ`, 'utf8'); } catch {}
+      let exe = '';
+      try { exe = fs.readlinkSync(`/proc/${d}/exe`).replace(/ \(deleted\)$/, ''); } catch {}
+      out.push({ pid: Number(d), state: rest[0], ppid: Number(rest[1]), cmd, env, exe });
+    } catch {}
+  }
+  return out;
+}
+
+/** Live (non-zombie) processes that belong to a test root: argv or HOME under it. */
+export function procsUnder(root) {
+  return listProcs().filter((p) =>
+    p.state !== 'Z' && p.pid !== process.pid &&
+    (p.cmd.join(' ').includes(root) || p.env.split('\0').some((kv) => kv.startsWith('HOME=' + root))));
+}
+
+/** Engine instances under a root: processes of the engine binary whose parent is not one. */
+export function enginesUnder(root, engineBin) {
+  const real = fs.realpathSync(engineBin);
+  const all = procsUnder(root).filter((p) => p.exe === real);
+  const pids = new Set(all.map((p) => p.pid));
+  return all.filter((p) => !pids.has(p.ppid));
+}
+
+export const describeProc = (p) => `pid ${p.pid} (ppid ${p.ppid}) ${path.basename(p.cmd[0] || p.exe)} ${p.cmd.slice(1).join(' ')}`.trim();
+
+export function alive(pid) {
+  try { process.kill(pid, 0); } catch { return false; }
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    return stat.slice(stat.lastIndexOf(')') + 2)[0] !== 'Z';
+  } catch { return false; }
+}
+
+export async function waitGone(pid, ms) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) { if (!alive(pid)) return true; await sleep(50); }
+  return !alive(pid);
+}
+
+/** SIGTERM everything under root, then SIGKILL what is left. Returns what it found. */
+export async function reap(root, graceMs = 5000) {
+  const found = procsUnder(root);
+  for (const p of found) { try { process.kill(p.pid, 'SIGTERM'); } catch {} }
+  await Promise.all(found.map((p) => waitGone(p.pid, graceMs)));
+  for (const p of found) { if (alive(p.pid)) { try { process.kill(p.pid, 'SIGKILL'); } catch {} } }
+  await Promise.all(found.map((p) => waitGone(p.pid, 2000)));
+  return found;
+}
+
+/** Run a command to completion: { code, signal, stdout, stderr, ms }. */
+export function run(bin, args, { env, timeoutMs = 20000, cwd } = {}) {
+  return new Promise((resolve) => {
+    const t0 = Date.now();
+    const child = spawn(bin, args, { env, cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.stderr.on('data', (d) => { stderr += d; });
+    const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
+    child.on('error', (e) => { clearTimeout(timer); resolve({ code: -1, signal: null, stdout, stderr: String(e), ms: Date.now() - t0 }); });
+    child.on('close', (code, signal) => { clearTimeout(timer); resolve({ code, signal, stdout, stderr, ms: Date.now() - t0 }); });
+  });
+}
+
+/** Files named `name` under `dir`, at most `depth` levels down. */
+export function findFiles(dir, name, depth = 6) {
+  const out = [];
+  const walk = (d, n) => {
+    let entries;
+    try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      const p = path.join(d, e.name);
+      if (e.isFile() && e.name === name) out.push(p);
+      else if (e.isDirectory() && n > 0) walk(p, n - 1);
+    }
+  };
+  walk(dir, depth);
+  return out;
+}
+
+export function readJson(file) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return undefined; }
+}
+
+/** `p` shown relative to `home` as `~/...`, for one-line reasons. */
+export const tilde = (p, home) => (p && home && p.startsWith(home) ? '~' + p.slice(home.length) : p);
+
+export const stripAnsi = (s) => String(s).replace(/\x1b\[[0-9;]*m/g, '');
