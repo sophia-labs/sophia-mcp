@@ -4,8 +4,8 @@
 //! | verb | engine tools |
 //! |---|---|
 //! | `doc history` | `get_document_history`, then `read_document_at_snapshot` per snapshot (to measure it) |
-//! | `doc read --at` | `read_document_at_snapshot` (markdown; the engine offers no other format for a snapshot) |
-//! | `doc restore` | `read_document_at_snapshot`, `read_document`, then `write_document` (markdown, `expectedRevision`) |
+//! | `doc read --at` | `read_document_at_snapshot` (markdown, or its `tiptapXml` with `--format xml`) |
+//! | `doc restore` | `read_document_at_snapshot`, `read_document`, (`delete_blocks` on an empty note, xml route), then `write_document` (xml or markdown, `expectedRevision`) |
 //! | `doctor --wiped` | `list_documents`, `read_document`, the history tools (and with `--ledger`, `source_pull`'s receipts) |
 //!
 //! What the engine gives and what it does not:
@@ -17,10 +17,12 @@
 //!   keeps the title in the document's root block and renders it. So a
 //!   snapshot is *empty* when its markdown is nothing but the title.
 //! - A *wipe* is an empty snapshot right after one that was not empty.
-//! - A snapshot comes back only as markdown, so a restore writes markdown
-//!   through `write_document`: block ids are new, and formatting markdown
-//!   cannot carry (comments' anchors, colours, some marks) may change. It
-//!   never rewrites history: the restore is a new revision, and the wipe and
+//! - A snapshot comes back as markdown and, from r7f, also as the stored
+//!   document's TipTap XML (`tiptapXml`). A restore writes the XML through
+//!   `write_document` format xml when it is there, so block ids and
+//!   formatting survive; else markdown: block ids are new, and formatting
+//!   markdown cannot carry (comments' anchors, colours, some marks) may
+//!   change. The output's `route` says which. It never rewrites history: the restore is a new revision, and the wipe and
 //!   everything before it stay in the history.
 //!
 //! The doctor's signals that a wipe was the 0.1.4 defect, not a person:
@@ -32,7 +34,9 @@
 //!   `receipts`): a lifecycle `create` for that document that the engine
 //!   did not apply (status other than `applied`, or an `effectError`), or
 //!   applied by adopting the client's identity (`outcome.adoptedIdentity`,
-//!   a repairing engine's record that the create had been stuck). That
+//!   a repairing engine's record that the create had been stuck; from
+//!   6e71e7e it carries `atMs`, and an emptying after the repair is not the
+//!   stuck create's: not flagged unless the history signal says so). That
 //!   is the engine's own record, but on the 0.1.4 engine a `source_pull`
 //!   re-runs the stuck create's empty write and wipes the note again, so it
 //!   is opt-in and wrong on 0.1.4.
@@ -47,7 +51,11 @@ pub const HISTORY_TOOLS: [&str; 2] = ["get_document_history", "read_document_at_
 
 pub const DURABILITY: &str = "on the released 0.1.4 engine the wipe comes back: its next source_pull (every app sync) re-runs the stuck create's empty write. Upgrade the engine first, then restore";
 
-pub const FIDELITY: &str = "the engine gives a snapshot only as markdown, so the restore writes markdown: block ids are new, and formatting markdown cannot carry may change";
+pub const ROUTE_XML: &str =
+    "write_document (xml: the snapshot's stored document, block ids and formatting kept)";
+pub const ROUTE_MARKDOWN: &str = "write_document (markdown)";
+
+pub const FIDELITY: &str = "this engine gives the snapshot only as markdown, so the restore writes markdown: block ids are new, and formatting markdown cannot carry may change";
 
 /// Milliseconds since the epoch as RFC 3339 UTC (no dependency for one line).
 pub fn rfc3339(ms: i64) -> String {
@@ -116,16 +124,32 @@ pub async fn require(t: &GraphTarget, door: &str, needed: &[&str]) -> anyhow::Re
 }
 
 pub async fn snapshot_markdown(t: &GraphTarget, id: &str, snap: &str) -> anyhow::Result<String> {
+    Ok(snapshot(t, id, snap).await?.0)
+}
+
+/// A snapshot as the engine gives it: (markdown, the stored document's
+/// TipTap XML when the engine sends it). Engines from r7f answer
+/// `tiptapXml` (absent for snapshots stored without XML, and on older
+/// engines: 0.1.4, r7e and before).
+pub async fn snapshot(
+    t: &GraphTarget,
+    id: &str,
+    snap: &str,
+) -> anyhow::Result<(String, Option<String>)> {
     let r = t
         .call(
             "read_document_at_snapshot",
             json!({"documentId": id, "snapshotId": snap}),
         )
         .await?;
-    Ok(r["structuredContent"]["content"]
-        .as_str()
-        .unwrap_or("")
-        .to_string())
+    let sc = &r["structuredContent"];
+    Ok((
+        sc["content"].as_str().unwrap_or("").to_string(),
+        sc["tiptapXml"]
+            .as_str()
+            .filter(|x| !x.trim().is_empty())
+            .map(str::to_string),
+    ))
 }
 
 /// The live document: (markdown, title, revision).
@@ -260,30 +284,18 @@ pub async fn run_read_at(
     snap: &str,
     format: &str,
 ) -> anyhow::Result<Outcome> {
-    let list = require(t, &c.door.name, &HISTORY_TOOLS[1..]).await?;
-    if format != "markdown" {
-        let offers = list
-            .iter()
-            .find(|x| x["name"] == "read_document_at_snapshot")
-            .and_then(|x| x["inputSchema"]["properties"].get("format"))
-            .is_some();
-        if !offers {
-            return Err(Coded::new(
+    require(t, &c.door.name, &HISTORY_TOOLS[1..]).await?;
+    let (markdown, xml) = snapshot(t, id, snap).await?;
+    let content = if format == "xml" {
+        xml.ok_or_else(|| {
+            Coded::new(
                 EXIT_NOT_OFFERED,
-                "this engine gives a snapshot only as markdown (read_document_at_snapshot takes no format); drop --format",
+                "this engine gives this snapshot only as markdown (its read_document_at_snapshot sends no tiptapXml); drop --format",
             )
-            .into());
-        }
-    }
-    let mut args = json!({"documentId": id, "snapshotId": snap});
-    if format != "markdown" {
-        args["format"] = json!(format);
-    }
-    let r = t.call("read_document_at_snapshot", args).await?;
-    let content = r["structuredContent"]["content"]
-        .as_str()
-        .unwrap_or("")
-        .to_string();
+        })?
+    } else {
+        markdown
+    };
     Ok(Outcome::ok(
         json!({"door": c.door.name, "graph": t.graph, "documentId": id, "snapshotId": snap,
                "format": format, "content": content}),
@@ -334,7 +346,7 @@ pub async fn run_restore(
     pinned: Option<u64>,
 ) -> anyhow::Result<Outcome> {
     require(t, &c.door.name, &HISTORY_TOOLS).await?;
-    let wanted = snapshot_markdown(t, id, snap).await?;
+    let (wanted, xml) = snapshot(t, id, snap).await?;
     let (current, title, revision) = live(t, id).await?;
     if is_empty_snapshot(&wanted, title.as_deref()) {
         bail!("the snapshot {snap} of {id} is itself empty: restoring it would restore nothing; `sophia doc history {id}` shows the snapshots with content");
@@ -345,10 +357,15 @@ pub async fn run_restore(
         "replaces": {"revision": revision, "chars": current.chars().count(), "content": current},
         "restores": {"chars": wanted.chars().count(), "content": wanted},
         "confirm": confirm,
-        "route": "write_document (markdown)",
-        "fidelity": FIDELITY,
+        "route": if xml.is_some() { ROUTE_XML } else { ROUTE_MARKDOWN },
+        "fidelity": if xml.is_some() { Value::Null } else { json!(FIDELITY) },
         "durability": DURABILITY,
     });
+    let how = if xml.is_some() {
+        format!("Route: {ROUTE_XML}.")
+    } else {
+        format!("Route: {ROUTE_MARKDOWN}. Note: {FIDELITY}.")
+    };
     let empty_now = current.trim().is_empty();
     let replaced = if empty_now {
         "an empty document".to_string()
@@ -361,7 +378,7 @@ pub async fn run_restore(
             2,
             out,
             format!(
-                "`sophia doc restore {id} --at {snap}` would replace {replaced} (revision {revision}) with the snapshot's {} characters:\n\n{wanted}\n\nNote: {FIDELITY}.\nNote: {DURABILITY}.\nTo write it as a new revision (history is kept), while the note is still at revision {revision}:\n  {confirm}",
+                "`sophia doc restore {id} --at {snap}` would replace {replaced} (revision {revision}) with the snapshot's {} characters:\n\n{wanted}\n\n{how}\nNote: {DURABILITY}.\nTo write it as a new revision (history is kept), while the note is still at revision {revision}:\n  {confirm}",
                 wanted.chars().count()
             ),
         ));
@@ -383,9 +400,43 @@ pub async fn run_restore(
         }
         _ => {}
     }
-    let mut args = json!({"documentId": id, "content": wanted, "format": "markdown"});
-    if revision.is_u64() {
-        args["expectedRevision"] = revision.clone();
+    let mut expected = revision.clone();
+    if xml.is_some() && empty_now {
+        // On an empty note the engine keeps its one empty block when xml is
+        // written, after the content (a duplicate block id when the
+        // snapshot holds that id too, as a wiped note's does). Remove the
+        // empty blocks first; then the note must still be empty and at the
+        // revision the removal left (one more, or the same), or someone
+        // wrote in between: refused.
+        let ids = t
+            .call(
+                "read_document",
+                json!({"documentId": id, "format": "ids_only"}),
+            )
+            .await?["structuredContent"]["block_ids"]
+            .clone();
+        if ids.as_array().is_some_and(|a| !a.is_empty()) {
+            t.call("delete_blocks", json!({"documentId": id, "blockIds": ids}))
+                .await
+                .context("clearing the empty note's blocks before the restore")?;
+            let (now, _, after) = live(t, id).await?;
+            // The removal moves the revision by one, or not at all (an
+            // engine may count clearing an empty note as no change).
+            let r = revision.as_u64();
+            let moved_ok =
+                matches!((r, after.as_u64()), (Some(r), Some(a)) if a == r || a == r + 1);
+            if !moved_ok || !now.trim().is_empty() {
+                bail!("refused: {id} changed while the restore cleared it (revision {revision} -> {after}); nothing of the snapshot was written. Preview again: sophia doc restore {id} --at {snap} --graph {}", t.graph);
+            }
+            expected = after;
+        }
+    }
+    let mut args = match &xml {
+        Some(x) => json!({"documentId": id, "content": x, "format": "xml"}),
+        None => json!({"documentId": id, "content": wanted, "format": "markdown"}),
+    };
+    if expected.is_u64() {
+        args["expectedRevision"] = expected.clone();
     }
     let r = t
         .call("write_document", args)
@@ -397,7 +448,7 @@ pub async fn run_restore(
     Ok(Outcome::ok(
         out,
         format!(
-            "Restored {id} from {snap}: replaced {replaced} (revision {revision}); now revision {new_rev}.\nNote: {FIDELITY}.\nNote: {DURABILITY}."
+            "Restored {id} from {snap}: replaced {replaced} (revision {revision}); now revision {new_rev}.\n{how}\nNote: {DURABILITY}."
         ),
     ))
 }
@@ -435,7 +486,7 @@ async fn documents(t: &GraphTarget) -> anyhow::Result<Vec<(String, Option<String
 async fn stuck_creates(
     t: &GraphTarget,
     list: &[Value],
-) -> anyhow::Result<Option<Vec<(String, String)>>> {
+) -> anyhow::Result<Option<Vec<(String, String, Option<i64>)>>> {
     if !list.iter().any(|x| x["name"] == "source_pull") {
         return Ok(None);
     }
@@ -468,7 +519,9 @@ async fn stuck_creates(
             ) + &adopted
                 .map(|r| format!(", repaired by adopting the client's identity over {r}"))
                 .unwrap_or_default();
-            out.push((doc.to_string(), why));
+            // When the repair happened (engines from 6e71e7e send it).
+            let at = ms_of(&o["adoptedIdentity"]["atMs"]);
+            out.push((doc.to_string(), why, at));
         }
     }
     Ok(Some(out))
@@ -525,6 +578,7 @@ pub async fn run_wiped(
                 "createShaped": create_shaped,
                 "graph": g, "documentId": id, "title": title,
                 "wipe": wipe.as_ref().map(|w| json!({"snapshotId": w["snapshotId"], "at": w["at"]})),
+                "wipeMs": wipe.as_ref().and_then(|w| ms_of(&w["createdAt"])),
                 "restoreFrom": {"snapshotId": from["snapshotId"], "at": from["at"], "chars": from["chars"]},
                 // Pinned to the revision seen here: refused if the note moves on.
                 "restore": restore_command(c, g, &id, from["snapshotId"].as_str().unwrap_or("?"), &live_rev),
@@ -545,13 +599,37 @@ pub async fn run_wiped(
         signals.push(json!({"graph": g, "receiptLedger": stuck.is_some()}));
         for mut cand in candidates {
             let id = cand["documentId"].as_str().unwrap_or_default().to_string();
-            let in_ledger = stuck
-                .as_ref()
-                .and_then(|s| s.iter().find(|(d, _)| *d == id).map(|(_, why)| why.clone()));
-            if let Some(why) = in_ledger {
-                cand["signal"] = json!(format!("the receipt ledger holds {why}"));
+            let in_ledger = stuck.as_ref().and_then(|s| {
+                s.iter()
+                    .find(|(d, _, _)| *d == id)
+                    .map(|(_, why, at)| (why.clone(), *at))
+            });
+            let wiped_ms = cand["wipeMs"].as_i64();
+            // With the repair's time: an emptying after it is not the stuck
+            // create's (the repaired engine no longer re-runs it).
+            let after_repair = match (&in_ledger, wiped_ms) {
+                (Some((_, Some(at))), Some(w)) => (w > *at).then_some(*at),
+                _ => None,
+            };
+            if let (Some((why, at)), None) = (&in_ledger, after_repair) {
+                let when = match (at, wiped_ms) {
+                    (Some(at), Some(w)) => format!(
+                        "; the note was emptied at {}, before the repair at {}",
+                        rfc3339(w),
+                        rfc3339(*at)
+                    ),
+                    _ => String::new(),
+                };
+                cand["signal"] = json!(format!("the receipt ledger holds {why}{when}"));
                 cand["reliability"] = json!("the engine's own record of the stuck create");
                 wiped.push(cand);
+            } else if let (Some(at), false) = (after_repair, cand["createShaped"] == json!(true)) {
+                cand["signal"] = json!(format!(
+                    "emptied at {}, after the engine repaired its create at {}: an ordinary emptying, likely on purpose",
+                    rfc3339(wiped_ms.unwrap_or_default()),
+                    rfc3339(at)
+                ));
+                emptied.push(cand);
             } else if cand["createShaped"] == json!(true) {
                 cand["signal"] = json!("the emptying revision is the create's own empty write (the note reads as its title alone), which is what a re-sent stuck create leaves; an ordinary write that empties a note leaves nothing");
                 cand["reliability"] = json!(if stuck.is_some() {

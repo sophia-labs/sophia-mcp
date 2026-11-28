@@ -1689,6 +1689,68 @@ fn history_read_at_restore_and_doctor_wiped_on_stdout() {
         run(&["doc", "read", "n1"], "").1.trim(),
         "Buy bread and apples."
     );
+    // Where the engine gives the snapshot's stored document (tiptapXml),
+    // the restore writes it: a rich note's block ids come back equal.
+    let ids = |xml: &str| -> Vec<String> {
+        xml.split("data-block-id=\"")
+            .skip(1)
+            .filter_map(|p| p.split('"').next().map(str::to_string))
+            .collect()
+    };
+    let rich = "# Heading\n\nSome **bold** and *italic* and `code` here.\n\n- one\n- two\n";
+    assert_eq!(run(&["doc", "write", "rich"], rich).0, 0);
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let before = run(&["doc", "read", "rich", "--format", "xml"], "").1;
+    assert_eq!(run(&["doc", "write", "rich"], "").0, 0);
+    let (_, out, _) = run(&["doc", "history", "rich", "--json"], "");
+    let h: Value = serde_json::from_str(out.trim()).unwrap();
+    let full = h["snapshots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["empty"] == false)
+        .and_then(|r| r["snapshotId"].as_str())
+        .unwrap()
+        .to_string();
+    let (c, at_xml, _) = run(
+        &["doc", "read", "rich", "--at", &full, "--format", "xml"],
+        "",
+    );
+    let (c2, out, err) = run(
+        &["doc", "restore", "rich", "--at", &full, "--yes", "--json"],
+        "",
+    );
+    assert_eq!(c2, 0, "{out}{err}");
+    let v: Value = serde_json::from_str(out.trim()).unwrap();
+    let after = run(&["doc", "read", "rich", "--format", "xml"], "").1;
+    if c == 0 {
+        assert_eq!(
+            ids(&at_xml),
+            ids(&before),
+            "the snapshot's xml is the stored document"
+        );
+        assert!(v["route"].as_str().unwrap().contains("xml"), "{v}");
+        assert_eq!(
+            ids(&after),
+            ids(&before),
+            "block ids survive: {before} -> {after}"
+        );
+    } else {
+        assert_eq!(c, 3, "no tiptapXml: --format xml is exit 3");
+        assert!(v["route"].as_str().unwrap().contains("markdown"), "{v}");
+        assert!(v["fidelity"].is_string(), "{v}");
+    }
+    let text = run(&["doc", "read", "rich"], "").1;
+    if c == 0 {
+        assert!(
+            text.contains("**bold**") && text.contains("`code`"),
+            "{text}"
+        );
+    } else {
+        // The markdown route: the words come back, the marks may not (the
+        // fidelity note says so).
+        assert!(text.contains("bold") && text.contains("two"), "{text}");
+    }
     assert_eq!(run_json(&u, &["down", "--json"], &[]).0, 0);
 }
 
@@ -1863,6 +1925,11 @@ fn graph_backup_and_restore_carry_the_whole_folder() {
         "{v}"
     );
     assert!(!b.sophia_home().join("graphs/trip").exists());
+    let staging = b.sophia_home().join(".graph-staging");
+    assert!(
+        !staging.exists() || std::fs::read_dir(&staging).unwrap().next().is_some(),
+        "a refused restore leaves no empty .graph-staging"
+    );
 
     let (c, v) = b_out(&["graph", "restore", &out_s, "--json"]);
     assert_eq!(c, 0, "{v}");
