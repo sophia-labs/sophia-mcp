@@ -1,0 +1,61 @@
+{
+  "about": "Known-defect labels a check can carry. `open`: the defect is expected to show today; a check carrying it that passes is news (an unexpected pass). `fixed`: the defect is gone from the tools named in `fixedIn`; the label stays on its checks so a run against older tools still explains its red, and prove.mjs prints such red as 'older than <fixedIn>'.",
+  "labels": {
+    "D1": {
+      "status": "fixed",
+      "fixedIn": "sophia-mcp >= 0.7.0",
+      "what": "engine and client defaulted to different homes"
+    },
+    "D2": {
+      "status": "fixed",
+      "fixedIn": "sophia-mcp >= 0.7.0",
+      "what": "a client on a served profile deleted the live record and failed"
+    },
+    "D3": {
+      "status": "fixed",
+      "fixedIn": "sophia-mcp >= 0.7.0",
+      "what": "a SIGKILLed client left an engine the next client could not use"
+    },
+    "D4": {
+      "status": "fixed",
+      "fixedIn": "engine >= db8a792",
+      "what": "the engine did not serve the hosted shapes (/o/{owner}/g/{graph}/..., /control/mcp, /me/capabilities)"
+    },
+    "D5": {
+      "status": "fixed",
+      "fixedIn": "engine >= db8a792",
+      "what": "read-only and authoring tokens could not enter MCP"
+    },
+    "split-home": {
+      "status": "fixed",
+      "fixedIn": "engine >= db8a792",
+      "what": "a bare `gardend serve` used ~/.local/share/sophia while `sophia` used ~/sophia"
+    },
+    "engine-round-1": {
+      "status": "fixed",
+      "fixedIn": "engine >= db8a792",
+      "what": "unknown verb booted an engine; no `cell` verb; no record version fields; --profile read as a grant"
+    },
+    "ride-home": {
+      "status": "fixed",
+      "fixedIn": "vehicle ride build of round 5 (and 0b45f3d)",
+      "what": "vehicle defaulted to 127.0.0.1:7674 and ~/sophia/selfhost-key.json"
+    },
+    "uninstall-leftovers": {
+      "status": "open",
+      "what": "`sophia uninstall` leaves ~/.cache/sophia-mcp/update-check.json"
+    },
+    "unproven-verb": {
+      "status": "open",
+      "what": "a `sophia commands` verb whose `proofs` list is empty"
+    },
+    "door-services": {
+      "status": "open",
+      "what": "through the door address, GET /o/{owner}/g/{graph}/services/vehicle/... is refused: 'operation GET /services/{service_id}/{*path} is disabled in a single-graph gardend cell'"
+    },
+    "new-note-race": {
+      "status": "open",
+      "what": "web UI (release 0.1.4): a new note is created with MCP source_push, the app then GETs /documents/<graph>/<doc>/blob before the engine can serve it, gets 404, shows 'Deleted remotely' and never opens the note's socket; load-dependent (conformance/web/repro-new-note.mjs)"
+    }
+  }
+}

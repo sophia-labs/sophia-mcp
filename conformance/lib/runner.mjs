@@ -73,7 +73,7 @@ export function printMatrix(records, out = process.stdout) {
   const w2 = Math.max(5, ...records.map((r) => r.check.length));
   out.write(`${'suite'.padEnd(w1)}  ${'check'.padEnd(w2)}  result  ${'ms'.padStart(6)}  reason\n`);
   for (const r of records) {
-    const why = [r.known ? `[${r.known}]` : '', r.reason].filter(Boolean).join(' ');
+    const why = [r.known ? `[${r.known}${r.knownStatus === 'fixed' ? ' fixed' : ''}${r.knownStatus === 'open' && r.result === 'pass' ? ' UNEXPECTED PASS' : ''}]` : '', r.reason].filter(Boolean).join(' ');
     out.write(`${r.suite.padEnd(w1)}  ${r.check.padEnd(w2)}  ${mark[r.result].padEnd(6)}  ${String(r.ms).padStart(6)}  ${why}\n`);
   }
   const n = (k) => records.filter((r) => r.result === k).length;

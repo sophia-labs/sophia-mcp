@@ -88,7 +88,40 @@ export async function runRide(ctx) {
       if (ctx.sophia) await run(ctx.sophia, ['down', '--json'], { env, cwd: wroot, timeoutMs: 30000 });
       await reap(wroot);
     }
+
+    // The door address: SOPHIA_DOOR=<base>/o/<owner>/g/<graph> must reach the
+    // same ride service as the bare address bound to that graph. The owner
+    // comes from the engine's own /me/capabilities, never a guess.
+    const droot = path.join(root, 'door-address');
+    const dhome = path.join(droot, 'home'); fs.mkdirSync(dhome, { recursive: true });
+    const denv = toolEnv(droot, dhome, ctx.engine);
+    const t0 = Date.now();
+    let eng, control, door, err, owner;
+    try {
+      eng = await startEngine(ctx, droot, dhome, denv, 'sophia');
+      const keyFile = path.join(eng.dir, 'selfhost-key.json');
+      const key = readJson(keyFile)?.key;
+      const base = `http://127.0.0.1:${eng.port}`;
+      const caps = await fetch(`${base}/me/capabilities`, { headers: { authorization: `Bearer ${key}` } })
+        .then(async (r) => ({ status: r.status, j: await r.json().catch(() => undefined) })).catch(() => ({ status: 0 }));
+      owner = caps.j?.subject || caps.j?.engine?.owners?.[0];
+      if (!owner) throw new Error(`no owner to build the door address: GET /me/capabilities answered HTTP ${caps.status}`);
+      const cg = await fetch(`${base}/mcp`, { method: 'POST', headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'create_graph', arguments: { graph_id: 'ride-door', title: 'ride door' } } }) });
+      if (cg.status !== 200) throw new Error(`create_graph ride-door: HTTP ${cg.status}`);
+      control = await run(ctx.vehicle, ['sessions', '--json', '--gardend', base, '--key-file', keyFile, '--graph', 'ride-door'], { env: denv, cwd: droot, timeoutMs: 20000 });
+      door = await run(ctx.vehicle, ['sessions', '--json'], { env: { ...denv, SOPHIA_DOOR: `${base}/o/${owner}/g/ride-door`, SOPHIA_TOKEN: key }, cwd: droot, timeoutMs: 20000 });
+    } catch (e) { err = e.message; }
+    await t.check('ride-through-the-door-address', { known: 'door-services', ms: Date.now() - t0 }, () => {
+      ensure(!err, err);
+      const c = outcome(control), d = outcome(door);
+      ensure(!/cannot reach|no credential/.test(c), `control run did not reach the engine: ${c}`);
+      ensure(c === d, `SOPHIA_DOOR=<base>/o/${owner}/g/ride-door: "${d}"; bare address with --graph: "${c}"`);
+      return `owner ${owner} from /me/capabilities; both: ${d}`;
+    });
+    if (ctx.sophia) await run(ctx.sophia, ['down', '--json'], { env: denv, cwd: droot, timeoutMs: 30000 });
+    await reap(droot);
   });
+
   await reap(root);
   if (ownRoot && !ctx.keep) fs.rmSync(root, { recursive: true, force: true });
   return suite;

@@ -30,6 +30,7 @@ import { runCli } from './cli/suite.mjs';
 import { runRide } from './ride/suite.mjs';
 import { runWeb } from './web/suite.mjs';
 import { runFresh } from './fresh/suite.mjs';
+import { runCommands } from './commands/suite.mjs';
 import { Engine } from './lib/engine.mjs';
 import { brief, callTool } from './lib/mcp-http.mjs';
 import { cleanEnv, describeProc, freePort, listProcs, makeRoot, procsUnder, reap, run, sleep } from './lib/proc.mjs';
@@ -47,7 +48,7 @@ const vehicle = a.vehicle ? path.resolve(a.vehicle) : undefined;
 const archiveDir = a['engine-archive-dir'] ? path.resolve(a['engine-archive-dir']) : undefined;
 const allowKnownRed = Boolean(a['allow-known-red']);
 for (const f of [engine, mcp]) if (!fs.existsSync(f)) { console.error(`not found: ${f}`); process.exit(2); }
-const only = new Set(String(a.only || 'home,engine,door,cli,ride,web,fresh').split(','));
+const only = new Set(String(a.only || 'home,engine,door,cli,ride,web,fresh,commands').split(','));
 const root = makeRoot('sophia-prove-');
 const t00 = Date.now();
 
@@ -117,7 +118,7 @@ if (only.has('door')) {
       editor: { token: editor.token, as: 'a `member` grant token' },
       viewer: { token: viewer.token, as: 'a `read-only` grant token' },
     };
-    const common = { owner: 'user:owner', graph: 'door-probe', otherGraph: 'door-other', roles, hooks, mcp, root: droot };
+    const common = { owner: 'user:owner', graph: 'door-probe', otherGraph: 'door-other', roles, hooks, mcp, sophia, root: droot };
     for (const name of ['native', 'bare']) {
       if (!targets.has(name)) continue;
       const s = await timed(`door[${name}]`, () => runDoor({ ...common, name: `door[${name}]`, base: eng.base }));
@@ -139,6 +140,9 @@ if (only.has('door')) {
   await eng.stop();
 }
 
+// Last: the commands manifest, checked against this run's own rows.
+if (only.has('commands')) suites.push(await timed('commands', () => runCommands({ sophia, records: suites.flatMap((x) => x.sorted()), doorSuite: laptopDoor?.name, root: path.join(root, 'commands') })));
+
 // No process may outlive the run.
 const left = await reap(root);
 const after = procsUnder(root);
@@ -156,6 +160,8 @@ await harness.check('no-process-left-behind', {}, () => {
 suites.push(harness);
 
 const records = suites.flatMap((s) => s.sorted());
+const known = JSON.parse(fs.readFileSync(path.join(here, 'known.json'), 'utf8')).labels;
+for (const r of records) if (r.known) r.knownStatus = known[r.known]?.status || 'unregistered';
 printMatrix(records);
 console.log(timings.map(([l, ms]) => `${l} ${(ms / 1000).toFixed(1)} s`).join(' · ') + ` · total ${((Date.now() - t00) / 1000).toFixed(1)} s`);
 for (const n of notes) console.log(n);
@@ -209,6 +215,17 @@ else console.log(`kept ${root}`);
 // --allow-known-red: a FAIL on a check labelled with a known defect does not fail the run;
 // a harness ERROR, or a FAIL on an unlabelled check, always does.
 const knownRed = records.filter((r) => r.result === 'fail' && r.known);
+// Known-defect labels, told apart: still-open red, red on a label whose fix
+// is newer than the tools under test, and an open label that did not fire.
+const byLabel = (rs) => Object.entries(rs.reduce((m, r) => ((m[r.known] = (m[r.known] || 0) + 1), m), {})).map(([l, n]) => `${l} x${n}`).join(', ');
+const openRed = knownRed.filter((r) => r.knownStatus === 'open');
+const fixedRed = knownRed.filter((r) => r.knownStatus === 'fixed');
+const unexpected = records.filter((r) => r.result === 'pass' && r.knownStatus === 'open');
+const unregistered = records.filter((r) => r.knownStatus === 'unregistered');
+console.log(`\nknown-defect labels: open and red: ${openRed.length ? byLabel(openRed) : 'none'}`);
+if (fixedRed.length) console.log(`  red on labels already fixed (the tools under test are older than: ${[...new Set(fixedRed.map((r) => known[r.known].fixedIn))].join('; ')}): ${byLabel(fixedRed)}`);
+console.log(`  unexpected passes (open label, check passed): ${unexpected.length ? unexpected.map((r) => `${r.suite}/${r.check} [${r.known}]`).join(', ') : 'none'}`);
+if (unregistered.length) console.log(`  labels not in known.json: ${byLabel(unregistered)}`);
 const blocking = records.filter((r) => r.result === 'error' || (r.result === 'fail' && !(allowKnownRed && r.known)));
 if (allowKnownRed) console.log(`\n--allow-known-red: ${knownRed.length} known-defect red allowed; ${blocking.length} blocking (${blocking.filter((r) => r.result === 'error').length} harness error)`);
 process.exit(blocking.length ? 1 : 0);
