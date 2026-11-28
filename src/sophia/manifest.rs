@@ -539,6 +539,33 @@ pub const COMMANDS: &[Spec] = &[
         example: "sophia ride --new --client-id agent-7",
     },
     Spec {
+        path: &["grapevine", "setup"],
+        summary: "Turn local chat on: the chat server (its name is fixed forever at the first start), the chat graph, Sophia Compute, then Grapevine only with your consent (--allow-grapevine, or asked); the model key is checked by name only. Exit 3 when the chat services are not installed; exit 2 asks for consent",
+        hosts: L,
+        json: true,
+        exit_codes: C0134,
+        proofs: &[],
+        example: "sophia grapevine setup --allow-grapevine --client-port 8010",
+    },
+    Spec {
+        path: &["grapevine", "status"],
+        summary: "The three chat services, the room a Matrix app uses (127.0.0.1 only), and whether replies are model-backed",
+        hosts: L,
+        json: true,
+        exit_codes: C0134,
+        proofs: &[],
+        example: "sophia grapevine status --json",
+    },
+    Spec {
+        path: &["grapevine", "off"],
+        summary: "Stop Grapevine (its grant withdrawn), Sophia Compute and the chat server, and say what stays on disk",
+        hosts: L,
+        json: true,
+        exit_codes: C0134,
+        proofs: &[],
+        example: "sophia grapevine off",
+    },
+    Spec {
         path: &["commands"],
         summary: "This list of verbs, as text or as the sophia.commands/1 JSON manifest",
         hosts: NONE,
@@ -663,7 +690,7 @@ pub fn skill_md() -> String {
     s.push_str("`hosts`: local = this machine's home; door = any Sophia address. Verbs marked (unproven) have no conformance check yet.\n\n");
     for c in COMMANDS {
         s.push_str(&format!(
-            "- `sophia {}`: {}{}\n  `{}`\n",
+            "- `sophia {}`: {}{}; e.g. `{}`\n",
             c.path.join(" "),
             help_line(c),
             if c.hosts.is_empty() {

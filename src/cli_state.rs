@@ -43,6 +43,10 @@ pub struct HomeNote {
     /// The pid of the engine sophia last started for this home.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_pid: Option<u32>,
+    /// The reply `sophia grapevine setup` last published (`program` or
+    /// `agent`), for `grapevine status`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grapevine_reply: Option<String>,
 }
 
 fn notes_path(data: &Path) -> PathBuf {

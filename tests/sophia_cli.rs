@@ -2387,3 +2387,68 @@ fn graph_restore_as_a_new_id() {
     assert_eq!(snapshot(&graphs), before);
     assert!(!graphs.join("other").exists());
 }
+
+/// `grapevine setup` asks for consent in words before anything starts:
+/// without a terminal and without --allow-grapevine/--no-grapevine it
+/// prints the question and exits 2, and no home is touched.
+#[test]
+fn grapevine_setup_asks_for_consent_before_anything() {
+    let u = UserHome::new("grapevine-consent");
+    let out = u.sophia(&["grapevine", "setup"]);
+    assert_eq!(out.status.code(), Some(2));
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains("Grapevine will write the chat into the graph `grapevine`"),
+        "{text}"
+    );
+    assert!(text.contains("--allow-grapevine"), "{text}");
+    assert!(!u.sophia_home().exists(), "nothing was started or written");
+}
+
+/// Without the chat services' folders, every grapevine verb says so plainly
+/// and stops (exit 3). Skips when the engine under test carries them.
+#[test]
+fn grapevine_without_the_chat_services_exits_3() {
+    let Some(bin) = gardend("grapevine_without_the_chat_services_exits_3") else {
+        return;
+    };
+    if bin
+        .parent()
+        .is_some_and(|d| d.join("services/matrix/service.json").exists())
+    {
+        let _ = writeln!(
+            std::io::stderr(),
+            "SKIPPED: this engine carries the chat services"
+        );
+        return;
+    }
+    let bin_s = bin.display().to_string();
+    let u = UserHome::new("grapevine-none");
+    let empty = u.0.join("no-services");
+    std::fs::create_dir_all(&empty).unwrap();
+    let e = engine_args(&bin_s, free_port());
+    for verb in [
+        &["grapevine", "setup", "--allow-grapevine"][..],
+        &["grapevine", "status"],
+        &["grapevine", "off"],
+    ] {
+        let mut args: Vec<&str> = verb.to_vec();
+        args.push("--json");
+        args.extend(e.iter().map(String::as_str));
+        let out = u
+            .cmd(env!("CARGO_BIN_EXE_sophia"))
+            .args(&args)
+            .env("GARDEN_SERVICES_DIR", &empty)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(out.status.code(), Some(3), "{verb:?}: {v}");
+        assert!(
+            v["error"].as_str().unwrap().contains("not installed"),
+            "{v}"
+        );
+    }
+    assert!(!u.sophia_home().join("services/matrix.autostart").exists());
+    assert_eq!(u.json(&["down", "--json"]).0, 0);
+}

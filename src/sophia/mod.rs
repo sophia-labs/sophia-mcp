@@ -20,6 +20,7 @@ pub mod doctor;
 mod door_cmd;
 pub mod doors;
 mod down;
+mod grapevine;
 mod graph;
 mod history;
 pub mod identity;
@@ -101,6 +102,10 @@ pub enum Verb {
     Chat(VehicleArgs),
     /// The JSONL ride for agents through `vehicle ride`.
     Ride(VehicleArgs),
+    /// Local chat: the chat server, Grapevine and Sophia Compute, turned on
+    /// (with your consent), shown, and turned off.
+    #[command(subcommand)]
+    Grapevine(GrapevineVerb),
     /// The verbs, from the built-in manifest (`--json`: sophia.commands/1).
     Commands(Common),
     /// Write a SKILL.md for agents, generated from the manifest.
@@ -405,6 +410,54 @@ pub struct GraphRestoreArgs {
     pub as_graph: Option<String>,
     #[command(flatten)]
     pub door: DoorArgs,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum GrapevineVerb {
+    /// Turn local chat on: the chat server (its name is fixed forever at the
+    /// first start), the chat graph, Sophia Compute, and Grapevine with your
+    /// consent. Safe to run again.
+    Setup(GrapevineSetupArgs),
+    /// The three services, the room a Matrix app uses, and whether replies
+    /// are model-backed.
+    Status(GrapevineArgs),
+    /// Stop the three services (Grapevine's grant withdrawn) and say what
+    /// stays on disk.
+    Off(GrapevineArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct GrapevineArgs {
+    #[command(flatten)]
+    pub common: Common,
+    #[command(flatten)]
+    pub engine: Engine,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct GrapevineSetupArgs {
+    /// The chat server's name (default sophia.localhost). Fixed forever at
+    /// its first start: every user and room id carries it.
+    #[arg(long, value_name = "NAME")]
+    pub server_name: Option<String>,
+    /// The port a Matrix app connects to on 127.0.0.1 (default 8008).
+    #[arg(long, value_name = "PORT")]
+    pub client_port: Option<u16>,
+    /// Publish the model-backed reply on this model (needs a model key set
+    /// for Sophia Compute; without one, the program reply, and it says so).
+    #[arg(long, value_name = "MODEL")]
+    pub model: Option<String>,
+    /// Your answer to "Grapevine will write the chat into the graph
+    /// `grapevine` and ask its Agents to answer. Allow?": yes.
+    #[arg(long = "allow-grapevine", conflicts_with = "decline")]
+    pub allow: bool,
+    /// The same question: no (the chat server runs; nothing answers).
+    #[arg(long = "no-grapevine")]
+    pub decline: bool,
+    #[command(flatten)]
+    pub common: Common,
+    #[command(flatten)]
+    pub engine: Engine,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -932,6 +985,10 @@ fn verb_json(verb: &Verb) -> bool {
         Verb::Find(a) => a.graph.door.common.json,
         Verb::Query(a) => a.graph.door.common.json,
         Verb::Chat(a) | Verb::Ride(a) => a.door.common.json,
+        Verb::Grapevine(GrapevineVerb::Setup(a)) => a.common.json,
+        Verb::Grapevine(GrapevineVerb::Status(a)) | Verb::Grapevine(GrapevineVerb::Off(a)) => {
+            a.common.json
+        }
         Verb::Graph(GraphVerb::Import(a)) => a.door.common.json,
         Verb::Graph(GraphVerb::Backup(a)) => a.door.common.json,
         Verb::Graph(GraphVerb::Restore(a)) => a.door.common.json,
@@ -972,6 +1029,7 @@ async fn run_verb(verb: Verb) -> anyhow::Result<Outcome> {
         Verb::Doc(d) => docs::run(&d).await,
         Verb::Find(a) => search::find(&a).await,
         Verb::Query(a) => search::query(&a).await,
+        Verb::Grapevine(g) => grapevine::run(&g).await,
         Verb::Chat(_) | Verb::Ride(_) => Err(Coded::new(
             2,
             "put --json after the vehicle verb (`sophia chat sessions --json`); it is vehicle's flag",
