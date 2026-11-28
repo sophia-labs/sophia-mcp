@@ -272,6 +272,14 @@ With `--ui-dir`, the browser journey runs a second time as `web[fixed-ui]`. The 
 
 The plain `web` run stays on the release archive's engine and its 0.1.4 UI, under `new-note-race`. That UI races a new note against the engine, so those rows pass or fail with machine load, and an unexpected pass there is not news. Both runs are notes on demonstrations 1 and 2.
 
+## ops suite (`ops/suite.mjs`; `--engine`, optional `--engine-archive-dir` for Compute, `--ops-old-engine` for the moved-home heal)
+
+What a local engine offers agents and services beyond documents. Every engine here runs on its own temporary profile and free port.
+
+Generic ingest:
+- `generic-ingest-refuses-a-derived-class` (`ingest-authors-derived-class`, fixed in engine >= 7fd8383): POST /emporium/ingest with the garden-pdf-source vocab's derived `PdfOriginal` is refused. It was red on 02b0cb7 and 52e88b8, where the request came back 200.
+- `generic-ingest-takes-a-current-state-class`: the workflow vocab's `Operation` ingests.
+
 ## verbs suite (`verbs/suite.mjs`; needs `--sophia`)
 
 Small checks for the verbs no other suite proves:

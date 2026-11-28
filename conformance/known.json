@@ -119,8 +119,9 @@
       "what": "a re-sent create whose effect was refused (its identity was named by another client) carried no effectErrorCode or effectRetryable in its receipt, and the engine re-ran it on later pushes and pulls"
     },
     "backup-carries-source-path": {
-      "status": "open",
-      "what": "a graph backup carries the source machine's home path inside graph.json and a few RDF triples"
+      "status": "fixed",
+      "what": "a graph backup carries the source machine's home path inside graph.json and a few RDF triples",
+      "fixedIn": "engine >= c4bae66"
     },
     "push-replays-every-projection": {
       "status": "fixed",
@@ -161,6 +162,11 @@
       "status": "fixed",
       "fixedIn": "engine >= 24701eb",
       "what": "insert_blocks with an id the document already holds answered inserted 0 with no warning, whether the text was the same or other"
+    },
+    "ingest-authors-derived-class": {
+      "status": "fixed",
+      "fixedIn": "engine >= 7fd8383",
+      "what": "generic ingest took a class's own store_target as its sink for any class, so a caller could author a derived class (garden-pdf-source PdfOriginal) that only the engine derives (02b0cb7, 52e88b8)"
     }
   }
 }

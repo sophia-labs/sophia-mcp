@@ -31,6 +31,7 @@ import { runEngine } from './engine/suite.mjs';
 import { runCli } from './cli/suite.mjs';
 import { runRide } from './ride/suite.mjs';
 import { runWeb } from './web/suite.mjs';
+import { runOps } from './ops/suite.mjs';
 import { runFresh } from './fresh/suite.mjs';
 import { runCommands } from './commands/suite.mjs';
 import { runTravel } from './travel/suite.mjs';
@@ -48,7 +49,7 @@ import { Suite, isRed, parseArgs, printMatrix } from './lib/runner.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const a = parseArgs(process.argv.slice(2));
-const usage = 'usage: node conformance/prove.mjs --engine <gardend> --mcp <sophia-mcp> [--sophia <sophia>] [--target laptop] [--only home,engine,door,cli] [--door-target auto|bare,adapter,native] [--vehicle <vehicle>] [--engine-archive-dir <dir>] [--ride-suite-dir <vehicle>/conformance/ride-host] [--onboarding-archive <tar.gz>] [--ui-dir <built ui>] [--old-engine <older gardend>] [--network] [--json out.jsonl] [--keep] [--verbose] [--allow-known-red | --allow-open-red] [--serial | --jobs <n>]';
+const usage = 'usage: node conformance/prove.mjs --engine <gardend> --mcp <sophia-mcp> [--sophia <sophia>] [--target laptop] [--only home,engine,door,cli] [--door-target auto|bare,adapter,native] [--vehicle <vehicle>] [--engine-archive-dir <dir>] [--ride-suite-dir <vehicle>/conformance/ride-host] [--onboarding-archive <tar.gz>] [--ui-dir <built ui>] [--old-engine <older gardend>] [--ops-old-engine <gardend before c4bae66>] [--network] [--json out.jsonl] [--keep] [--verbose] [--allow-known-red | --allow-open-red] [--serial | --jobs <n>]';
 if (!a.engine || !a.mcp) { console.error(usage); process.exit(2); }
 const target = a.target || 'laptop';
 if (target !== 'laptop') { console.error(`--target ${target}: only the laptop target can run here (cf-local and cf-real need a deployment)`); process.exit(2); }
@@ -65,7 +66,7 @@ const oldEngine = a['old-engine'] ? path.resolve(a['old-engine']) : archiveDir &
 const allowKnownRed = Boolean(a['allow-known-red']);
 const allowOpenRed = Boolean(a['allow-open-red']);
 for (const f of [engine, mcp]) if (!fs.existsSync(f)) { console.error(`not found: ${f}`); process.exit(2); }
-const only = new Set(String(a.only || 'home,engine,integrity,recovery,door,tokens,cli,ride,ride-host,web,fresh,travel,verbs,daily,update,commands').split(','));
+const only = new Set(String(a.only || 'home,engine,integrity,recovery,ops,door,tokens,cli,ride,ride-host,web,fresh,travel,verbs,daily,update,commands').split(','));
 const root = makeRoot('sophia-prove-');
 const t00 = Date.now();
 
@@ -167,6 +168,7 @@ const tasks = [
   ['tokens', async () => [await runTokens({ engine, root: path.join(root, 'tokens') })]],
   ['integrity', async () => [await runIntegrity({ engine, oldEngine, root: path.join(root, 'integrity') })]],
   ['recovery', async () => [await runRecovery({ engine, oldEngine, sophia, root: path.join(root, 'recovery') })]],
+  ['ops', async () => [await runOps({ engine, oldEngine: a['ops-old-engine'] ? path.resolve(a['ops-old-engine']) : undefined, archiveDir, root: path.join(root, 'ops') })]],
   ['update', async () => [await runUpdate({ sophia, mcp, root: path.join(root, 'update') })]],
   ['fresh', async () => { const f = await runFresh({ sophia, mcp, engine, network: Boolean(a.network), root: path.join(root, 'fresh') }); if (f.mode) notes.push(`fresh: ${f.mode}` + (f.firstGraphSeconds ? `; install start to first graph ${f.firstGraphSeconds.toFixed(1)} s` : '')); return [f]; }],
   ['door', doorTask],
