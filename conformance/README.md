@@ -302,6 +302,12 @@ The supervisor, with fixture services:
 - `service-missing-command-unavailable`: bridge's `requires.commands` names a tool that is not on PATH. Its status is `unavailable` and names the tool.
 - `service-requires-unknown-key-refused`: oddreq's `requires.python` is refused. The service is unconfigured, and the log names the unknown field.
 
+SPARQL under a bound address (`door-sparql-unbound`, fixed in engine >= b38b22e, on all but the last row):
+- `door-sparql-update-then-query-under-bound-address`: an update with no graph in its body lands in the bound graph, and a query under the same address reads it back.
+- `door-sparql-body-naming-another-graph-refused`: 403, "bound to the graph".
+- `door-sparql-query-scope-cannot-update`: a member token (rdf.query, no rdf.update) can query, its update gets 403, and nothing is written.
+- `door-sparql-token-for-another-graph-refused`: a token limited to another graph gets 403.
+
 ## verbs suite (`verbs/suite.mjs`; needs `--sophia`)
 
 Small checks for the verbs no other suite proves:

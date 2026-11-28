@@ -289,6 +289,48 @@ INSERT DATA { GRAPH <urn:mnemosyne:local:graph:${G}:user:rdf> { <${wfUri}> a wf:
     } finally { for (const id of ['alpha', 'omega']) await e.post(`/api/services/${id}/stop`); await e.eng.stop(); }
   });
 
+  // ---- 5. SPARQL under a bound address /o/<owner>/g/<graph>/api/sparql/{query,update}, with its scopes.
+  await suite.scenario('door-sparql', async (t) => {
+    const e = await open(ctx.engine, path.join(root, 'door-sparql'), 'door-sparql');
+    try {
+      const G = 'ops-door', O = 'ops-door-other';
+      await e.mcp('create_graph', { graph_id: G, title: 'Door' });
+      await e.mcp('create_graph', { graph_id: O, title: 'Other' });
+      const D = e.door(G);
+      await t.check('door-sparql-update-then-query-under-bound-address', { known: 'door-sparql-unbound' }, async () => {
+        const u = await e.post(`${D}/api/sparql/update`, { update: 'INSERT DATA { <urn:ops:a> <urn:ops:b> "door" }' });
+        const q = await e.post(`${D}/api/sparql/query`, { query: 'SELECT ?o WHERE { GRAPH ?g { <urn:ops:a> <urn:ops:b> ?o } }' });
+        const bare = await e.post('/api/sparql/query', { graph_id: O, query: 'SELECT ?o WHERE { GRAPH ?g { <urn:ops:a> <urn:ops:b> ?o } }' });
+        ensure(u.status === 200, `update under ${D} with no graph in the body: HTTP ${u.status} ${u.text.slice(0, 120)}`);
+        ensure(q.status === 200 && q.text.includes('door'), `query under ${D}: HTTP ${q.status} ${q.text.slice(0, 120)}`);
+        ensure(bare.status === 200 && !bare.text.includes('door'), `the other graph holds the triple: ${bare.text.slice(0, 120)}`);
+        return 'the update lands in the bound graph and the query reads it back; the other graph does not hold it';
+      });
+      await t.check('door-sparql-body-naming-another-graph-refused', { known: 'door-sparql-unbound' }, async () => {
+        const r = await e.post(`${D}/api/sparql/query`, { graph_id: O, query: 'ASK { ?s ?p ?o }' });
+        ensure(r.status === 403 && /bound to the graph/.test(r.text), `a body naming ${O} under ${D}: HTTP ${r.status} ${r.text.slice(0, 120)}`);
+        return `HTTP 403 ${(r.json?.error ?? '').slice(0, 100)}`;
+      });
+      await t.check('door-sparql-query-scope-cannot-update', { known: 'door-sparql-unbound' }, async () => {
+        const member = await e.token('--grant', 'member');
+        ensure(member, 'setup: could not mint a member token');
+        const q = await e.post(`${D}/api/sparql/query`, { query: 'ASK { ?s ?p ?o }' }, member);
+        const u = await e.post(`${D}/api/sparql/update`, { update: 'INSERT DATA { <urn:ops:m> <urn:ops:b> "member" }' }, member);
+        const back = await e.post(`${D}/api/sparql/query`, { query: 'ASK { GRAPH ?g { <urn:ops:m> <urn:ops:b> "member" } }' });
+        ensure(q.status === 200, `a member (rdf.query) queries: HTTP ${q.status}`);
+        ensure(u.status === 403 && /rdf\.update/.test(u.text), `a member updates: HTTP ${u.status} ${u.text.slice(0, 120)}`);
+        ensure(back.json?.boolean === false, 'the refused update was written anyway');
+        return `query 200; update 403 (${(u.json?.error ?? '').slice(0, 80)}); nothing written`;
+      });
+      await t.check('door-sparql-token-for-another-graph-refused', {}, async () => {
+        const onlyOther = await e.token('--grant', 'member', '--graph', O);
+        const r = await e.post(`${D}/api/sparql/query`, { query: 'ASK { ?s ?p ?o }' }, onlyOther);
+        ensure(r.status === 403, `a token limited to ${O} queries under ${D}: HTTP ${r.status}`);
+        return `HTTP 403 ${(r.json?.error ?? '').slice(0, 100)}`;
+      });
+    } finally { await e.eng.stop(); }
+  });
+
   await reap(root);
   if (ownRoot && !ctx.keep) fs.rmSync(root, { recursive: true, force: true });
   return suite;

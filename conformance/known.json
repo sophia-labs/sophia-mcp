@@ -172,6 +172,11 @@
       "status": "fixed",
       "fixedIn": "engine >= e5466ee",
       "what": "/me/capabilities and list_graphs did not name a token's grant (52e88b8: role viewer and graphs only)"
+    },
+    "door-sparql-unbound": {
+      "status": "fixed",
+      "fixedIn": "engine >= b38b22e",
+      "what": "SPARQL query and update under a bound address /o/<owner>/g/<graph>/api/sparql/... were disabled in a single-graph cell"
     }
   }
 }
