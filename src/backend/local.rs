@@ -126,6 +126,12 @@ impl LocalGarden {
         let home = &opts.home;
         if let Some(record) = sophia_home::live_record(home) {
             tracing::info!(home = %home.display(), pid = ?record.pid, port = record.port, "attaching to the engine serving this home");
+            if let (Some(f), Some(d)) = (
+                record.storage_format,
+                crate::cli_state::data_dir_for_process(),
+            ) {
+                crate::cli_state::update_note(&d, home, |n| n.storage_format = Some(f));
+            }
             let how = Attachment::Attached { pid: record.pid };
             return Self::attach(opts, record, how).await;
         }
@@ -140,9 +146,12 @@ impl LocalGarden {
         }
 
         let bin = resolve_gardend_bin(opts.garden_bin.as_deref())?;
+        let data = crate::cli_state::data_dir_for_process();
+        let engine_format = guard_storage_format(&bin, home, data.as_deref())?;
         let port = choose_start_port(opts.port, port_is_free);
-        tracing::info!(binary = %bin.display(), home = %home.display(), port, "starting the shared engine (gardend serve); it keeps running after this client exits");
-        let mut child = spawn_serve(&bin, home, port)?;
+        let log = data.as_deref().map(|d| crate::cli_state::log_path(d, home));
+        tracing::info!(binary = %bin.display(), home = %home.display(), port, log = ?log, "starting the shared engine (gardend serve); it keeps running after this client exits");
+        let mut child = spawn_serve(&bin, home, port, log.as_deref())?;
         let child_pid = child.id();
 
         let deadline = Instant::now() + opts.health_timeout;
@@ -197,6 +206,12 @@ impl LocalGarden {
         });
 
         let how = if record.pid == Some(child_pid) {
+            if let Some(d) = &data {
+                crate::cli_state::update_note(d, home, |n| {
+                    n.started_pid = Some(child_pid);
+                    n.storage_format = engine_format.or(n.storage_format);
+                });
+            }
             Attachment::Started { pid: child_pid }
         } else {
             tracing::info!(pid = ?record.pid, "another client's engine won the start; attaching to it");
@@ -255,6 +270,11 @@ impl LocalGarden {
             ));
         }
         let bin = resolve_gardend_bin(opts.garden_bin.as_deref())?;
+        guard_storage_format(
+            &bin,
+            home,
+            crate::cli_state::data_dir_for_process().as_deref(),
+        )?;
         let token = uuid::Uuid::new_v4().simple().to_string();
         tracing::info!(binary = %bin.display(), home = %home.display(), "starting a private engine (--ephemeral); it stops when this client exits");
 
@@ -355,7 +375,39 @@ fn loopback_client(
 /// Start `gardend serve --profile <home> --port <port>` detached: its own
 /// process group (session on Unix), no inherited stdio, so it survives this
 /// client and the terminal or MCP host that started it.
-fn spawn_serve(bin: &Path, home: &Path, port: u16) -> anyhow::Result<std::process::Child> {
+/// Refuse to start `bin` on `home` when their storage formats are known to
+/// differ (see `crate::cli_state::storage_check`). Returns the engine's
+/// format, if it reports one.
+fn guard_storage_format(
+    bin: &Path,
+    home: &Path,
+    data: Option<&Path>,
+) -> anyhow::Result<Option<u32>> {
+    let engine = crate::cli_state::engine_storage_format(bin);
+    let known = crate::cli_state::home_storage_format(data, home);
+    crate::cli_state::storage_check(engine, known, bin, home).map_err(|m| anyhow!(m))?;
+    Ok(engine)
+}
+
+/// `log`: where the engine's stdout and stderr go (a file outside the home,
+/// under sophia's data directory), or nowhere when `None` or unopenable.
+fn spawn_serve(
+    bin: &Path,
+    home: &Path,
+    port: u16,
+    log: Option<&Path>,
+) -> anyhow::Result<std::process::Child> {
+    let (out, err) = match log.map(crate::cli_state::open_log) {
+        Some(Ok(f)) => match f.try_clone() {
+            Ok(g) => (Stdio::from(f), Stdio::from(g)),
+            Err(_) => (Stdio::null(), Stdio::null()),
+        },
+        Some(Err(e)) => {
+            tracing::warn!("cannot open the engine log: {e}; its output is discarded");
+            (Stdio::null(), Stdio::null())
+        }
+        None => (Stdio::null(), Stdio::null()),
+    };
     let mut cmd = std::process::Command::new(bin);
     cmd.arg("serve")
         .arg("--profile")
@@ -369,8 +421,8 @@ fn spawn_serve(bin: &Path, home: &Path, port: u16) -> anyhow::Result<std::proces
         .env_remove("GARDEN_LOOPBACK_TOKEN")
         .env("GARDEN_LOOPBACK_HOST", "127.0.0.1")
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stdout(out)
+        .stderr(err);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;

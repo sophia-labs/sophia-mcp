@@ -43,6 +43,17 @@
 - **`sophia down` checks the engine's identity** before signalling it: the
   port must answer `/health`, accept the home's key and report the record's
   start time (and, on Linux, the pid must hold `.lock`).
+- **Trust roots.** HTTPS clients trust the system's certificate store (or
+  `SSL_CERT_FILE` / `SSL_CERT_DIR`) as well as the compiled-in roots, so the
+  self update, the engine fetch and remote backends work behind a
+  TLS-inspecting proxy. Verification is never turned off.
+- **`scripts/install.sh`**, **`sophia uninstall`** (fetched engines, logs and
+  notes; `--purge --yes` also the home), **`sophia open`** and **`sophia
+  logs`** (a detached engine now logs to sophia's data directory).
+- An engine whose storage format differs from the home's is refused before
+  it starts.
+- `connect` keeps `.mcp.json` out of git and revokes the token of an entry
+  it replaces.
 - The resolver, the record reader and the liveness test live in a small new
   crate in this repository, `sophia-home` (serde and serde_json only). The
   record reader also reads `engineVersion`, `storageFormat` and

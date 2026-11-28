@@ -17,6 +17,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context};
+use sha2::Digest;
 
 use crate::update::{self, ReleaseManifest};
 
@@ -35,15 +36,7 @@ pub fn engine_base(env: sophia_home::Env) -> String {
 
 /// `<data dir>/sophia-cli/engines`.
 pub fn engines_dir(os: &str, env: sophia_home::Env, home: Option<&Path>) -> Option<PathBuf> {
-    let data = match os {
-        "macos" => home?.join("Library").join("Application Support"),
-        "windows" => PathBuf::from(env("LOCALAPPDATA")?),
-        _ => match env("XDG_DATA_HOME") {
-            Some(dir) => PathBuf::from(dir),
-            None => home?.join(".local").join("share"),
-        },
-    };
-    Some(data.join("sophia-cli").join("engines"))
+    crate::cli_state::data_dir(os, env, home).map(|d| d.join("engines"))
 }
 
 /// The engines directory for this process.
@@ -85,6 +78,11 @@ pub struct Installed {
     pub bin: PathBuf,
     /// `false` when that version was already installed.
     pub fetched: bool,
+    /// The archive's SHA-256, checked against the release's SHA256SUMS
+    /// (only when it was downloaded now).
+    pub sha256: Option<String>,
+    /// The archive's file name in the release.
+    pub asset: Option<String>,
 }
 
 /// Fetch the newest engine release for `target` from `base` and install it
@@ -113,6 +111,8 @@ pub async fn install(
             version: version.clone(),
             bin: dest.join(bin_name()),
             fetched: false,
+            sha256: None,
+            asset: None,
         });
     }
     // Verified before it is unpacked: a checksum mismatch errors here.
@@ -120,6 +120,12 @@ pub async fn install(
         update::download_verified_archive(base, manifest, target, Duration::from_secs(900))
             .await
             .context("downloading the engine")?;
+    let sha256: String = sha2::Sha256::digest(&tarball)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let asset = manifest.assets.get(target).cloned();
+    tracing::info!(asset = ?asset, %sha256, "engine archive verified against SHA256SUMS");
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let staging = dir.join(format!(".unpack-{version}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&staging);
@@ -135,6 +141,8 @@ pub async fn install(
                 version: version.clone(),
                 bin: dest.join(bin_name()),
                 fetched: false,
+                sha256: None,
+                asset: None,
             });
         }
         return Err(e);
@@ -143,6 +151,8 @@ pub async fn install(
         version: version.clone(),
         bin: dest.join(bin_name()),
         fetched: true,
+        sha256: Some(sha256),
+        asset,
     })
 }
 

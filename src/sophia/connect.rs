@@ -39,10 +39,19 @@ fn command() -> String {
 }
 
 /// The `mcpServers.sophia` entry.
-pub fn server_entry(command: &str, home: &Path, token: &str, garden_bin: Option<&Path>) -> Value {
+/// `SOPHIA_TOKEN_ID` names the token in the entry (not a secret), so a later
+/// `connect` that replaces the entry can revoke it.
+pub fn server_entry(
+    command: &str,
+    home: &Path,
+    token: &str,
+    token_id: &str,
+    garden_bin: Option<&Path>,
+) -> Value {
     let mut env = Map::new();
     env.insert("SOPHIA_HOME".into(), json!(home.display().to_string()));
     env.insert("SOPHIA_TOKEN".into(), json!(token));
+    env.insert("SOPHIA_TOKEN_ID".into(), json!(token_id));
     if let Some(bin) = garden_bin {
         env.insert(
             "SOPHIA_MCP_GARDEN_BIN".into(),
@@ -53,9 +62,9 @@ pub fn server_entry(command: &str, home: &Path, token: &str, garden_bin: Option<
 }
 
 /// Put `entry` under `mcpServers.sophia` in `existing` (a `.mcp.json`),
-/// keeping everything else. Returns the new document and whether a `sophia`
-/// entry was replaced.
-pub fn merge(existing: Option<&str>, entry: Value) -> anyhow::Result<(Value, bool)> {
+/// keeping everything else. Returns the new document and the `sophia` entry
+/// it replaced, if any.
+pub fn merge(existing: Option<&str>, entry: Value) -> anyhow::Result<(Value, Option<Value>)> {
     let mut doc = match existing.map(str::trim).filter(|s| !s.is_empty()) {
         Some(text) => serde_json::from_str::<Value>(text)
             .context(".mcp.json is not valid JSON; fix or move it, nothing was written")?,
@@ -69,7 +78,7 @@ pub fn merge(existing: Option<&str>, entry: Value) -> anyhow::Result<(Value, boo
         .or_insert_with(|| json!({}))
         .as_object_mut()
         .ok_or_else(|| anyhow!(".mcp.json's mcpServers is not an object; nothing was written"))?;
-    let replaced = servers.insert(SERVER_NAME.into(), entry).is_some();
+    let replaced = servers.insert(SERVER_NAME.into(), entry);
     Ok((doc, replaced))
 }
 
@@ -96,12 +105,26 @@ pub fn run(a: &ConnectArgs) -> anyhow::Result<Outcome> {
     if harness != "claude" && !a.print {
         bail!("`sophia connect` writes configuration only for `claude` today; use `sophia connect {harness} --print` and paste it where {harness} reads MCP servers");
     }
+    let path: PathBuf = std::env::current_dir()?.join(".mcp.json");
+    let existing = if a.print {
+        None
+    } else {
+        match std::fs::read_to_string(&path) {
+            Ok(t) => Some(t),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        }
+    };
+    // Check the file can be kept before minting a token for it.
+    merge(existing.as_deref(), Value::Null)?;
     let label = format!("connect {harness}");
     let (home, secret, view) = mint(&a.token, &label, a.role, a.days)?;
+    let token_id = view["tokenId"].as_str().unwrap_or_default().to_string();
     let entry = server_entry(
         &command(),
         &home.dir,
         &secret,
+        &token_id,
         a.token.garden_bin.as_deref(),
     );
     let mut out = home_json(&home);
@@ -119,26 +142,115 @@ pub fn run(a: &ConnectArgs) -> anyhow::Result<Outcome> {
         return Ok(Outcome::ok(out, text));
     }
 
-    let path: PathBuf = std::env::current_dir()?.join(".mcp.json");
-    let existing = match std::fs::read_to_string(&path) {
-        Ok(t) => Some(t),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
-    };
     let (doc, replaced) = merge(existing.as_deref(), entry)?;
     write_owner_only(&path, &(serde_json::to_string_pretty(&doc)? + "\n"))?;
     out["written"] = json!(path.display().to_string());
-    out["replaced"] = json!(replaced);
-    let text = format!(
-        "Wrote the `{SERVER_NAME}` server into {} ({}a token for role {} = engine grant {}, id {}).\n  The file holds that token: keep it out of version control. Revoke with `sophia token revoke {}`.",
+    out["replaced"] = json!(replaced.is_some());
+    let mut text = vec![format!(
+        "Wrote the `{SERVER_NAME}` server into {} (a token for role {} = engine grant {}, id {token_id}).",
         path.display(),
-        if replaced { "replacing the earlier entry; " } else { "" },
         a.role.name(),
         a.role.grant(),
-        view["tokenId"].as_str().unwrap_or("?"),
-        view["tokenId"].as_str().unwrap_or("?"),
-    );
-    Ok(Outcome::ok(out, text))
+    )];
+
+    // The entry this one replaced: revoke its token when it names one.
+    if let Some(old) = &replaced {
+        match revoke_replaced(old, &token_id, a.token.garden_bin.as_deref()) {
+            Ok(Some(id)) => {
+                out["revokedOld"] = json!(id);
+                text.push(format!(
+                    "Revoked the token of the entry it replaced ({id})."
+                ));
+            }
+            Ok(None) => {
+                out["revokedOld"] = Value::Null;
+                text.push("It replaced an earlier entry whose token it cannot identify; revoke that one with `sophia token ls` / `sophia token revoke`.".into());
+            }
+            Err(e) => {
+                out["revokedOld"] = Value::Null;
+                text.push(format!(
+                    "It replaced an earlier entry, but revoking that entry's token failed: {e:#}"
+                ));
+            }
+        }
+    }
+
+    // Keep the token out of version control.
+    let cwd = std::env::current_dir()?;
+    match ensure_gitignored(&cwd)? {
+        Gitignore::Added(p) => {
+            out["gitignore"] = json!(p.display().to_string());
+            text.push(format!(
+                "Added .mcp.json to {} (the file holds a token).",
+                p.display()
+            ));
+        }
+        Gitignore::Already(p) => {
+            out["gitignore"] = json!(p.display().to_string());
+        }
+        Gitignore::NotACheckout => {
+            out["gitignore"] = Value::Null;
+            text.push("The file holds that token: keep it out of version control.".into());
+        }
+    }
+    text.push(format!("Revoke it with `sophia token revoke {token_id}`."));
+    Ok(Outcome::ok(out, text.join("\n  ")))
+}
+
+/// Revoke the token a replaced entry names (`env.SOPHIA_TOKEN_ID`, in the
+/// home it names). `Ok(None)`: the entry names no token id.
+fn revoke_replaced(
+    old: &Value,
+    new_id: &str,
+    garden_bin: Option<&Path>,
+) -> anyhow::Result<Option<String>> {
+    let env = &old["env"];
+    let (Some(id), Some(home)) = (
+        env["SOPHIA_TOKEN_ID"].as_str().filter(|s| !s.is_empty()),
+        env["SOPHIA_HOME"].as_str(),
+    ) else {
+        return Ok(None);
+    };
+    if id == new_id {
+        return Ok(None);
+    }
+    let tool = super::token::TokenTool::find(garden_bin)?;
+    tool.revoke(Path::new(home), id)?;
+    Ok(Some(id.to_string()))
+}
+
+pub enum Gitignore {
+    Added(PathBuf),
+    Already(PathBuf),
+    NotACheckout,
+}
+
+/// In a git checkout, make sure `<dir>/.gitignore` lists `.mcp.json`.
+pub fn ensure_gitignored(dir: &Path) -> anyhow::Result<Gitignore> {
+    if !dir.ancestors().any(|d| d.join(".git").exists()) {
+        return Ok(Gitignore::NotACheckout);
+    }
+    let path = dir.join(".gitignore");
+    let current = std::fs::read_to_string(&path).unwrap_or_default();
+    if current
+        .lines()
+        .map(str::trim)
+        .any(|l| l == ".mcp.json" || l == "/.mcp.json")
+    {
+        return Ok(Gitignore::Already(path));
+    }
+    let mut add = String::new();
+    if !current.is_empty() && !current.ends_with('\n') {
+        add.push('\n');
+    }
+    add.push_str("# written by `sophia connect`: it holds a token\n.mcp.json\n");
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .with_context(|| format!("updating {}", path.display()))?;
+    std::io::Write::write_all(&mut f, add.as_bytes())?;
+    Ok(Gitignore::Added(path))
 }
 
 #[cfg(test)]
@@ -149,12 +261,12 @@ mod tests {
     fn merge_keeps_other_servers_and_replaces_ours() {
         let before = r#"{"mcpServers": {"other": {"command": "x"}, "sophia": {"command": "old"}}, "extra": 1}"#;
         let (doc, replaced) = merge(Some(before), json!({"command": "new"})).unwrap();
-        assert!(replaced);
+        assert_eq!(replaced, Some(json!({"command": "old"})));
         assert_eq!(doc["mcpServers"]["other"], json!({"command": "x"}));
         assert_eq!(doc["mcpServers"]["sophia"], json!({"command": "new"}));
         assert_eq!(doc["extra"], 1);
         let (doc, replaced) = merge(None, json!({"command": "new"})).unwrap();
-        assert!(!replaced);
+        assert!(replaced.is_none());
         assert_eq!(doc, json!({"mcpServers": {"sophia": {"command": "new"}}}));
     }
 
@@ -167,11 +279,39 @@ mod tests {
 
     #[test]
     fn the_entry_is_sophia_mcp_with_home_and_token_in_env() {
-        let e = server_entry("sophia", Path::new("/h"), "tok", None);
+        let e = server_entry("sophia", Path::new("/h"), "tok", "id1", None);
         assert_eq!(
             e,
             json!({"command": "sophia", "args": ["mcp"],
-                   "env": {"SOPHIA_HOME": "/h", "SOPHIA_TOKEN": "tok"}})
+                   "env": {"SOPHIA_HOME": "/h", "SOPHIA_TOKEN": "tok", "SOPHIA_TOKEN_ID": "id1"}})
         );
+    }
+
+    #[test]
+    fn gitignore_is_added_once_and_only_in_a_checkout() {
+        let d = std::env::temp_dir().join(format!("sophia-connect-gi-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let proj = d.join("repo/sub");
+        std::fs::create_dir_all(&proj).unwrap();
+        assert!(matches!(
+            ensure_gitignored(&proj).unwrap(),
+            Gitignore::NotACheckout
+        ));
+        std::fs::create_dir_all(d.join("repo/.git")).unwrap();
+        std::fs::write(proj.join(".gitignore"), "target").unwrap();
+        assert!(matches!(
+            ensure_gitignored(&proj).unwrap(),
+            Gitignore::Added(_)
+        ));
+        assert!(matches!(
+            ensure_gitignored(&proj).unwrap(),
+            Gitignore::Already(_)
+        ));
+        let text = std::fs::read_to_string(proj.join(".gitignore")).unwrap();
+        assert!(
+            text.starts_with("target\n") && text.trim_end().ends_with(".mcp.json"),
+            "{text}"
+        );
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -31,46 +31,70 @@ pub async fn run(c: &Common) -> anyhow::Result<Outcome> {
     };
     out["engine"] = record_json(&record);
     out["wasRunning"] = json!(true);
-    let pid = record
-        .pid
-        .ok_or_else(|| anyhow::anyhow!("the record names no pid"))?;
-    match super::identity::verify(&home.dir, &record).await {
-        super::identity::Identity::Confirmed(how) => {
-            out["identity"] = json!(how);
-        }
-        other => {
+    let pid = record.pid.unwrap_or_default();
+    match stop(&home.dir, &record).await? {
+        Stop::NotConfirmed(why) => {
             out["stopped"] = json!(false);
-            out["identity"] = json!(other.reason());
-            return Ok(Outcome::failed(
+            out["identity"] = json!(why);
+            Ok(Outcome::failed(
                 out,
                 format!(
-                    "not stopping pid {pid}: {}. Only this home's engine is ever signalled.",
-                    other.reason()
+                    "not stopping pid {pid}: {why}. Only this home's engine is ever signalled."
                 ),
-            ));
+            ))
+        }
+        Stop::Stopped(how) => {
+            out["identity"] = json!(how);
+            out["stopped"] = json!(true);
+            Ok(Outcome::ok(
+                out,
+                format!("Stopped the engine for {} (pid {pid}).", home.dir.display()),
+            ))
+        }
+        Stop::StillRunning(how) => {
+            out["identity"] = json!(how);
+            out["stopped"] = json!(false);
+            Ok(Outcome::failed(
+                out,
+                format!(
+                    "Sent SIGTERM to pid {pid}; it is still running after {}s.",
+                    STOP_WAIT.as_secs()
+                ),
+            ))
         }
     }
+}
+
+/// What [`stop`] did.
+pub enum Stop {
+    /// Confirmed (how) and stopped.
+    Stopped(String),
+    /// Confirmed (how), signalled, still running after [`STOP_WAIT`].
+    StillRunning(String),
+    /// Not confirmed to be this home's engine (why); not signalled.
+    NotConfirmed(String),
+}
+
+/// SIGTERM the engine `record` names, once [`super::identity::verify`]
+/// confirms it is `home`'s engine, and wait up to [`STOP_WAIT`].
+pub async fn stop(home: &std::path::Path, record: &sophia_home::Record) -> anyhow::Result<Stop> {
+    let Some(pid) = record.pid else {
+        return Ok(Stop::NotConfirmed("the record names no pid".into()));
+    };
+    let how = match super::identity::verify(home, record).await {
+        super::identity::Identity::Confirmed(how) => how,
+        other => return Ok(Stop::NotConfirmed(other.reason().to_string())),
+    };
     terminate(pid)?;
     let deadline = Instant::now() + STOP_WAIT;
     while sophia_home::pid_alive(pid) && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let stopped = !sophia_home::pid_alive(pid);
-    out["stopped"] = json!(stopped);
-    if stopped {
-        Ok(Outcome::ok(
-            out,
-            format!("Stopped the engine for {} (pid {pid}).", home.dir.display()),
-        ))
+    Ok(if sophia_home::pid_alive(pid) {
+        Stop::StillRunning(how)
     } else {
-        Ok(Outcome::failed(
-            out,
-            format!(
-                "Sent SIGTERM to pid {pid}; it is still running after {}s.",
-                STOP_WAIT.as_secs()
-            ),
-        ))
-    }
+        Stop::Stopped(how)
+    })
 }
 
 #[cfg(unix)]

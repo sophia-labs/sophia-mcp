@@ -5,6 +5,7 @@
 
 pub mod app;
 pub mod backend;
+pub mod cli_state;
 pub mod config;
 pub mod engines;
 pub mod mcp;

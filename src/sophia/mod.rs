@@ -17,9 +17,12 @@ mod connect;
 pub mod doctor;
 mod down;
 pub mod identity;
+mod logs;
+mod open;
 mod status;
 mod takehome;
 mod token;
+mod uninstall;
 mod up;
 
 /// Your Sophia, from the command line.
@@ -58,6 +61,34 @@ pub enum Verb {
     /// Mint a token for a harness and give it its MCP configuration:
     /// `claude` writes ./.mcp.json; `--print` prints it for any harness.
     Connect(ConnectArgs),
+    /// Bring the engine up and open the link in a browser (or print it when
+    /// there is no display; the key only with --show-key).
+    Open(UpArgs),
+    /// The tail of the log of the engine sophia started for this home.
+    Logs(LogsArgs),
+    /// Remove fetched engines, logs and notes; with --purge --yes, the home.
+    Uninstall(UninstallArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct LogsArgs {
+    #[command(flatten)]
+    pub common: Common,
+    /// How many lines from the end.
+    #[arg(long, short = 'n', default_value_t = 50)]
+    pub lines: usize,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct UninstallArgs {
+    #[command(flatten)]
+    pub common: Common,
+    /// Also remove the home and every graph in it. Needs --yes.
+    #[arg(long, requires = "yes")]
+    pub purge: bool,
+    /// Confirm --purge.
+    #[arg(long)]
+    pub yes: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -311,6 +342,9 @@ fn verb_json(verb: &Verb) -> bool {
         Verb::Token(TokenVerb::Ls(a)) => a.common.json,
         Verb::Token(TokenVerb::Revoke(a)) => a.token.common.json,
         Verb::Connect(a) => a.token.common.json,
+        Verb::Open(v) => v.common.json,
+        Verb::Logs(a) => a.common.json,
+        Verb::Uninstall(a) => a.common.json,
     }
 }
 
@@ -335,6 +369,9 @@ async fn run_verb(verb: Verb) -> anyhow::Result<Outcome> {
         Verb::Doctor(a) => doctor::run(&a).await,
         Verb::Token(t) => token::run(&t),
         Verb::Connect(a) => connect::run(&a),
+        Verb::Open(v) => open::run(&v).await,
+        Verb::Logs(a) => logs::run(&a),
+        Verb::Uninstall(a) => uninstall::run(&a).await,
     }
 }
 
@@ -371,7 +408,16 @@ mod tests {
 
     #[test]
     fn every_verb_takes_json() {
-        for verb in ["home", "up", "down", "status", "doctor"] {
+        for verb in [
+            "home",
+            "up",
+            "down",
+            "status",
+            "doctor",
+            "open",
+            "logs",
+            "uninstall",
+        ] {
             let cli = SophiaCli::try_parse_from(["sophia", verb, "--json"]).unwrap();
             assert!(verb_json(&cli.verb), "{verb}");
         }
@@ -395,5 +441,9 @@ mod tests {
         assert_eq!(e.exit_code(), 2);
         let e = SophiaCli::try_parse_from(["sophia", "call"]).unwrap_err();
         assert_eq!(e.exit_code(), 2);
+        // --purge without --yes is a usage error: nothing runs.
+        let e = SophiaCli::try_parse_from(["sophia", "uninstall", "--purge"]).unwrap_err();
+        assert_eq!(e.exit_code(), 2);
+        assert!(SophiaCli::try_parse_from(["sophia", "uninstall", "--purge", "--yes"]).is_ok());
     }
 }
