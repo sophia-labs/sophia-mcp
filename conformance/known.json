@@ -51,7 +51,8 @@
       "what": "a `sophia commands` verb whose `proofs` list is empty"
     },
     "door-services": {
-      "status": "open",
+      "status": "fixed",
+      "fixedIn": "engine >= fcfe1ea",
       "what": "through the door address, GET /o/{owner}/g/{graph}/services/vehicle/... is refused: 'operation GET /services/{service_id}/{*path} is disabled in a single-graph gardend cell'"
     },
     "new-note-race": {

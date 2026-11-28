@@ -66,12 +66,18 @@ export async function runCommands(ctx) {
     const resolve = (p) => { const [s, ...rest] = p.split('/'); return byId.get(`${s === 'door' ? ctx.doorSuite || 'door[native]' : s}/${rest.join('/')}`); };
     await t.check('every-proof-names-a-passing-check', {}, () => {
       ensure(ctx.records, 'cannot judge: no run records given (run under prove.mjs, or pass --records <jsonl>)');
-      const all = cmds.flatMap((c) => c.proofs.map((p) => ({ verb: id(c), p, r: resolve(p) })));
+      // A proof in a suite this run skipped as a whole (no binary, no
+      // archive, no vehicle) cannot be checked here; it is named, not failed.
+      const skippedSuites = new Set((ctx.records || []).filter((r) => r.result === 'skip' && /-suite$/.test(r.check)).map((r) => r.suite));
+      const suiteOf = (p) => { const s0 = p.split('/')[0]; return s0 === 'door' ? ctx.doorSuite || 'door[native]' : s0; };
+      const all0 = cmds.flatMap((c) => c.proofs.map((p) => ({ verb: id(c), p, r: resolve(p) })));
+      const notHere = all0.filter((x) => !x.r && skippedSuites.has(suiteOf(x.p)));
+      const all = all0.filter((x) => !notHere.includes(x));
       const missing = all.filter((x) => !x.r), red = all.filter((x) => x.r && x.r.result !== 'pass');
       ensure(!missing.length && !red.length,
         [missing.length && `no such check in this run: ${missing.map((x) => `${x.verb} -> ${x.p}`).join(', ')}`,
           red.length && `not passing: ${red.map((x) => `${x.verb} -> ${x.p} (${x.r.result})`).join(', ')}`].filter(Boolean).join('; '));
-      return `${all.length} proofs, all passing`;
+      return `${all.length} proofs, all passing` + (notHere.length ? `; ${notHere.length} not checkable in this run (suite skipped): ${notHere.map((x) => `${x.verb} -> ${x.p}`).join(', ')}` : '');
     });
 
     const unproven = cmds.filter((c) => !c.proofs?.length).map(id);
