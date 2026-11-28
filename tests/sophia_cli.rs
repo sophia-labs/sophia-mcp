@@ -1645,6 +1645,39 @@ fn history_read_at_restore_and_doctor_wiped_on_stdout() {
     let (c, out, err) = run(&["doctor", "--wiped"], "");
     assert_eq!(c, 0, "{out}{err}");
     assert!(out.contains("not flagged: garden / n1"), "stdout: {out:?}");
+    // Preview, then an edit, then the preview's command: refused, kept.
+    let (_, out, _) = run(&["doc", "restore", "n1", "--at", &snap, "--json"], "");
+    let seen = serde_json::from_str::<Value>(out.trim()).unwrap()["replaces"]["revision"]
+        .as_u64()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        run(&["doc", "write", "n1"], "An edit after the preview.\n").0,
+        0
+    );
+    let (c, out, err) = run(
+        &[
+            "doc",
+            "restore",
+            "n1",
+            "--at",
+            &snap,
+            "--yes",
+            "--revision",
+            &seen,
+        ],
+        "",
+    );
+    assert_eq!(c, 1, "{out}{err}");
+    assert!(err.contains("refused, nothing written"), "{err}");
+    let (c, _, err) = run(&["doc", "restore", "n1", "--at", &snap, "--yes"], "");
+    assert_eq!(c, 1, "--yes alone on a note with content: {err}");
+    assert_eq!(
+        run(&["doc", "read", "n1"], "").1.trim(),
+        "An edit after the preview."
+    );
+    // Empty it again: --yes alone replaces an empty note.
+    assert_eq!(run(&["doc", "write", "n1"], "").0, 0);
     let (c, out, _) = run(
         &["doc", "restore", "n1", "--at", &snap, "--yes", "--json"],
         "",

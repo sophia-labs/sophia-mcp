@@ -291,12 +291,47 @@ pub async fn run_read_at(
     ))
 }
 
+/// The confirming command, pinned to the revision a preview saw.
+pub fn restore_command(
+    c: &Connected,
+    graph: &str,
+    id: &str,
+    snap: &str,
+    revision: &Value,
+) -> String {
+    format!(
+        "sophia doc restore {id} --at {snap} --graph {graph}{} --yes --revision {revision}",
+        if c.local {
+            String::new()
+        } else {
+            format!(" --door {}", c.door.name)
+        }
+    )
+}
+
+fn excerpt(s: &str) -> String {
+    let t: String = s.trim().chars().take(60).collect();
+    if s.trim().chars().count() > 60 {
+        format!("{t:?}...")
+    } else {
+        format!("{t:?}")
+    }
+}
+
+/// `doc restore`. Without --yes: a preview that names the revision it saw
+/// and the command that confirms it (exit 2). With `--yes --revision <n>`:
+/// written only while the note is still at revision n. With --yes alone:
+/// written only while the note is empty, since then nothing can be lost;
+/// a note with content is refused with the pinned command. Either way the
+/// write carries `expectedRevision`, so an edit between the read and the
+/// write is refused by the engine too.
 pub async fn run_restore(
     c: &Connected,
     t: &GraphTarget,
     id: &str,
     snap: &str,
     yes: bool,
+    pinned: Option<u64>,
 ) -> anyhow::Result<Outcome> {
     require(t, &c.door.name, &HISTORY_TOOLS).await?;
     let wanted = snapshot_markdown(t, id, snap).await?;
@@ -304,15 +339,18 @@ pub async fn run_restore(
     if is_empty_snapshot(&wanted, title.as_deref()) {
         bail!("the snapshot {snap} of {id} is itself empty: restoring it would restore nothing; `sophia doc history {id}` shows the snapshots with content");
     }
+    let confirm = restore_command(c, &t.graph, id, snap, &revision);
     let mut out = json!({
         "door": c.door.name, "graph": t.graph, "documentId": id, "snapshotId": snap,
         "replaces": {"revision": revision, "chars": current.chars().count(), "content": current},
         "restores": {"chars": wanted.chars().count(), "content": wanted},
+        "confirm": confirm,
         "route": "write_document (markdown)",
         "fidelity": FIDELITY,
         "durability": DURABILITY,
     });
-    let replaced = if current.trim().is_empty() {
+    let empty_now = current.trim().is_empty();
+    let replaced = if empty_now {
         "an empty document".to_string()
     } else {
         format!("{} characters", current.chars().count())
@@ -323,10 +361,27 @@ pub async fn run_restore(
             2,
             out,
             format!(
-                "`sophia doc restore {id} --at {snap}` would replace {replaced} (revision {revision}) with the snapshot's {} characters:\n\n{wanted}\n\nNote: {FIDELITY}.\nNote: {DURABILITY}.\nAdd --yes to write it as a new revision (history is kept).",
+                "`sophia doc restore {id} --at {snap}` would replace {replaced} (revision {revision}) with the snapshot's {} characters:\n\n{wanted}\n\nNote: {FIDELITY}.\nNote: {DURABILITY}.\nTo write it as a new revision (history is kept), while the note is still at revision {revision}:\n  {confirm}",
                 wanted.chars().count()
             ),
         ));
+    }
+    match pinned {
+        Some(p) if revision.as_u64() != Some(p) => {
+            bail!(
+                "refused, nothing written: the preview saw {id} at revision {p}, and it is now at revision {revision} ({}: {}). Someone has edited it since; preview again: sophia doc restore {id} --at {snap} --graph {}",
+                replaced,
+                excerpt(&current),
+                t.graph
+            );
+        }
+        None if !empty_now => {
+            bail!(
+                "refused, nothing written: {id} is not empty now (revision {revision}, {replaced}: {}), and --yes without --revision only replaces an empty note. To replace what is there now with the snapshot, run:\n  {confirm}",
+                excerpt(&current)
+            );
+        }
+        _ => {}
     }
     let mut args = json!({"documentId": id, "content": wanted, "format": "markdown"});
     if revision.is_u64() {
@@ -335,7 +390,7 @@ pub async fn run_restore(
     let r = t
         .call("write_document", args)
         .await
-        .context("writing the snapshot back (someone may have edited it since; read it again)")?;
+        .context("writing the snapshot back (refused if someone edited it since this read; nothing was written)")?;
     let new_rev = r["structuredContent"]["revision"].clone();
     out["applied"] = json!(true);
     out["revision"] = new_rev.clone();
@@ -445,7 +500,7 @@ pub async fn run_wiped(
         let mut candidates = Vec::new();
         for (id, title) in documents(&t).await? {
             checked += 1;
-            let (current, live_title, _) = live(&t, &id).await?;
+            let (current, live_title, live_rev) = live(&t, &id).await?;
             let title = live_title.or(title);
             if !current.trim().is_empty() {
                 continue;
@@ -471,9 +526,8 @@ pub async fn run_wiped(
                 "graph": g, "documentId": id, "title": title,
                 "wipe": wipe.as_ref().map(|w| json!({"snapshotId": w["snapshotId"], "at": w["at"]})),
                 "restoreFrom": {"snapshotId": from["snapshotId"], "at": from["at"], "chars": from["chars"]},
-                "restore": format!("sophia doc restore {id} --at {} --graph {g} --yes{}",
-                    from["snapshotId"].as_str().unwrap_or("?"),
-                    if c.local { String::new() } else { format!(" --door {}", c.door.name) }),
+                // Pinned to the revision seen here: refused if the note moves on.
+                "restore": restore_command(c, g, &id, from["snapshotId"].as_str().unwrap_or("?"), &live_rev),
                 "read": format!("sophia doc read {id} --at {} --graph {g}", from["snapshotId"].as_str().unwrap_or("?")),
             }));
         }

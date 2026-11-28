@@ -155,12 +155,12 @@ pub const COMMANDS: &[Spec] = &[
     },
     Spec {
         path: &["doc", "restore"],
-        summary: "Write a snapshot's content back as a new revision (history is kept; markdown, so block ids change); without --yes shows what would change and exits 2",
+        summary: "Write a snapshot's content back as a new revision (history is kept; markdown, so block ids change). Without --yes: a preview with its revision and the confirming command, exit 2; --yes --revision <n> writes only while the note is still at n; --yes alone only replaces an empty note",
         hosts: LD,
         json: true,
         exit_codes: C0134,
         proofs: &[],
-        example: "sophia doc restore d1 --at snapshot-1795894460149-e50a8d04 --yes",
+        example: "sophia doc restore d1 --at snapshot-1795894460149-e50a8d04 --yes --revision 3",
     },
     Spec {
         path: &["graph", "use"],
@@ -592,7 +592,7 @@ pub fn skill_md() -> String {
     s.push_str("## The daily loop\n\n");
     s.push_str("Pick the graph once (`sophia graph use notes`, or `--graph notes` on each call), then:\n\n");
     s.push_str("```sh\nsophia find \"heron\" --json                    # where is it? (document ids, matching text)\nsophia doc read d1                             # read it: markdown on stdout, nothing else\nsophia doc write d1 --title Notes < notes.md   # create or replace (stdin or --file)\necho \"one more line\" | sophia doc append d1   # add to the end\nsophia query 'SELECT ?d ?t WHERE { GRAPH ?g { ?d <http://purl.org/dc/terms/title> ?t } }'\nsophia doc read a | sophia doc write b         # copy a document\n```\n\n");
-    s.push_str("- `find` is lexical; `--semantic` adds the semantic index when the embedding service has built one (the output says).\n- In SPARQL, wrap patterns in `GRAPH ?g { ... }`: the engine keeps a graph's data in named graphs.\n- No graph chosen: exit 2, and the message lists the graphs.\n- A viewer token reads; its writes exit 4.\n- A note that lost its text (the 0.1.4 engine's wipe): `sophia doctor --wiped` lists it with the snapshot and the exact `sophia doc restore ... --yes` command; `sophia doc history <id>` and `sophia doc read <id> --at <snapshot>` show what is there first.\n\n");
+    s.push_str("- `find` is lexical; `--semantic` adds the semantic index when the embedding service has built one (the output says).\n- In SPARQL, wrap patterns in `GRAPH ?g { ... }`: the engine keeps a graph's data in named graphs.\n- No graph chosen: exit 2, and the message lists the graphs.\n- A viewer token reads; its writes exit 4.\n- A note that lost its text (the 0.1.4 engine's wipe): `sophia doctor --wiped` lists it with the snapshot and the exact `sophia doc restore ... --yes --revision <n>` command; `sophia doc history <id>` and `sophia doc read <id> --at <snapshot>` show what is there first.\n\n");
     s.push_str("## Rules\n\n");
     let no_json: Vec<String> = COMMANDS
         .iter()
