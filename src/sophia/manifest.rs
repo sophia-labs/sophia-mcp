@@ -420,7 +420,8 @@ pub const COMMANDS: &[Spec] = &[
         json: true,
         exit_codes: C0134,
         proofs: &[
-            "door/cli-door-graph-new-exits-3-control-plane-offers-no-create",
+            "door/cli-door-graph-new-with-graphs-write-creates",
+            "door/cli-door-graph-new-with-a-member-token-exits-4",
             "verbs/graph-info-local-and-through-the-door",
         ],
         example: "sophia graph new notes --title Notes --json",
