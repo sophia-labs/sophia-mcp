@@ -68,6 +68,35 @@ export async function runTravel(ctx) {
       const w = await callTool(A.mcp, 'write_document', { graphId: GRAPH, documentId: id, title: id, content, format: 'markdown' }, { token: A.key });
       if (!w.ok) throw new Error(`write_document ${id}: HTTP ${w.status}`);
     }
+    // What a person means by "my graph came back": a folder holding a
+    // document, a document with history (3 writes), a heading and bold, a
+    // restore point, an artifact. Taken before any export.
+    const call = async (name, args) => { const r = await callTool(A.mcp, name, { graphId: GRAPH, ...args }, { token: A.key }); if (!r.ok) throw new Error(`${name}: HTTP ${r.status} ${JSON.stringify(r.error || r.payload).slice(0, 120)}`); return r.payload; };
+    const folder = await call('create_folder', { name: 'Trips' });
+    await call('move_documents', { documentIds: ['travel-b'], parentId: folder.folderId ?? folder.id });
+    for (let i = 1; i <= 3; i++) await call('write_document', { documentId: 'travel-h', title: 'History', content: `# Plan\n\nVersion ${i}, **bold** words.`, format: 'markdown' });
+    await call('create_restore_point', { label: 'before the trip' });
+    const incarnation = (await callTool(A.mcp, 'list_graphs', {}, { token: A.key })).payload?.graphs?.find((g) => g.graph_id === GRAPH)?.graphIncarnation;
+    await callTool(A.mcp, 'create_artifact_text', { graph_id: GRAPH, graph_incarnation: incarnation, artifact_id: 'travel-artifact', operation_id: `op-travel-${Date.now()}`, filename: 'itinerary.txt', mime_type: 'text/plain', text: 'Day 1: the harbour.' }, { token: A.key });
+    // The engine's archive route is slow (tens of seconds); start it now on
+    // its own graph id and judge it at the end.
+    const archiveJob = ctx.onboardingArchive && fs.existsSync(ctx.onboardingArchive) ? (async () => {
+      const form = new FormData();
+      form.append('new_graph_id', 'onboarding-copy');
+      form.append('file', new Blob([fs.readFileSync(ctx.onboardingArchive)], { type: 'application/gzip' }), path.basename(ctx.onboardingArchive));
+      const t0 = Date.now();
+      const r = await fetch(`${A.base}/graphs/import`, { method: 'POST', headers: { authorization: `Bearer ${A.key}` }, body: form });
+      const job = await r.json().catch(() => ({}));
+      if (r.status >= 300 || !job.job_id) return { error: `POST /graphs/import: HTTP ${r.status} ${JSON.stringify(job).slice(0, 120)}` };
+      let status;
+      for (let i = 0; i < 900; i++) {
+        status = (await fetch(`${A.base}/graphs/jobs/${job.job_id}`, { headers: { authorization: `Bearer ${A.key}` } }).then((x) => x.json()).catch(() => ({}))).status;
+        if (['succeeded', 'failed', 'cancelled'].includes(status)) break;
+        await sleep(100);
+      }
+      const arrived = (await callTool(A.mcp, 'list_graphs', {}, { token: A.key })).payload?.graphs?.some((g) => g.graph_id === 'onboarding-copy');
+      return { status, secs: ((Date.now() - t0) / 1000).toFixed(1), arrived };
+    })() : undefined;
     const before = await snapshot(A);
 
     // Engine level: the export route, no CLI.
@@ -157,6 +186,78 @@ export async function runTravel(ctx) {
       return `refused: ${said(again)}`;
     });
 
+    // "My graph came back": what v0 loses (open label travel-lossy), what it
+    // keeps (block ids, formatting), and the export's own privacy.
+    const facts = async (h) => {
+      if (!h) return undefined;
+      const tc = (name, args) => callTool(h.mcp, name, { graphId: GRAPH, ...args }, { token: h.key }).then((r) => r.payload);
+      const ws = await tc('get_workspace', { depth: 3 });
+      const folders = ws?.folders || [];
+      const docs = ws?.documents || [];
+      const trips = folders.find((f) => (f.name ?? f.title) === 'Trips');
+      const placed = docs.find((d) => (d.documentId ?? d.id) === 'travel-b');
+      const hist = await tc('get_document_history', { documentId: 'travel-h' });
+      const doc = await tc('read_document', { documentId: 'travel-h' });
+      const a = await tc('read_document', { documentId: 'travel-a' });
+      const rps = await tc('list_restore_points', {});
+      const arts = ws?.artifacts || [];
+      const xml = String(doc?.content || '');
+      return {
+        folders: folders.length, inTrips: Boolean(trips && placed && placed.parentId === (trips.folderId ?? trips.id)), parentOfB: placed?.parentId ?? null,
+        snapshots: hist?.snapshotCount ?? hist?.snapshot_count ?? 0, revision: doc?.revision,
+        restorePoints: (rps?.restorePoints || []).length,
+        artifact: arts.some((x) => /itinerary/.test(JSON.stringify(x))), artifacts: arts.length,
+        createdAt: a?.created_at ?? a?.createdAt,
+        blockIds: [...xml.matchAll(/data-block-id="([^"]+)"/g)].map((m) => m[1]), heading: /<heading/.test(xml), bold: /<(strong|bold)|"bold"|marks?="[^"]*bold/.test(xml),
+      };
+    };
+    const fa = await facts(A), fb = await facts(B);
+    const needB = () => { if (noImport) skip(noImport); ensure(fb, 'cannot judge: no import into a second home'); };
+    await t.check('travel-folder-and-place-survive', { known: 'travel-lossy' }, () => {
+      needB();
+      ensure(fa.inTrips, `setup: travel-b is not in the folder Trips at the source (parent ${fa.parentOfB})`);
+      ensure(fb.inTrips, `source: ${fa.folders} folder(s), travel-b in Trips; after the trip: ${fb.folders} folder(s), travel-b's parent ${fb.parentOfB}`);
+    });
+    await t.check('travel-document-history-survives', { known: 'travel-lossy' }, () => {
+      needB();
+      ensure(fb.snapshots === fa.snapshots && fb.revision === fa.revision, `source: ${fa.snapshots} snapshots, revision ${fa.revision}; after: ${fb.snapshots} snapshots, revision ${fb.revision}`);
+    });
+    await t.check('travel-restore-point-survives', { known: 'travel-lossy' }, () => {
+      needB();
+      ensure(fb.restorePoints >= fa.restorePoints && fa.restorePoints > 0, `restore points: source ${fa.restorePoints}, after ${fb.restorePoints}`);
+    });
+    await t.check('travel-artifact-survives', { known: 'travel-lossy' }, () => {
+      needB();
+      ensure(fa.artifact, 'setup: no artifact at the source');
+      ensure(fb.artifact, `source has itinerary.txt (${fa.artifacts} artifacts); after: ${fb.artifacts} artifacts`);
+    });
+    await t.check('travel-created-at-survives', { known: 'travel-lossy' }, () => {
+      needB();
+      ensure(fa.createdAt && fb.createdAt === fa.createdAt, `createdAt of travel-a: source ${fa.createdAt}, after ${fb.createdAt}`);
+    });
+    await t.check('travel-block-ids-and-formatting-survive', {}, () => {
+      needB();
+      ensure(fa.blockIds.length && fa.blockIds.join() === fb.blockIds.join(), `block ids: source [${fa.blockIds}], after [${fb.blockIds}]`);
+      ensure(fb.heading && fb.bold, `after the trip: heading ${fb.heading}, bold ${fb.bold}`);
+      return `${fb.blockIds.length} block ids kept, heading and bold kept`;
+    });
+    await t.check('travel-export-carries-no-absolute-path', { known: 'export-leaks-paths' }, () => {
+      if (noExport) skip(noExport);
+      ensure(ex?.code === 0, 'cannot judge: no export');
+      const text = fs.readFileSync(out, 'utf8');
+      const leaks = [...new Set([...text.matchAll(/(localPath|ydocStatePath|[A-Za-z]*[Pp]ath)[^\n]{0,40}?(\/(?:tmp|home|root|Users|var)\/[^\s"'<>]+)/g)].map((m) => m[1]))];
+      ensure(!text.includes(root) && !leaks.length, `the export names paths of the source machine: ${leaks.join(', ') || 'the source home'}`);
+    });
+
+    // The engine's own archive route: the bundled onboarding archive, imported under a new id.
+    await t.check('engine-archive-import-ends-succeeded', { known: 'archive-import-false-failure' }, async () => {
+      if (!archiveJob) skip('no onboarding archive given (--onboarding-archive; the engine source keeps it at src-tauri/resources/onboarding/onboarding-v2.tar.gz)');
+      const { status, secs, arrived, error } = await archiveJob;
+      ensure(!error, error);
+      ensure(status === 'succeeded', `the job ended ${status} after ${secs} s; the graph ${arrived ? 'did arrive' : 'did not arrive'}`);
+      return `succeeded in ${secs} s`;
+    });
+
     for (const h of [A, B].filter(Boolean)) await h.go(['down', '--json'], 30000);
   });
   await reap(root);
@@ -167,7 +268,7 @@ export async function runTravel(ctx) {
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const a = parseArgs(process.argv.slice(2));
   const t0 = Date.now();
-  const s = await runTravel({ engine: a.engine && path.resolve(a.engine), sophia: a.sophia && path.resolve(a.sophia), keep: a.keep });
+  const s = await runTravel({ engine: a.engine && path.resolve(a.engine), sophia: a.sophia && path.resolve(a.sophia), onboardingArchive: a['onboarding-archive'] && path.resolve(a['onboarding-archive']), keep: a.keep });
   printMatrix(s.sorted());
   console.log(`travel suite wall-clock ${((Date.now() - t0) / 1000).toFixed(1)} s`);
   process.exit(s.sorted().some((r) => r.result === 'fail' || r.result === 'error') ? 1 : 0);

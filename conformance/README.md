@@ -232,7 +232,20 @@ CLI checks, each a plain skip until `sophia commands --json` lists `graph export
 - `cli-import-into-another-home-reproduces-the-graph`: a second, separate home; two documents and the RDF count must match.
 - `cli-import-onto-existing-graph-refused`: the existing graph must be unchanged.
 
-These are mapped to demonstration 7, whose `notCovered` notes list what it still lacks.
+What "my graph came back" means to a person. Each row below is red today under the open label `travel-lossy`, because v0 export is the engine's RDF dump and v0 import rebuilds the graph through tools:
+- `travel-folder-and-place-survive`
+- `travel-document-history-survives`: three writes at the source.
+- `travel-restore-point-survives`
+- `travel-artifact-survives`
+- `travel-created-at-survives`
+
+Pinned green: `travel-block-ids-and-formatting-survive` (a heading and bold).
+
+Two more rows, each with its own label:
+- `travel-export-carries-no-absolute-path` (`export-leaks-paths`): a privacy defect.
+- `engine-archive-import-ends-succeeded` (`archive-import-false-failure`): imports the onboarding archive given with `--onboarding-archive` (in the engine source at `src-tauri/resources/onboarding/onboarding-v2.tar.gz`). It is started early because the route takes tens of seconds.
+
+All of these are mapped to demonstration 7, whose `notCovered` notes list what it still lacks.
 
 ## verbs suite (`verbs/suite.mjs`; needs `--sophia`)
 

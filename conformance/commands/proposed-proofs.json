@@ -64,10 +64,12 @@
       "door/cli-door-add-with-url"
     ],
     "door ls": [
-      "verbs/door-ls-lists-local-as-default"
+      "verbs/door-ls-lists-local-as-default",
+      "verbs/door-ls-shows-url-and-token-state-never-the-token"
     ],
     "door use": [
-      "verbs/door-use-moves-the-default-marker"
+      "verbs/door-use-moves-the-default-marker",
+      "verbs/door-use-unknown-name-exits-1-and-changes-nothing"
     ],
     "door rm": [
       "verbs/door-rm-forgets-the-door-and-its-token"
@@ -102,11 +104,13 @@
     "graph export": [
       "travel/cli-export-file-matches-printed-sha256",
       "travel/cli-export-leaves-source-unchanged",
-      "travel/cli-interrupted-export-leaves-no-partial-file"
+      "travel/cli-interrupted-export-leaves-no-partial-file",
+      "travel/travel-export-carries-no-absolute-path"
     ],
     "graph import": [
       "travel/cli-import-into-another-home-reproduces-the-graph",
-      "travel/cli-import-onto-existing-graph-refused"
+      "travel/cli-import-onto-existing-graph-refused",
+      "travel/travel-block-ids-and-formatting-survive"
     ]
   }
 }

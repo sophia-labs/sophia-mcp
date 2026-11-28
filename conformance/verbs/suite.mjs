@@ -78,13 +78,14 @@ export async function runVerbs(ctx) {
 
     const doorLs = async () => parse((await go(['door', 'ls', '--json'])).stdout);
     const nameOf = (d) => d.name ?? d.door;
-    const isDefault = (ls, name) => Boolean(ls) && (ls.default === name || (ls.doors || []).some((d) => nameOf(d) === name && d.default === true)) && (ls.doors || []).filter((d) => d.default === true).every((d) => nameOf(d) === name);
+    const defaults = (ls) => (ls?.doors || []).filter((d) => d.default === true).map(nameOf);
+    const isDefault = (ls, name) => Boolean(ls) && ls.default === name && defaults(ls).length === 1 && defaults(ls)[0] === name;
     await t.check('door-ls-lists-local-as-default', {}, async () => {
       if (!has('door ls')) skip(lacks('door ls'));
       const ls = await doorLs();
       ensure(ls, 'door ls --json printed no JSON');
       ensure((ls.doors || []).some((d) => nameOf(d) === 'local'), `no local door: ${JSON.stringify(ls).slice(0, 140)}`);
-      ensure(isDefault(ls, 'local'), `local is not marked default: ${JSON.stringify(ls).slice(0, 160)}`);
+      ensure(isDefault(ls, 'local'), `local is not the one default: ${JSON.stringify(ls).slice(0, 160)}`);
     });
     await t.check('door-use-moves-the-default-marker', {}, async () => {
       if (!has('door use')) skip(lacks('door use'));
@@ -94,34 +95,61 @@ export async function runVerbs(ctx) {
       const use = await go(['door', 'use', 'here', '--json']);
       ensure(use.code === 0, `door use here: ${said(use)}`);
       const ls = await doorLs();
-      ensure(isDefault(ls, 'here') && !isDefault(ls, 'local'), `after door use here: ${JSON.stringify(ls).slice(0, 200)}`);
+      ensure(isDefault(ls, 'here'), `after door use here: ${JSON.stringify(ls).slice(0, 200)}`);
       const back = await go(['door', 'use', 'local', '--json']);
       ensure(back.code === 0 && isDefault(await doorLs(), 'local'), `door use local: ${said(back)}`);
+    });
+    await t.check('door-use-unknown-name-exits-1-and-changes-nothing', {}, async () => {
+      if (!has('door use')) skip(lacks('door use'));
+      const before = JSON.stringify(await doorLs());
+      const r = await go(['door', 'use', 'conformance-no-such-door', '--json']);
+      ensure(r.code === 1, `door use <unknown>: ${said(r)} (expected exit 1)`);
+      ensure(JSON.stringify(await doorLs()) === before, 'door ls changed');
     });
     await t.check('graph-info-local-and-through-the-door', { known: 'D4' }, async () => {
       if (!has('graph info')) skip(lacks('graph info'));
       const g = await go(['graph', 'new', 'verbs-info', '--json']);
       ensure(g.code === 0, `graph new (local): ${said(g)}`);
+      const fields = (j) => ['owner', 'role', 'state', 'title'].filter((k) => j?.graph?.[k] === undefined && j?.[k] === undefined);
       const li = await go(['graph', 'info', 'verbs-info', '--json']);
       const lj = parse(li.stdout);
-      ensure(li.code === 0 && JSON.stringify(lj).includes('verbs-info'), `graph info (local): ${said(li)}`);
+      ensure(li.code === 0 && lj, `graph info (local): ${said(li)}`);
+      ensure(!fields(lj).length, `local graph info lacks ${fields(lj)}`);
       const login = await stdin(ctx.sophia, ['login', 'here', '--json'], `${key}\n`, { env, cwd: root });
       ensure(login.code === 0, `login here: ${said(login)}`);
       const di = await go(['graph', 'info', 'verbs-info', '--door', 'here', '--json']);
       const dj = parse(di.stdout);
-      ensure(di.code === 0 && /\/o\/[^/]+\/g\/verbs-info/.test(JSON.stringify(dj)), `graph info --door here: ${said(di)} ${di.stdout.slice(0, 120)}`);
+      ensure(di.code === 0 && dj, `graph info --door here: ${said(di)}`);
+      ensure(!fields(dj).length, `door graph info lacks ${fields(dj)}`);
+      ensure(/\/o\/[^/]+\/g\/verbs-info\/mcp$/.test(String(dj.address || '')), `the door answer does not name /o/<owner>/g/verbs-info/mcp: ${dj.address}`);
       const missing = await go(['graph', 'info', 'no-such-graph-here', '--door', 'here', '--json']);
-      ensure(missing.code !== 0, `graph info on a missing graph exits ${missing.code}`);
-      return `local keys [${Object.keys(lj || {}).join(',')}]; door answer names its /o/<owner>/g/ address; a missing graph exits ${missing.code}`;
+      ensure(missing.code === 1, `graph info on a missing graph exits ${missing.code} (expected 1)`);
+      return `owner, role, state, title local and through the door; address ${String(dj.address).replace(/:\d+/, ':<port>')}; a missing graph exits 1`;
+    });
+    await t.check('door-ls-shows-url-and-token-state-never-the-token', {}, async () => {
+      if (!has('door ls')) skip(lacks('door ls'));
+      const r = await go(['door', 'ls', '--json']); const t2 = await go(['door', 'ls']);
+      const ls = parse(r.stdout);
+      const here = (ls?.doors || []).find((d) => nameOf(d) === 'here');
+      ensure(here, 'cannot judge: door here is not listed');
+      ensure(here.url === base && here.loggedIn === true, `door here: url ${here.url}, loggedIn ${here.loggedIn}`);
+      ensure(!r.stdout.includes(key) && !t2.stdout.includes(key), 'door ls printed the stored token');
     });
     await t.check('door-rm-forgets-the-door-and-its-token', {}, async () => {
       if (!has('door rm')) skip(lacks('door rm'));
       const cred = path.join(home, '.config', 'sophia', 'credentials', 'here.token');
       ensure(fs.existsSync(cred), 'cannot judge: no stored token for door here (login did not store a file)');
+      const use = await go(['door', 'use', 'here', '--json']);
+      ensure(use.code === 0, `door use here before rm: ${said(use)}`);
       const rm = await go(['door', 'rm', 'here', '--json']);
       ensure(rm.code === 0, `door rm here: ${said(rm)}`);
       ensure(!fs.existsSync(cred), 'the token file is still there');
-      ensure(!((await doorLs())?.doors || []).some((d) => nameOf(d) === 'here'), 'door ls still lists here');
+      const ls = await doorLs();
+      ensure(!(ls?.doors || []).some((d) => nameOf(d) === 'here'), 'door ls still lists here');
+      ensure(isDefault(ls, 'local'), `the removed door was the default; now: ${JSON.stringify(ls).slice(0, 160)}`);
+      const rl = await go(['door', 'rm', 'local', '--json']);
+      ensure(rl.code !== 0 && (await doorLs())?.doors?.some((d) => nameOf(d) === 'local'), `door rm local: ${said(rl)} (expected a refusal)`);
+      return `default fell back to local; door rm local exits ${rl.code}`;
     });
     await t.check('mcp-home-agrees-with-home', {}, async () => {
       if (!has('mcp home')) skip(lacks('mcp home'));

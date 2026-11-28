@@ -43,7 +43,7 @@ import { Suite, isRed, parseArgs, printMatrix } from './lib/runner.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const a = parseArgs(process.argv.slice(2));
-const usage = 'usage: node conformance/prove.mjs --engine <gardend> --mcp <sophia-mcp> [--sophia <sophia>] [--target laptop] [--only home,engine,door,cli] [--door-target auto|bare,adapter,native] [--vehicle <vehicle>] [--engine-archive-dir <dir>] [--ride-suite-dir <vehicle>/conformance/ride-host] [--network] [--json out.jsonl] [--keep] [--verbose] [--allow-known-red | --allow-open-red] [--serial | --jobs <n>]';
+const usage = 'usage: node conformance/prove.mjs --engine <gardend> --mcp <sophia-mcp> [--sophia <sophia>] [--target laptop] [--only home,engine,door,cli] [--door-target auto|bare,adapter,native] [--vehicle <vehicle>] [--engine-archive-dir <dir>] [--ride-suite-dir <vehicle>/conformance/ride-host] [--onboarding-archive <tar.gz>] [--network] [--json out.jsonl] [--keep] [--verbose] [--allow-known-red | --allow-open-red] [--serial | --jobs <n>]';
 if (!a.engine || !a.mcp) { console.error(usage); process.exit(2); }
 const target = a.target || 'laptop';
 if (target !== 'laptop') { console.error(`--target ${target}: only the laptop target can run here (cf-local and cf-real need a deployment)`); process.exit(2); }
@@ -52,6 +52,7 @@ const sophia = a.sophia ? path.resolve(a.sophia) : undefined;
 const vehicle = a.vehicle ? path.resolve(a.vehicle) : undefined;
 const archiveDir = a['engine-archive-dir'] ? path.resolve(a['engine-archive-dir']) : undefined;
 const rideSuiteDir = a['ride-suite-dir'] ? path.resolve(a['ride-suite-dir']) : undefined;
+const onboardingArchive = a['onboarding-archive'] ? path.resolve(a['onboarding-archive']) : undefined;
 const allowKnownRed = Boolean(a['allow-known-red']);
 const allowOpenRed = Boolean(a['allow-open-red']);
 for (const f of [engine, mcp]) if (!fs.existsSync(f)) { console.error(`not found: ${f}`); process.exit(2); }
@@ -145,7 +146,7 @@ const tasks = [
   ['ride', async () => [await runRide({ engine, sophia, vehicle, root: path.join(root, 'ride') })]],
   ['ride-host', async () => [await runRideHost({ dir: rideSuiteDir, root: path.join(root, 'ride-host') })]],
   ['web', async () => [await runWeb({ archiveDir, sophia, root: path.join(root, 'web') })]],
-  ['travel', async () => [await runTravel({ engine, sophia, root: path.join(root, 'travel') })]],
+  ['travel', async () => [await runTravel({ engine, sophia, onboardingArchive, root: path.join(root, 'travel') })]],
   ['verbs', async () => [await runVerbs({ engine, sophia, root: path.join(root, 'verbs') })]],
   ['fresh', async () => { const f = await runFresh({ sophia, mcp, engine, network: Boolean(a.network), root: path.join(root, 'fresh') }); if (f.mode) notes.push(`fresh: ${f.mode}` + (f.firstGraphSeconds ? `; install start to first graph ${f.firstGraphSeconds.toFixed(1)} s` : '')); return [f]; }],
   ['door', doorTask],

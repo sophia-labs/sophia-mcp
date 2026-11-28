@@ -58,6 +58,18 @@
     "new-note-race": {
       "status": "open",
       "what": "web UI (release 0.1.4): a new note is created with MCP source_push, the app then GETs /documents/<graph>/<doc>/blob before the engine can serve it, gets 404, shows 'Deleted remotely' and never opens the note's socket; load-dependent (conformance/web/repro-new-note.mjs)"
+    },
+    "travel-lossy": {
+      "status": "open",
+      "what": "v0 travel loses folders, history, restore points, artifacts and createdAt: the engine has no archive export, so `sophia graph export` carries the engine's RDF dump and `sophia graph import` rebuilds the graph from its projections by calling tools"
+    },
+    "export-leaks-paths": {
+      "status": "open",
+      "what": "the export file names absolute paths of the source machine (localPath, ydocStatePath)"
+    },
+    "archive-import-false-failure": {
+      "status": "open",
+      "what": "POST /graphs/import of the bundled onboarding archive ends with job status failed (after about 26-42 s) although the graph arrives"
     }
   }
 }

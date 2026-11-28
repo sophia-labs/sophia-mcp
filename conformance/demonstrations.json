@@ -201,16 +201,24 @@
         "travel/cli-export-leaves-source-unchanged",
         "travel/cli-interrupted-export-leaves-no-partial-file",
         "travel/cli-import-into-another-home-reproduces-the-graph",
-        "travel/cli-import-onto-existing-graph-refused"
+        "travel/cli-import-onto-existing-graph-refused",
+        "travel/travel-folder-and-place-survive",
+        "travel/travel-document-history-survives",
+        "travel/travel-restore-point-survives",
+        "travel/travel-artifact-survives",
+        "travel/travel-created-at-survives",
+        "travel/travel-block-ids-and-formatting-survive",
+        "travel/travel-export-carries-no-absolute-path",
+        "travel/engine-archive-import-ends-succeeded"
       ],
       "cf-local": [],
       "cf-real": [],
       "notCovered": [
         "move with one writer: nothing checks that the source stops accepting writes once the graph has moved",
         "the fence: an old incarnation refused after the move",
-        "the final checkpoint format: v0 passes the engine's bytes through; the engine's export route gives a TriG dump while its /graphs/import takes a .tar.gz archive, so the two engine routes do not round-trip by themselves",
         "any hosted target (cf-local, cf-real) as source or destination",
-        "backup and restore on a schedule; artifacts (the engine's export refuses include_artifacts)"
+        "backup and restore on a schedule; artifacts (the engine's export refuses include_artifacts)",
+        "the final checkpoint format: v0 export is the engine's RDF dump and v0 import rebuilds through tools, which is why the travel-lossy rows are red"
       ]
     },
     {
