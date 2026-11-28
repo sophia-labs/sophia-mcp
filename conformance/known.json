@@ -182,6 +182,11 @@
       "status": "fixed",
       "fixedIn": "engine >= d74cc39",
       "what": "no backup_graph on the control plane: a graph could be backed up only with its engine stopped"
+    },
+    "duplicate-drops-restore-points": {
+      "status": "fixed",
+      "fixedIn": "engine >= 7f57b32",
+      "what": "duplicate_graph dropped the source's restore points and ignored preserveCreatedAt (always stamped now)"
     }
   }
 }

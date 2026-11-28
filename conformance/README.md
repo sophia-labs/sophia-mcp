@@ -319,6 +319,11 @@ Backup while the engine runs: `backup_graph` on the control plane (POST /control
 - `backup-copy-restores-whole`: the copy, placed under graphs/ in a second home, reads all 40 notes and the restore point, and takes a write. Its busy note holds a value written before the backup, and its quad count equals the source's when the backup started.
 - `backup-of-old-folder-carries-no-source-path`: a folder that an older engine wrote, backed up by the engine under test. No file in the copy names the old home. Every file is scanned, the store included.
 
+duplicate_graph as a restore under a new id (`duplicate-drops-restore-points`, fixed in engine >= 7f57b32):
+- `duplicate-carries-restore-points`: the copy lists the source's restore point, and the answer has `restorePointCount`.
+- `duplicate-preserve-created-at`: `preserveCreatedAt: true` keeps the source's createdAt (also in the answer's `.createdAt`). The default stamps now.
+- `restore-as-restores-to-carried-point`: restoring the copy to the carried point makes the copy read the old text while the source still reads the new. The point keeps its id.
+
 ## chat suite (`chat/suite.mjs`; `--tuwunel`, `--grapevine <checkout>`, `--python`, and the archive's Compute)
 
 Local chat end to end. The engine under test supervises a Tuwunel homeserver (matrix), Grapevine and Sophia Compute, and the owner's Matrix client mentions the Agent. Nothing is reimplemented: `chat/shim.py` loads the checkout's `scripts/local_chat_run.py` and calls its `run()` the way the checkout's tests do, with Compute's mock model `mock:done` (no key, no network). Everything listens on 127.0.0.1, and nothing is downloaded. Without every input the suite is one skip that names what is missing.

@@ -319,13 +319,16 @@
         "ops/backup-refuses-existing-dir",
         "ops/backup-while-running-is-consistent",
         "ops/backup-copy-restores-whole",
-        "ops/backup-of-old-folder-carries-no-source-path"
+        "ops/backup-of-old-folder-carries-no-source-path",
+        "ops/duplicate-carries-restore-points",
+        "ops/duplicate-preserve-created-at",
+        "ops/restore-as-restores-to-carried-point"
       ],
       "cf-local": [],
       "cf-real": [],
       "notCovered": [
         "which is which: graph backup and graph restore are the local way a graph travels whole (the counted rows); graph export and graph import are the v0 that works through a door and loses things (the note)",
-        "a new graph id on restore: --as is refused today (exit 3), and the engine's duplicate_graph drops restore points",
+        "a new graph id on restore through the CLI: `sophia graph restore --as` is still refused (exit 3); the engine's duplicate_graph now carries restore points and, with preserveCreatedAt, the creation time (ops/duplicate-* rows)",
         "move with one writer: nothing checks that the source stops accepting writes once the graph has moved",
         "the fence: an old incarnation refused after the move",
         "any hosted target (cf-local, cf-real) as source or destination",

@@ -496,6 +496,53 @@ INSERT DATA { GRAPH <urn:mnemosyne:local:graph:${G}:user:rdf> { <${wfUri}> a wf:
     });
   });
 
+  // ---- 8. duplicate_graph as a restore under a new id: restore points and, when asked, the creation time carried.
+  await suite.scenario('duplicate', async (t) => {
+    const e = await open(ctx.engine, path.join(root, 'duplicate'), 'duplicate');
+    try {
+      const S = 'ops-src';
+      await e.mcp('create_graph', { graph_id: S, title: 'Source' });
+      await e.mcp('write_document', { graphId: S, document_id: 'a', content: 'first version' });
+      const rp = (await e.mcp('create_restore_point', { graphId: S, label: 'first' })).payload;
+      const rpId = rp?.restorePointId ?? rp?.restore_point_id;
+      await e.mcp('write_document', { graphId: S, document_id: 'a', content: 'second version' });
+      await sleep(1200); // creation times are milliseconds: let a stamped-now time differ
+      const dup = async (id, preserve) => (await e.mcp('duplicate_graph', { source_graph_id: S, new_graph_id: id, ...(preserve === undefined ? {} : { preserveCreatedAt: preserve }) }));
+      const plain = await dup('ops-copy-plain');
+      const kept = await dup('ops-copy-kept', true);
+      const created = async (g) => { const lg = (await e.mcp('list_graphs', {})).payload; const row = (lg?.graphs ?? lg ?? []).find?.((x) => (x.graph_id ?? x.graphId ?? x.id) === g); return String(row?.created_at ?? row?.createdAt ?? ''); };
+      const points = async (g) => ((await e.mcp('list_restore_points', { graphId: g })).payload?.restorePoints || []);
+      await t.check('duplicate-carries-restore-points', { known: 'duplicate-drops-restore-points' }, async () => {
+        ensure(!plain.error && !kept.error, `duplicate_graph: ${plain.error?.message ?? kept.error?.message}`);
+        const p = await points('ops-copy-plain');
+        ensure(p.some((x) => x.label === 'first'), `the copy's restore points: ${JSON.stringify(p.map((x) => x.label))}`);
+        ensure(plain.payload?.restorePointCount === 1, `.restorePointCount is ${JSON.stringify(plain.payload?.restorePointCount)}`);
+        return `restorePointCount ${plain.payload.restorePointCount}; the copy lists "first"`;
+      });
+      await t.check('duplicate-preserve-created-at', { known: 'duplicate-drops-restore-points' }, async () => {
+        const src = await created(S), cp = await created('ops-copy-plain'), ck = await created('ops-copy-kept');
+        ensure(src && ck === src, `preserveCreatedAt true: source ${src}, copy ${ck}`);
+        ensure(cp && cp !== src, `the default stamps now: source ${src}, copy ${cp}`);
+        ensure(String(kept.payload?.createdAt) === src, `the answer's .createdAt is ${kept.payload?.createdAt}`);
+        return `true keeps ${src}; the default stamps ${cp}`;
+      });
+      await t.check('restore-as-restores-to-carried-point', { known: 'duplicate-drops-restore-points' }, async () => {
+        const p = await points('ops-copy-kept');
+        const carried = p.find((x) => x.label === 'first');
+        ensure(carried, 'no carried restore point in the copy');
+        ensure((carried.restorePointId ?? carried.id) === rpId, `the carried point's id is ${carried.restorePointId ?? carried.id}, the source's ${rpId}`);
+        const r = await e.mcp('restore_to_restore_point', { graphId: 'ops-copy-kept', restorePointId: carried.restorePointId ?? carried.id });
+        ensure(!r.error, `restore_to_restore_point on the copy: ${r.error?.message}`);
+        let copyA = '';
+        for (let i = 0; i < 20 && !copyA.includes('first version'); i++) { await sleep(200); copyA = String((await e.mcp('read_document', { graphId: 'ops-copy-kept', documentId: 'a' })).payload?.content ?? ''); }
+        const srcA = String((await e.mcp('read_document', { graphId: S, documentId: 'a' })).payload?.content ?? '');
+        ensure(copyA.includes('first version'), `the copy reads ${copyA.slice(0, 80)} after the restore`);
+        ensure(srcA.includes('second version'), `the source reads ${srcA.slice(0, 80)}`);
+        return 'the copy reads "first version", the source "second version"; the point kept its id';
+      });
+    } finally { await e.eng.stop(); }
+  });
+
   await reap(root);
   if (ownRoot && !ctx.keep) fs.rmSync(root, { recursive: true, force: true });
   return suite;
