@@ -40,7 +40,7 @@ export class Engine {
 
   get base() { return `http://127.0.0.1:${this.port}`; }
   get mcpUrl() { return `${this.base}/mcp`; }
-  env(extra) { return toolEnv(this.root, this.home, this.bin, extra); }
+  env(extra) { return toolEnv(this.root, this.home, this.bin, { ...(this.envExtra || {}), ...(extra || {}) }); }
 
   /** Spawn and wait until /health answers and a discovery record for this port names our pid. */
   async start({ timeoutMs = 30000 } = {}) {
