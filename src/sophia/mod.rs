@@ -656,7 +656,8 @@ pub struct DoctorArgs {
     #[arg(long, env = "SOPHIA_MCP_GARDEN_BIN", value_name = "PATH")]
     pub garden_bin: Option<PathBuf>,
     /// Find documents whose newest revision removed everything while an
-    /// earlier one had content (the 0.1.4 wipe); exit 0 when there are none.
+    /// earlier one had content (the 0.1.4 wipe). Exit 0 when none are
+    /// flagged, 1 when some are (the findings are on stdout either way).
     #[arg(long)]
     pub wiped: bool,
     /// With --wiped: this graph (default: SOPHIA_GRAPH, else `sophia graph use`).
@@ -670,6 +671,10 @@ pub struct DoctorArgs {
     /// With --wiped: every graph the door shows.
     #[arg(long, requires = "wiped")]
     pub all_graphs: bool,
+    /// With --wiped: also read the receipt ledger (source_pull) for stuck
+    /// creates. Not on the released 0.1.4 engine: a pull there wipes again.
+    #[arg(long, requires = "wiped")]
+    pub ledger: bool,
     /// With --wiped: the door (default: SOPHIA_DOOR, else `sophia door use`, else local).
     #[arg(long, value_name = "NAME|URL", requires = "wiped")]
     pub door: Option<String>,
@@ -680,6 +685,9 @@ pub struct Outcome {
     pub code: i32,
     pub json: Value,
     pub text: String,
+    /// The text is the verb's result (stdout, whatever the code); false for
+    /// a failure to do the work (stderr).
+    pub result: bool,
 }
 
 impl Outcome {
@@ -688,6 +696,7 @@ impl Outcome {
             code: 0,
             json,
             text: text.into(),
+            result: true,
         }
     }
     pub fn failed(json: Value, text: impl Into<String>) -> Self {
@@ -695,6 +704,17 @@ impl Outcome {
             code: 1,
             json,
             text: text.into(),
+            result: false,
+        }
+    }
+    /// A result with a non-zero exit code a script branches on (findings,
+    /// a preview that needs --yes): printed on stdout like any result.
+    pub fn result(code: i32, json: Value, text: impl Into<String>) -> Self {
+        Outcome {
+            code,
+            json,
+            text: text.into(),
+            result: true,
         }
     }
 }
@@ -781,12 +801,13 @@ pub async fn main() -> i32 {
                         code,
                         json: json!({"ok": false, "exitCode": code, "error": format!("{e:#}")}),
                         text: format!("sophia: {e:#}"),
+                        result: false,
                     }
                 }
             };
             if json {
                 print_out(&outcome.json.to_string());
-            } else if outcome.code == 0 {
+            } else if outcome.code == 0 || outcome.result {
                 if !outcome.text.is_empty() {
                     print_out(&outcome.text);
                 }

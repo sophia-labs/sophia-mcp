@@ -283,7 +283,7 @@ pub async fn run(a: &DoctorArgs) -> anyhow::Result<Outcome> {
             local_health_timeout: 30,
         };
         let c = super::doors::connect(d, &engine, &home.dir).await?;
-        return super::history::run_wiped(&c, a.graph.as_deref(), a.all_graphs).await;
+        return super::history::run_wiped(&c, a.graph.as_deref(), a.all_graphs, a.ledger).await;
     }
     let resolved = a.common.resolved()?;
     let identity = match sophia_home::read_record(&resolved.dir) {
@@ -364,7 +364,8 @@ pub async fn run(a: &DoctorArgs) -> anyhow::Result<Outcome> {
             .join("\n")
     };
     Ok(if errors > 0 {
-        Outcome::failed(out, text)
+        // Findings are the verb's result: stdout, with exit 1.
+        Outcome::result(1, out, text)
     } else {
         Outcome::ok(out, text)
     })

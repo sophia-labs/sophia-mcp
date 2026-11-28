@@ -6,7 +6,7 @@
 //! | `doc history` | `get_document_history`, then `read_document_at_snapshot` per snapshot (to measure it) |
 //! | `doc read --at` | `read_document_at_snapshot` (markdown; the engine offers no other format for a snapshot) |
 //! | `doc restore` | `read_document_at_snapshot`, `read_document`, then `write_document` (markdown, `expectedRevision`) |
-//! | `doctor --wiped` | `list_documents`, `read_document`, the history tools, and `source_pull`'s receipts |
+//! | `doctor --wiped` | `list_documents`, `read_document`, the history tools (and with `--ledger`, `source_pull`'s receipts) |
 //!
 //! What the engine gives and what it does not:
 //! - `get_document_history` gives per snapshot an id, a time, a tier and the
@@ -23,13 +23,17 @@
 //!   never rewrites history: the restore is a new revision, and the wipe and
 //!   everything before it stay in the history.
 //!
-//! The doctor's signal that a wipe was the 0.1.4 defect, not a person: the
-//! graph's receipt ledger (`source_pull`'s `receipts`) holds a lifecycle
-//! `create` for that document that the engine did not apply (status other
-//! than `applied`, or an `effectError`): the stuck create whose re-sends
-//! re-ran the empty write. That record is the engine's own, so it is
-//! reliable where it exists; where `source_pull` is not offered the doctor
-//! cannot tell, and says so on each document it lists.
+//! The doctor's signals that a wipe was the 0.1.4 defect, not a person:
+//! - by default, history alone: the emptying revision is the create's own
+//!   empty write, so the note reads as its title alone; `write_document`
+//!   with empty content leaves nothing at all. Seen on 0.1.4 and r6d; how an
+//!   emptying from the app's editor looks was not checked.
+//! - with `--ledger`, also the graph's receipt ledger (`source_pull`'s
+//!   `receipts`): a lifecycle `create` for that document that the engine
+//!   did not apply (status other than `applied`, or an `effectError`). That
+//!   is the engine's own record, but on the 0.1.4 engine a `source_pull`
+//!   re-runs the stuck create's empty write and wipes the note again, so it
+//!   is opt-in and wrong on 0.1.4.
 
 use anyhow::{bail, Context};
 use serde_json::{json, Value};
@@ -38,6 +42,8 @@ use super::doors::{self, Connected, GraphTarget};
 use super::{Coded, Outcome, EXIT_NOT_OFFERED};
 
 pub const HISTORY_TOOLS: [&str; 2] = ["get_document_history", "read_document_at_snapshot"];
+
+pub const DURABILITY: &str = "on the released 0.1.4 engine the wipe comes back: its next source_pull (every app sync) re-runs the stuck create's empty write. Upgrade the engine first, then restore";
 
 pub const FIDELITY: &str = "the engine gives a snapshot only as markdown, so the restore writes markdown: block ids are new, and formatting markdown cannot carry may change";
 
@@ -302,6 +308,7 @@ pub async fn run_restore(
         "restores": {"chars": wanted.chars().count(), "content": wanted},
         "route": "write_document (markdown)",
         "fidelity": FIDELITY,
+        "durability": DURABILITY,
     });
     let replaced = if current.trim().is_empty() {
         "an empty document".to_string()
@@ -310,14 +317,14 @@ pub async fn run_restore(
     };
     if !yes {
         out["applied"] = json!(false);
-        return Ok(Outcome {
-            code: 2,
-            json: out,
-            text: format!(
-                "`sophia doc restore {id} --at {snap}` would replace {replaced} (revision {revision}) with the snapshot's {} characters:\n\n{wanted}\n\nNote: {FIDELITY}.\nAdd --yes to write it as a new revision (history is kept).",
+        return Ok(Outcome::result(
+            2,
+            out,
+            format!(
+                "`sophia doc restore {id} --at {snap}` would replace {replaced} (revision {revision}) with the snapshot's {} characters:\n\n{wanted}\n\nNote: {FIDELITY}.\nNote: {DURABILITY}.\nAdd --yes to write it as a new revision (history is kept).",
                 wanted.chars().count()
             ),
-        });
+        ));
     }
     let mut args = json!({"documentId": id, "content": wanted, "format": "markdown"});
     if revision.is_u64() {
@@ -333,7 +340,7 @@ pub async fn run_restore(
     Ok(Outcome::ok(
         out,
         format!(
-            "Restored {id} from {snap}: replaced {replaced} (revision {revision}); now revision {new_rev}.\nNote: {FIDELITY}."
+            "Restored {id} from {snap}: replaced {replaced} (revision {revision}); now revision {new_rev}.\nNote: {FIDELITY}.\nNote: {DURABILITY}."
         ),
     ))
 }
@@ -405,7 +412,12 @@ async fn stuck_creates(
 }
 
 /// `sophia doctor --wiped`: one graph, or every graph the door shows.
-pub async fn run_wiped(c: &Connected, graph: Option<&str>, all: bool) -> anyhow::Result<Outcome> {
+pub async fn run_wiped(
+    c: &Connected,
+    graph: Option<&str>,
+    all: bool,
+    ledger: bool,
+) -> anyhow::Result<Outcome> {
     let graphs: Vec<String> = if all {
         c.list_graphs()
             .await?
@@ -439,7 +451,15 @@ pub async fn run_wiped(c: &Connected, graph: Option<&str>, all: bool) -> anyhow:
                 continue;
             };
             let wipe = rows.iter().find(|r| r["wipe"] == json!(true)).cloned();
+            // The 0.1.4 re-send re-runs the create's own empty write, which
+            // leaves the root block holding the title: the emptying
+            // snapshot reads as the title alone. write_document with empty
+            // content leaves nothing at all (0 characters).
+            let create_shaped = wipe
+                .as_ref()
+                .is_some_and(|w| w["chars"].as_u64().unwrap_or(0) > 0);
             candidates.push(json!({
+                "createShaped": create_shaped,
                 "graph": g, "documentId": id, "title": title,
                 "wipe": wipe.as_ref().map(|w| json!({"snapshotId": w["snapshotId"], "at": w["at"]})),
                 "restoreFrom": {"snapshotId": from["snapshotId"], "at": from["at"], "chars": from["chars"]},
@@ -452,27 +472,35 @@ pub async fn run_wiped(c: &Connected, graph: Option<&str>, all: bool) -> anyhow:
         if candidates.is_empty() {
             continue;
         }
-        let stuck = stuck_creates(&t, &list).await?;
+        // source_pull only when asked: on the 0.1.4 engine a pull re-runs
+        // the stuck create's empty write, wiping a note again (seen here:
+        // a note restored on 0.1.4 read empty after one source_pull).
+        let stuck = if ledger {
+            stuck_creates(&t, &list).await?
+        } else {
+            None
+        };
         signals.push(json!({"graph": g, "receiptLedger": stuck.is_some()}));
         for mut cand in candidates {
             let id = cand["documentId"].as_str().unwrap_or_default().to_string();
-            match &stuck {
-                None => {
-                    cand["signal"] = json!("none: this door offers no source_pull, so a wipe cannot be told from a person emptying the note");
-                    cand["reliability"] = json!("cannot tell");
-                    wiped.push(cand);
-                }
-                Some(s) => match s.iter().find(|(d, _)| *d == id) {
-                    Some((_, why)) => {
-                        cand["signal"] = json!(format!("the receipt ledger holds {why}"));
-                        cand["reliability"] = json!("the engine's own record");
-                        wiped.push(cand);
-                    }
-                    None => {
-                        cand["signal"] = json!("no stuck create in the receipt ledger: emptied by an ordinary write, likely on purpose");
-                        emptied.push(cand);
-                    }
-                },
+            let in_ledger = stuck
+                .as_ref()
+                .and_then(|s| s.iter().find(|(d, _)| *d == id).map(|(_, why)| why.clone()));
+            if let Some(why) = in_ledger {
+                cand["signal"] = json!(format!("the receipt ledger holds {why}"));
+                cand["reliability"] = json!("the engine's own record of the stuck create");
+                wiped.push(cand);
+            } else if cand["createShaped"] == json!(true) {
+                cand["signal"] = json!("the emptying revision is the create's own empty write (the note reads as its title alone), which is what a re-sent stuck create leaves; an ordinary write that empties a note leaves nothing");
+                cand["reliability"] = json!(if stuck.is_some() {
+                    "history only (the ledger shows no stuck create for it)"
+                } else {
+                    "history only: --ledger also reads the receipt ledger (not on a 0.1.4 engine)"
+                });
+                wiped.push(cand);
+            } else {
+                cand["signal"] = json!("emptied by an ordinary write (the emptying revision leaves nothing, not the create's title), likely on purpose");
+                emptied.push(cand);
             }
         }
     }
@@ -507,11 +535,11 @@ pub async fn run_wiped(c: &Connected, graph: Option<&str>, all: bool) -> anyhow:
     ));
     let out = json!({"door": c.door.name, "graphs": graphs, "checked": checked,
                      "wiped": wiped, "emptiedNotFlagged": emptied, "signals": signals});
-    Ok(Outcome {
-        code: if wiped.is_empty() { 0 } else { 1 },
-        json: out,
-        text: text.join("\n"),
-    })
+    Ok(Outcome::result(
+        if wiped.is_empty() { 0 } else { 1 },
+        out,
+        text.join("\n"),
+    ))
 }
 
 #[cfg(test)]
