@@ -34,7 +34,9 @@
 //!   `receipts`): a lifecycle `create` for that document that the engine
 //!   did not apply (status other than `applied`, or an `effectError`), or
 //!   applied by adopting the client's identity (`outcome.adoptedIdentity`,
-//!   a repairing engine's record that the create had been stuck). That
+//!   a repairing engine's record that the create had been stuck; from
+//!   6e71e7e it carries `atMs`, and an emptying after the repair is not the
+//!   stuck create's: not flagged unless the history signal says so). That
 //!   is the engine's own record, but on the 0.1.4 engine a `source_pull`
 //!   re-runs the stuck create's empty write and wipes the note again, so it
 //!   is opt-in and wrong on 0.1.4.
@@ -403,8 +405,9 @@ pub async fn run_restore(
         // On an empty note the engine keeps its one empty block when xml is
         // written, after the content (a duplicate block id when the
         // snapshot holds that id too, as a wiped note's does). Remove the
-        // empty blocks first; then the write must find exactly the revision
-        // that delete made, or someone wrote in between: refused.
+        // empty blocks first; then the note must still be empty and at the
+        // revision the removal left (one more, or the same), or someone
+        // wrote in between: refused.
         let ids = t
             .call(
                 "read_document",
@@ -417,8 +420,11 @@ pub async fn run_restore(
                 .await
                 .context("clearing the empty note's blocks before the restore")?;
             let (now, _, after) = live(t, id).await?;
-            let next = revision.as_u64().map(|r| r + 1);
-            if after.as_u64() != next || !now.trim().is_empty() {
+            // The removal moves the revision by one, or not at all (an
+            // engine may count clearing an empty note as no change).
+            let r = revision.as_u64();
+            let moved_ok = matches!((r, after.as_u64()), (Some(r), Some(a)) if a == r || a == r + 1);
+            if !moved_ok || !now.trim().is_empty() {
                 bail!("refused: {id} changed while the restore cleared it (revision {revision} -> {after}); nothing of the snapshot was written. Preview again: sophia doc restore {id} --at {snap} --graph {}", t.graph);
             }
             expected = after;
@@ -479,7 +485,7 @@ async fn documents(t: &GraphTarget) -> anyhow::Result<Vec<(String, Option<String
 async fn stuck_creates(
     t: &GraphTarget,
     list: &[Value],
-) -> anyhow::Result<Option<Vec<(String, String)>>> {
+) -> anyhow::Result<Option<Vec<(String, String, Option<i64>)>>> {
     if !list.iter().any(|x| x["name"] == "source_pull") {
         return Ok(None);
     }
@@ -512,7 +518,9 @@ async fn stuck_creates(
             ) + &adopted
                 .map(|r| format!(", repaired by adopting the client's identity over {r}"))
                 .unwrap_or_default();
-            out.push((doc.to_string(), why));
+            // When the repair happened (engines from 6e71e7e send it).
+            let at = ms_of(&o["adoptedIdentity"]["atMs"]);
+            out.push((doc.to_string(), why, at));
         }
     }
     Ok(Some(out))
@@ -569,6 +577,7 @@ pub async fn run_wiped(
                 "createShaped": create_shaped,
                 "graph": g, "documentId": id, "title": title,
                 "wipe": wipe.as_ref().map(|w| json!({"snapshotId": w["snapshotId"], "at": w["at"]})),
+                "wipeMs": wipe.as_ref().and_then(|w| ms_of(&w["createdAt"])),
                 "restoreFrom": {"snapshotId": from["snapshotId"], "at": from["at"], "chars": from["chars"]},
                 // Pinned to the revision seen here: refused if the note moves on.
                 "restore": restore_command(c, g, &id, from["snapshotId"].as_str().unwrap_or("?"), &live_rev),
@@ -589,13 +598,37 @@ pub async fn run_wiped(
         signals.push(json!({"graph": g, "receiptLedger": stuck.is_some()}));
         for mut cand in candidates {
             let id = cand["documentId"].as_str().unwrap_or_default().to_string();
-            let in_ledger = stuck
-                .as_ref()
-                .and_then(|s| s.iter().find(|(d, _)| *d == id).map(|(_, why)| why.clone()));
-            if let Some(why) = in_ledger {
-                cand["signal"] = json!(format!("the receipt ledger holds {why}"));
+            let in_ledger = stuck.as_ref().and_then(|s| {
+                s.iter()
+                    .find(|(d, _, _)| *d == id)
+                    .map(|(_, why, at)| (why.clone(), *at))
+            });
+            let wiped_ms = cand["wipeMs"].as_i64();
+            // With the repair's time: an emptying after it is not the stuck
+            // create's (the repaired engine no longer re-runs it).
+            let after_repair = match (&in_ledger, wiped_ms) {
+                (Some((_, Some(at))), Some(w)) => (w > *at).then_some(*at),
+                _ => None,
+            };
+            if let (Some((why, at)), None) = (&in_ledger, after_repair) {
+                let when = match (at, wiped_ms) {
+                    (Some(at), Some(w)) => format!(
+                        "; the note was emptied at {}, before the repair at {}",
+                        rfc3339(w),
+                        rfc3339(*at)
+                    ),
+                    _ => String::new(),
+                };
+                cand["signal"] = json!(format!("the receipt ledger holds {why}{when}"));
                 cand["reliability"] = json!("the engine's own record of the stuck create");
                 wiped.push(cand);
+            } else if let (Some(at), false) = (after_repair, cand["createShaped"] == json!(true)) {
+                cand["signal"] = json!(format!(
+                    "emptied at {}, after the engine repaired its create at {}: an ordinary emptying, likely on purpose",
+                    rfc3339(wiped_ms.unwrap_or_default()),
+                    rfc3339(at)
+                ));
+                emptied.push(cand);
             } else if cand["createShaped"] == json!(true) {
                 cand["signal"] = json!("the emptying revision is the create's own empty write (the note reads as its title alone), which is what a re-sent stuck create leaves; an ordinary write that empties a note leaves nothing");
                 cand["reliability"] = json!(if stuck.is_some() {
