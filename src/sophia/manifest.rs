@@ -314,6 +314,7 @@ pub const COMMANDS: &[Spec] = &[
         json: true,
         exit_codes: C01,
         proofs: &[
+            "verbs/door-ls-shows-url-and-token-state-never-the-token",
             "verbs/door-ls-lists-local-as-default",
         ],
         example: "sophia door ls --json",
@@ -325,6 +326,7 @@ pub const COMMANDS: &[Spec] = &[
         json: true,
         exit_codes: C01,
         proofs: &[
+            "verbs/door-use-unknown-name-exits-1-and-changes-nothing",
             "verbs/door-use-moves-the-default-marker",
         ],
         example: "sophia door use work",
@@ -410,6 +412,7 @@ pub const COMMANDS: &[Spec] = &[
         json: true,
         exit_codes: C0134,
         proofs: &[
+            "travel/travel-block-ids-and-formatting-survive",
             "travel/cli-import-into-another-home-reproduces-the-graph",
             "travel/cli-import-onto-existing-graph-refused",
         ],
