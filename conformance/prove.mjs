@@ -48,7 +48,7 @@ import { Suite, isRed, parseArgs, printMatrix } from './lib/runner.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const a = parseArgs(process.argv.slice(2));
-const usage = 'usage: node conformance/prove.mjs --engine <gardend> --mcp <sophia-mcp> [--sophia <sophia>] [--target laptop] [--only home,engine,door,cli] [--door-target auto|bare,adapter,native] [--vehicle <vehicle>] [--engine-archive-dir <dir>] [--ride-suite-dir <vehicle>/conformance/ride-host] [--onboarding-archive <tar.gz>] [--old-engine <older gardend>] [--network] [--json out.jsonl] [--keep] [--verbose] [--allow-known-red | --allow-open-red] [--serial | --jobs <n>]';
+const usage = 'usage: node conformance/prove.mjs --engine <gardend> --mcp <sophia-mcp> [--sophia <sophia>] [--target laptop] [--only home,engine,door,cli] [--door-target auto|bare,adapter,native] [--vehicle <vehicle>] [--engine-archive-dir <dir>] [--ride-suite-dir <vehicle>/conformance/ride-host] [--onboarding-archive <tar.gz>] [--ui-dir <built ui>] [--old-engine <older gardend>] [--network] [--json out.jsonl] [--keep] [--verbose] [--allow-known-red | --allow-open-red] [--serial | --jobs <n>]';
 if (!a.engine || !a.mcp) { console.error(usage); process.exit(2); }
 const target = a.target || 'laptop';
 if (target !== 'laptop') { console.error(`--target ${target}: only the laptop target can run here (cf-local and cf-real need a deployment)`); process.exit(2); }
@@ -58,6 +58,7 @@ const vehicle = a.vehicle ? path.resolve(a.vehicle) : undefined;
 const archiveDir = a['engine-archive-dir'] ? path.resolve(a['engine-archive-dir']) : undefined;
 const rideSuiteDir = a['ride-suite-dir'] ? path.resolve(a['ride-suite-dir']) : undefined;
 const onboardingArchive = a['onboarding-archive'] ? path.resolve(a['onboarding-archive']) : undefined;
+const uiDir = a['ui-dir'] ? path.resolve(a['ui-dir']) : undefined;
 // The older engine that builds stuck notes: --old-engine, else the release
 // archive's engine (the one people have), when --engine-archive-dir is given.
 const oldEngine = a['old-engine'] ? path.resolve(a['old-engine']) : archiveDir && fs.existsSync(path.join(archiveDir, 'gardend')) ? path.join(archiveDir, 'gardend') : undefined;
@@ -158,6 +159,8 @@ const tasks = [
   // Two Workers runtimes at once do not start reliably on a loaded machine: the worker suite and its crash test share one task.
   ['ride-host[worker]', async () => runRideHost({ dir: rideSuiteDir, parts: ['ride-host[worker]', 'ride-durability[worker]'], loops: 2, root: path.join(root, 'ride-host-worker') })],
   ['web', async () => [await runWeb({ archiveDir, sophia, root: path.join(root, 'web') })]],
+  // The same journey with the engine under test serving a built UI (--ui-dir); absent without it.
+  ...(uiDir ? [['web[fixed-ui]', async () => [await runWeb({ archiveDir, uiDir, engine, sophia, root: path.join(root, 'web-fixed-ui') })]]] : []),
   ['travel', async () => [await runTravel({ engine, sophia, onboardingArchive, root: path.join(root, 'travel') })]],
   ['verbs', async () => [await runVerbs({ engine, sophia, mcp, root: path.join(root, 'verbs') })]],
   ['daily', async () => [await runDaily({ engine, sophia, root: path.join(root, 'daily') })]],
@@ -167,11 +170,11 @@ const tasks = [
   ['update', async () => [await runUpdate({ sophia, mcp, root: path.join(root, 'update') })]],
   ['fresh', async () => { const f = await runFresh({ sophia, mcp, engine, network: Boolean(a.network), root: path.join(root, 'fresh') }); if (f.mode) notes.push(`fresh: ${f.mode}` + (f.firstGraphSeconds ? `; install start to first graph ${f.firstGraphSeconds.toFixed(1)} s` : '')); return [f]; }],
   ['door', doorTask],
-].filter(([name]) => only.has(name) || (only.has('ride-host') && /^ride-(host|durability)/.test(name)));
+].filter(([name]) => only.has(name) || (only.has('ride-host') && /^ride-(host|durability)/.test(name)) || (only.has('web') && name === 'web[fixed-ui]'));
 
 const slots = new Array(tasks.length);
 // Start the longest suites first so they overlap the rest; print in task order.
-const LONG = ['daily', 'ride-host[worker]', 'travel', 'integrity', 'web', 'fresh', 'recovery', 'cli'];
+const LONG = ['daily', 'ride-host[worker]', 'travel', 'integrity', 'web', 'web[fixed-ui]', 'fresh', 'recovery', 'cli'];
 const startOrder = tasks.map((_, i) => i).sort((x, y) => (LONG.indexOf(tasks[x][0]) + 1 || 99) - (LONG.indexOf(tasks[y][0]) + 1 || 99) || x - y);
 let next = 0;
 const tWall = Date.now();

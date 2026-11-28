@@ -34,18 +34,39 @@ function callPayload(stdout) {
   return t !== undefined ? parse(t) ?? t : j;
 }
 
+/**
+ * ctx.uiDir + ctx.engine: serve that built UI from the engine under test instead of the release archive's engine
+ * and UI. The engine looks for ui/ beside its real executable, so the engine is hardlinked into a directory of its
+ * own with ui/ (and the archive's services/) linked beside it. That run is web[fixed-ui], with no defect label.
+ */
+function fixedUiDir(ctx, root) {
+  const d = path.join(root, 'engine-with-ui'); fs.mkdirSync(d, { recursive: true });
+  const exe = path.join(d, 'gardend');
+  if (!fs.existsSync(exe)) { try { fs.linkSync(fs.realpathSync(ctx.engine), exe); } catch { fs.copyFileSync(fs.realpathSync(ctx.engine), exe); fs.chmodSync(exe, 0o755); } }
+  if (!fs.existsSync(path.join(d, 'ui'))) fs.symlinkSync(path.resolve(ctx.uiDir), path.join(d, 'ui'));
+  const services = ctx.archiveDir && path.join(ctx.archiveDir, 'services');
+  if (services && fs.existsSync(services) && !fs.existsSync(path.join(d, 'services'))) fs.symlinkSync(services, path.join(d, 'services'));
+  return d;
+}
+
 export async function runWeb(ctx) {
-  const suite = new Suite('web', { tags: ['local'] });
-  const dir = ctx.archiveDir;
+  const fixed = Boolean(ctx.uiDir);
+  const suite = new Suite(fixed ? 'web[fixed-ui]' : 'web', { tags: ['local'] });
+  // The released 0.1.4 UI races a new note against the engine: its rows pass or fail with machine load.
+  const race = fixed ? undefined : 'new-note-race';
   const pw = loadPlaywright();
+  const why0 = fixed && (!ctx.engine ? 'web[fixed-ui] needs --engine' : !fs.existsSync(path.join(ctx.uiDir, 'index.html')) ? `${ctx.uiDir} holds no index.html` : '');
+  if (why0) { await suite.scenario('web', (t) => t.skip('web-suite', {}, why0)); return suite; }
+  const ownRoot = !ctx.root;
+  const root = ctx.root || makeRoot('sophia-web-');
+  fs.mkdirSync(root, { recursive: true });
+  const dir = fixed ? fixedUiDir(ctx, root) : ctx.archiveDir;
   const why = !dir ? 'no --engine-archive-dir given (the web UI ships only in the release archive)'
     : !fs.existsSync(path.join(dir, 'gardend')) || !fs.existsSync(path.join(dir, 'ui', 'index.html')) ? `${dir} holds no gardend with ui/ beside it`
       : !ctx.sophia ? 'no --sophia given (the journey starts with `sophia up`)'
         : !pw ? 'Playwright does not resolve (require("playwright"))' : '';
-  if (why) { await suite.scenario('web', (t) => t.skip('web-suite', {}, why)); return suite; }
+  if (why) { await suite.scenario('web', (t) => t.skip('web-suite', {}, why)); if (ownRoot) fs.rmSync(root, { recursive: true, force: true }); return suite; }
 
-  const ownRoot = !ctx.root;
-  const root = ctx.root || makeRoot('sophia-web-');
   const home = path.join(root, 'home'); fs.mkdirSync(home, { recursive: true });
   const engine = path.join(dir, 'gardend');
   const env = toolEnv(root, home, engine);
@@ -84,6 +105,10 @@ export async function runWeb(ctx) {
       await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20000 });
       await page.getByRole('button', { name: 'New document' }).first().waitFor({ timeout: 20000 });
       mark('app.ready');
+      if (fixed) {
+        const served = await fetch(new URL('/', url).href).then((r) => r.text()).catch(() => '');
+        ensure(served === fs.readFileSync(path.join(ctx.uiDir, 'index.html'), 'utf8'), 'the engine does not serve the --ui-dir index.html');
+      }
       return `engine ${j.engine?.engineVersion ?? 'release'} on port ${j.engine?.port}; title "${await page.title()}"`;
     });
     const editor = () => page.locator('.ProseMirror:not([aria-label="Message Sophia"])').first();
@@ -98,7 +123,7 @@ export async function runWeb(ctx) {
     const watchBanners = (async () => {
       while (watching && page) { const b = await banner(); if (b !== lastBanner) { mark('banner', b); lastBanner = b; } await new Promise((r) => setTimeout(r, 200)); }
     })();
-    await t.check('note-created-and-line-typed', { known: 'new-note-race' }, async () => {
+    await t.check('note-created-and-line-typed', { known: race }, async () => {
       ensure(page, 'cannot judge: the app did not load');
       await page.getByRole('button', { name: 'New document' }).first().click();
       await page.getByPlaceholder('Untitled document').fill(title);
@@ -125,11 +150,11 @@ export async function runWeb(ctx) {
         suite.failedRoot = root;
         const seen = await editor().innerText().catch(() => '?');
         const brief = trace.filter((e) => /banner|status|ws\.close|ws\.error|pageerror/.test(e.kind)).map((e) => `${e.ms}ms ${e.kind}${e.detail ? ` ${e.detail}` : ''}`).slice(-6).join('; ');
-        fail(`the editor did not take the line (it holds ${JSON.stringify(seen.slice(0, 40))}); now: ${await banner()}; timeline: ${brief}`);
+        fail(`${fixed ? '' : 'released 0.1.4 UI (passes or fails with load): '}the editor did not take the line (it holds ${JSON.stringify(seen.slice(0, 40))}); now: ${await banner()}; timeline: ${brief}`);
       }
-      return `typed once; ${trace.find((e) => e.kind === 'status.connected') ? 'status Connected' : 'status never Connected'} at ${trace.find((e) => e.kind.startsWith('status'))?.ms} ms`;
+      return `${fixed ? 'fixed UI: ' : 'released 0.1.4 UI (passes or fails with load): '}typed once; ${trace.find((e) => e.kind === 'status.connected') ? 'status Connected' : 'status never Connected'} at ${trace.find((e) => e.kind.startsWith('status'))?.ms} ms`;
     });
-    await t.check('line-survives-reload', { known: 'new-note-race' }, async () => {
+    await t.check('line-survives-reload', { known: race }, async () => {
       ensure(page, 'cannot judge: the app did not load');
       ensure(typedOk, 'cannot judge: the line was never typed (see note-created-and-line-typed)');
       await page.waitForTimeout(1500); // let the edit flush before the reload
@@ -139,7 +164,7 @@ export async function runWeb(ctx) {
         await page.locator('.ProseMirror:not([aria-label="Message Sophia"])').filter({ hasText: line }).first().waitFor({ timeout: 15000 });
       } catch { fail(`after reload the note "${title}" does not show the typed line`); }
     });
-    await t.check('line-readable-over-mcp', { known: 'new-note-race' }, async () => {
+    await t.check('line-readable-over-mcp', { known: race }, async () => {
       ensure(typedOk, 'cannot judge: the line was never typed (see note-created-and-line-typed)');
       const lg = await sophia(['call', 'list_graphs', '{}', '--json']);
       const graphs = (callPayload(lg.stdout)?.graphs || []).map((g) => g.graph_id ?? g.graphId);
@@ -167,7 +192,7 @@ export async function runWeb(ctx) {
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const a = parseArgs(process.argv.slice(2));
   const t0 = Date.now();
-  const s = await runWeb({ archiveDir: a['engine-archive-dir'] && path.resolve(a['engine-archive-dir']), sophia: a.sophia && path.resolve(a.sophia), keep: a.keep, keepFailed: a['keep-failed'] });
+  const s = await runWeb({ archiveDir: a['engine-archive-dir'] && path.resolve(a['engine-archive-dir']), uiDir: a['ui-dir'] && path.resolve(a['ui-dir']), engine: a.engine && path.resolve(a.engine), sophia: a.sophia && path.resolve(a.sophia), keep: a.keep, keepFailed: a['keep-failed'] });
   printMatrix(s.sorted());
   if (s.failedRoot) console.log(`kept the failed run: ${s.failedRoot}`);
   if (a.trace && s.trace) console.log(JSON.stringify(s.trace));

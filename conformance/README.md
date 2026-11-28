@@ -265,6 +265,12 @@ Two more rows, each with its own label:
 
 Demonstration 7 counts the backup and restore rows. The export and import rows are a note on it: the v0 that works through a door and loses things, with its rows still labelled. `notCovered` lists what 7 still lacks.
 
+## web[fixed-ui] (`--ui-dir <built ui>`)
+
+With `--ui-dir`, the browser journey runs a second time as `web[fixed-ui]`. The engine under test is hardlinked into a directory of its own, with the built UI linked beside it as `ui/` (the engine looks beside its real executable) and the archive's `services/`. `app-loads-with-the-link` checks that the served index.html is the given one. The rows carry no label.
+
+The plain `web` run stays on the release archive's engine and its 0.1.4 UI, under `new-note-race`. That UI races a new note against the engine, so those rows pass or fail with machine load, and an unexpected pass there is not news. Both runs are notes on demonstrations 1 and 2.
+
 ## verbs suite (`verbs/suite.mjs`; needs `--sophia`)
 
 Small checks for the verbs no other suite proves:

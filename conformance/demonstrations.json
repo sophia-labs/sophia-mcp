@@ -32,12 +32,21 @@
       ],
       "notes": [
         {
-          "label": "browser journey",
+          "label": "browser journey (released 0.1.4 UI: passes or fails with machine load)",
           "checks": [
             "web/app-loads-with-the-link",
             "web/note-created-and-line-typed",
             "web/line-survives-reload",
             "web/line-readable-over-mcp"
+          ]
+        },
+        {
+          "label": "browser journey, fixed UI (--ui-dir, served by the engine under test)",
+          "checks": [
+            "web[fixed-ui]/app-loads-with-the-link",
+            "web[fixed-ui]/note-created-and-line-typed",
+            "web[fixed-ui]/line-survives-reload",
+            "web[fixed-ui]/line-readable-over-mcp"
           ]
         }
       ]
@@ -67,12 +76,21 @@
       ],
       "notes": [
         {
-          "label": "browser journey",
+          "label": "browser journey (released 0.1.4 UI: passes or fails with machine load)",
           "checks": [
             "web/app-loads-with-the-link",
             "web/note-created-and-line-typed",
             "web/line-survives-reload",
             "web/line-readable-over-mcp"
+          ]
+        },
+        {
+          "label": "browser journey, fixed UI (--ui-dir, served by the engine under test)",
+          "checks": [
+            "web[fixed-ui]/app-loads-with-the-link",
+            "web[fixed-ui]/note-created-and-line-typed",
+            "web[fixed-ui]/line-survives-reload",
+            "web[fixed-ui]/line-readable-over-mcp"
           ]
         }
       ]
