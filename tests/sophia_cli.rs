@@ -1691,3 +1691,221 @@ fn history_read_at_restore_and_doctor_wiped_on_stdout() {
     );
     assert_eq!(run_json(&u, &["down", "--json"], &[]).0, 0);
 }
+
+/// `graph backup` and `graph restore` carry a local graph's whole folder:
+/// a folder and a note in it, document history, a restore point and the
+/// creation times arrive in a second home. Refused: a running engine, an
+/// existing graph, `--as` (exit 3), a damaged archive, a newer storage
+/// format, a door that is not local (exit 3).
+#[test]
+fn graph_backup_and_restore_carry_the_whole_folder() {
+    let Some(bin) = gardend("graph_backup_and_restore_carry_the_whole_folder") else {
+        return;
+    };
+    let bin_s = bin.display().to_string();
+    let a = UserHome::new("backup-a");
+    let b = UserHome::new("backup-b");
+    let call = |u: &UserHome, tool: &str, args: Value| -> Value {
+        let (c, v) = run_json(
+            u,
+            &["call", tool, &args.to_string(), "--json"],
+            &["--garden-bin".to_string(), bin_s.clone()],
+        );
+        assert_eq!(c, 0, "{tool}: {v}");
+        v["structuredContent"].clone()
+    };
+    let up = |u: &UserHome| {
+        assert_eq!(
+            run_json(u, &["up", "--json"], &engine_args(&bin_s, free_port())).0,
+            0
+        )
+    };
+    let down = |u: &UserHome| assert_eq!(u.json(&["down", "--json"]).0, 0);
+    up(&a);
+    call(
+        &a,
+        "create_graph",
+        json!({"graph_id": "trip", "title": "Trip"}),
+    );
+    for i in 1..=3 {
+        call(
+            &a,
+            "write_document",
+            json!({"graphId": "trip", "documentId": "plan", "title": "Plan", "content": format!("Version {i}."), "format": "markdown"}),
+        );
+    }
+    let f = call(
+        &a,
+        "create_folder",
+        json!({"graphId": "trip", "name": "Days"}),
+    );
+    let folder = f["folderId"]
+        .as_str()
+        .or(f["id"].as_str())
+        .unwrap()
+        .to_string();
+    call(
+        &a,
+        "move_documents",
+        json!({"graphId": "trip", "documentIds": ["plan"], "parentId": folder}),
+    );
+    call(
+        &a,
+        "create_restore_point",
+        json!({"graphId": "trip", "label": "before"}),
+    );
+    let created = call(
+        &a,
+        "read_document",
+        json!({"graphId": "trip", "documentId": "plan"}),
+    )["created_at"]
+        .clone();
+    let snaps = call(
+        &a,
+        "get_document_history",
+        json!({"graphId": "trip", "documentId": "plan"}),
+    )["snapshotCount"]
+        .clone();
+    let out = a.0.join("trip.tar.gz");
+    let out_s = out.display().to_string();
+    let (c, v) = a.json(&["graph", "backup", "trip", "--out", &out_s, "--json"]);
+    assert_eq!(c, 1, "refused while the engine runs: {v}");
+    assert!(!out.exists());
+    down(&a);
+    let (c, v) = a.json(&["graph", "backup", "trip", "--out", &out_s, "--json"]);
+    assert_eq!(c, 0, "{v}");
+    let bytes = std::fs::read(&out).unwrap();
+    let sha: String = <sha2::Sha256 as sha2::Digest>::digest(&bytes)
+        .iter()
+        .map(|x| format!("{x:02x}"))
+        .collect();
+    assert_eq!(v["sha256"], json!(sha));
+
+    // A second home, stopped.
+    up(&b);
+    down(&b);
+    let b_out = |args: &[&str]| b.json(args);
+    assert_eq!(
+        b_out(&["graph", "restore", &out_s, "--as", "other", "--json"]).0,
+        3
+    );
+    assert_eq!(
+        b_out(&[
+            "graph",
+            "restore",
+            &out_s,
+            "--door",
+            "https://example.invalid",
+            "--json"
+        ])
+        .0,
+        3
+    );
+    // A damaged copy and a newer storage format are refused, nothing placed.
+    let tamper = |edit: &dyn Fn(&str, Vec<u8>) -> Vec<u8>, name: &str| -> String {
+        let mut ar = tar::Archive::new(flate2::read::GzDecoder::new(&bytes[..]));
+        let p = b.0.join(name);
+        let gz = flate2::write::GzEncoder::new(
+            std::fs::File::create(&p).unwrap(),
+            flate2::Compression::fast(),
+        );
+        let mut w = tar::Builder::new(gz);
+        for e in ar.entries().unwrap() {
+            let mut e = e.unwrap();
+            let path = e.path().unwrap().to_string_lossy().to_string();
+            let mut data = Vec::new();
+            std::io::Read::read_to_end(&mut e, &mut data).unwrap();
+            let data = edit(&path, data);
+            let mut h = tar::Header::new_gnu();
+            h.set_size(data.len() as u64);
+            h.set_mode(0o644);
+            h.set_cksum();
+            w.append_data(&mut h, &path, &data[..]).unwrap();
+        }
+        w.into_inner().unwrap().finish().unwrap();
+        p.display().to_string()
+    };
+    let damaged = tamper(
+        &|p, d| {
+            if p == "trip/graph.json" {
+                [d, b" ".to_vec()].concat()
+            } else {
+                d
+            }
+        },
+        "damaged.tar.gz",
+    );
+    let (c, v) = b_out(&["graph", "restore", &damaged, "--json"]);
+    assert_eq!(c, 1, "{v}");
+    assert!(
+        v["error"]
+            .as_str()
+            .unwrap()
+            .contains("does not match the manifest"),
+        "{v}"
+    );
+    let newer = tamper(
+        &|p, d| {
+            if p == "sophia-backup.json" {
+                let mut m: Value = serde_json::from_slice(&d).unwrap();
+                m["engine"]["storageFormat"] = json!(99);
+                serde_json::to_vec(&m).unwrap()
+            } else {
+                d
+            }
+        },
+        "newer.tar.gz",
+    );
+    let (c, v) = b_out(&["graph", "restore", &newer, "--json"]);
+    assert_eq!(c, 1, "{v}");
+    assert!(
+        v["error"].as_str().unwrap().contains("storage format 99"),
+        "{v}"
+    );
+    assert!(!b.sophia_home().join("graphs/trip").exists());
+
+    let (c, v) = b_out(&["graph", "restore", &out_s, "--json"]);
+    assert_eq!(c, 0, "{v}");
+    assert_eq!(v["sha256"], json!(sha));
+    assert_eq!(
+        b_out(&["graph", "restore", &out_s, "--json"]).0,
+        1,
+        "an existing graph is refused"
+    );
+    up(&b);
+    let ws = call(&b, "get_workspace", json!({"graphId": "trip", "depth": 3}));
+    assert!(
+        ws["documents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["documentId"] == "plan" && d["parentId"] == json!(folder)),
+        "{ws}"
+    );
+    assert_eq!(
+        call(
+            &b,
+            "get_document_history",
+            json!({"graphId": "trip", "documentId": "plan"})
+        )["snapshotCount"],
+        snaps
+    );
+    let rps = call(&b, "list_restore_points", json!({"graphId": "trip"}));
+    assert!(
+        rps["restorePoints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["label"] == "before"),
+        "{rps}"
+    );
+    assert_eq!(
+        call(
+            &b,
+            "read_document",
+            json!({"graphId": "trip", "documentId": "plan"})
+        )["created_at"],
+        created
+    );
+    down(&b);
+}
