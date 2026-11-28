@@ -127,6 +127,65 @@ export async function runVerbs(ctx) {
       ensure(missing.code === 1, `graph info on a missing graph exits ${missing.code} (expected 1)`);
       return `owner, role, state, title local and through the door; address ${String(dj.address).replace(/:\d+/, ':<port>')}; a missing graph exits 1`;
     });
+    // chat and ride dispatch to `vehicle` (beside sophia, else on PATH).
+    for (const verb of ['chat', 'ride']) {
+      await t.check(`${verb}-without-vehicle-exits-3-with-one-line`, {}, async () => {
+        if (!has(verb)) skip(lacks(verb));
+        if (fs.existsSync(path.join(path.dirname(ctx.sophia), 'vehicle'))) skip('a vehicle sits beside sophia');
+        const bare = { ...env, PATH: env.PATH.split(':').filter((d) => !fs.existsSync(path.join(d, 'vehicle'))).join(':') };
+        const r = await run(ctx.sophia, [verb, '--door', 'here', '--graph', 'verbs-info', 'sessions'], { env: bare, cwd: root, timeoutMs: 30000 });
+        const lines = r.stderr.trim().split('\n').filter(Boolean);
+        ensure(r.code === 3 && lines.length === 1, `sophia ${verb} with no vehicle: exit ${r.code}, stderr ${lines.length} lines: ${lines[0]?.slice(0, 120)}`);
+        return lines[0].slice(0, 120);
+      });
+    }
+    const stand = path.join(root, 'stand-in'); fs.mkdirSync(stand, { recursive: true });
+    fs.writeFileSync(path.join(stand, 'vehicle'), `#!/bin/sh\nnode -e 'console.log(JSON.stringify({argv: process.argv.slice(1), door: process.env.SOPHIA_DOOR ?? null, token: process.env.SOPHIA_TOKEN ?? null, home: process.env.SOPHIA_HOME ?? null, vehicleGardend: process.env.VEHICLE_GARDEND ?? null}))' -- "$@"\nexit 7\n`, { mode: 0o755 });
+    const withV = { ...env, PATH: `${stand}:${env.PATH}`, VEHICLE_GARDEND: 'http://should-be-removed' };
+    const goV = (args) => run(ctx.sophia, args, { env: withV, cwd: root, timeoutMs: 30000 });
+    const owner = parse((await run(ctx.sophia, ['graph', 'info', 'verbs-info', '--door', 'here', '--json'], { env, cwd: root })).stdout)?.owner;
+    // A door logged in with a minted member token, beside `here` (the owner key).
+    const minted = parse((await run(ctx.engine, ['token', 'create', '--label', 'verbs-vehicle', '--grant', 'member', '--json'], { env, cwd: root })).stdout)?.token;
+    const there = minted && (await go(['door', 'add', 'there', base, '--json'])).code === 0
+      && (await stdin(ctx.sophia, ['login', 'there', '--json'], `${minted}\n`, { env, cwd: root })).code === 0;
+    const bound = `${base}/o/${owner}/g/verbs-info`;
+    await t.check('chat-dispatches-to-vehicle-bound-to-door-and-graph', {}, async () => {
+      if (!has('chat')) skip(lacks('chat'));
+      ensure(there, 'could not mint a member token and log a second door in with it');
+      const r = await goV(['chat', '--door', 'there', '--graph', 'verbs-info', 'sessions', '--json']);
+      const j = parse(r.stdout);
+      ensure(j, `the stand-in printed nothing: ${said(r)}`);
+      ensure(JSON.stringify(j.argv) === JSON.stringify(['sessions', '--json', '--graph', 'verbs-info']), `vehicle got ${JSON.stringify(j.argv)}`);
+      ensure(owner && decodeURIComponent(String(j.door)) === bound, `SOPHIA_DOOR ${j.door}, expected ${bound}`);
+      ensure(j.token === minted, `SOPHIA_TOKEN is ${j.token ? 'another value' : 'unset'}, not the door's token`);
+      ensure(j.vehicleGardend === null, `VEHICLE_GARDEND left in the child: ${j.vehicleGardend}`);
+      ensure(r.code === 7, `the child's exit code 7 came back as ${r.code}`);
+      return `vehicle ${j.argv.join(' ')}; SOPHIA_DOOR <base>/o/<owner>/g/verbs-info; SOPHIA_TOKEN the door's; exit 7 passed through`;
+    });
+    await t.check('chat-on-the-owner-key-door-passes-the-home-not-the-key', {}, async () => {
+      if (!has('chat')) skip(lacks('chat'));
+      const r = await goV(['chat', '--door', 'here', '--graph', 'verbs-info', 'sessions']);
+      const j = parse(r.stdout);
+      ensure(j, `the stand-in printed nothing: ${said(r)}`);
+      ensure(j.token === null && j.home, `SOPHIA_TOKEN ${j.token ? 'set' : 'unset'}, SOPHIA_HOME ${j.home}`);
+      ensure(decodeURIComponent(String(j.door)) === bound && r.code === 7, `SOPHIA_DOOR ${j.door}, exit ${r.code}`);
+      return 'SOPHIA_HOME set, SOPHIA_TOKEN unset (vehicle reads the owner key itself)';
+    });
+    await t.check('ride-dispatches-to-vehicle-ride-bound-to-door-and-graph', {}, async () => {
+      if (!has('ride')) skip(lacks('ride'));
+      ensure(there, 'could not mint a member token and log a second door in with it');
+      const r = await goV(['ride', '--door', 'there', '--graph', 'verbs-info']);
+      const j = parse(r.stdout);
+      ensure(j && j.argv[0] === 'ride', `vehicle got ${JSON.stringify(j?.argv)} (${said(r)})`);
+      ensure(owner && decodeURIComponent(String(j.door)) === bound && j.token === minted, `SOPHIA_DOOR ${j.door}, token ${j.token ? 'set' : 'unset'}`);
+      ensure(r.code === 7, `the child's exit code 7 came back as ${r.code}`);
+      return `vehicle ${j.argv.join(' ')}; exit 7 passed through`;
+    });
+    await t.check('doctor-json-reports-vehicle', {}, async () => {
+      const r = parse((await run(ctx.sophia, ['doctor', '--json'], { env: withV, cwd: root })).stdout);
+      ensure(r && 'vehicle' in r, `doctor --json has no .vehicle: keys ${Object.keys(r || {})}`);
+      return `.vehicle ${JSON.stringify(r.vehicle).slice(0, 100)}`;
+    });
     await t.check('door-ls-shows-url-and-token-state-never-the-token', {}, async () => {
       if (!has('door ls')) skip(lacks('door ls'));
       const r = await go(['door', 'ls', '--json']); const t2 = await go(['door', 'ls']);
@@ -134,7 +193,7 @@ export async function runVerbs(ctx) {
       const here = (ls?.doors || []).find((d) => nameOf(d) === 'here');
       ensure(here, 'cannot judge: door here is not listed');
       ensure(here.url === base && here.loggedIn === true, `door here: url ${here.url}, loggedIn ${here.loggedIn}`);
-      ensure(!r.stdout.includes(key) && !t2.stdout.includes(key), 'door ls printed the stored token');
+      ensure([key, minted].filter(Boolean).every((v) => !r.stdout.includes(v) && !t2.stdout.includes(v)), 'door ls printed a stored token');
     });
     await t.check('door-rm-forgets-the-door-and-its-token', {}, async () => {
       if (!has('door rm')) skip(lacks('door rm'));
