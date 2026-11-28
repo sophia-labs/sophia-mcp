@@ -338,6 +338,32 @@ duplicate_graph as a restore under a new id (`duplicate-drops-restore-points`, f
 - `duplicate-preserve-created-at`: `preserveCreatedAt: true` keeps the source's createdAt (also in the answer's `.createdAt`). The default stamps now.
 - `restore-as-restores-to-carried-point`: restoring the copy to the carried point makes the copy read the old text while the source still reads the new. The point keeps its id.
 
+duplicate_graph_from_folder on the control plane, profile key only (`folder-dup-absent`, fixed in engine >= 5126bf8; an older engine fails these saying it has no such tool). A graph is backed up with `backup_graph`, then moves on:
+- `folder-dup-refusals-by-reason`: a member token gets -32003 `not_owner`; a relative folder, a folder without `graph.json`, one without its store, one under the home's `graphs/`, and an id that exists get -32602 with `folder_not_absolute`, `no_graph_record`, `no_store`, `folder_in_home` and `graph_exists` in `error.data.reason`. No graph is made.
+- `folder-dup-carries-docs-and-restore-points`: the copy reads the documents as backed up, not the live graph's later writes; it carries the restore point with its id, and restoring the copy to it works while the live graph keeps its newer text; `preserveCreatedAt` keeps createdAt; the answer names no path of the folder.
+- `folder-dup-source-unchanged`: every file of the folder hashed before and after; no scratch is left in the home.
+
+A failed Operation (`operation-failure-stack`, fixed in engine >= adfb62d), with the archive's Compute: a published workflow that throws, invoked through the door.
+- `operation-failure-message-is-one-line`: `error.message` is the workflow's reason on one line, and `error.cause` and a runId are present.
+- `operation-failure-names-no-machine-path`: the whole answer names no path. On 7f57b32 the message is the stack trace, naming Compute's files.
+
+A service that needs the owner (`needs-owner-restarts`, fixed in engine >= 0b90b14). The `waiter` fixture exits 78 with a last line `needs-owner: <why>` until `WAITER_ROOM` is set.
+- `needs-owner-exit-not-restarted`: state `needs_owner` 1.5 s after boot and 4 s later, no pid, no restarts. On 7f57b32 it restarts in a loop.
+- `needs-owner-reason-in-status`: the status's `reason` is the service's line, and `gardend service status` says it.
+- `needs-owner-survives-restart`: after the engine restarts it is still `needs_owner`, not started at boot.
+- `enable-clears-needs-owner`: after `gardend service env set` and `gardend service enable`, it runs and no needs-owner marker is left.
+
+Service settings on the control plane, profile key only (`settings-routes-absent`, fixed in engine >= 50cd76d): `service_enable`, `service_disable`, `service_env_set`, `service_env_unset`, `service_grant_consent`, `service_grant_withdraw`, `service_settings`, on the `probe` fixture (it requests the grapevine grant) and `omega` (it requests none).
+- `settings-routes-owner-only`: each with a member token gets -32003 `not_owner`, and nothing is written.
+- `consent-refuses-unrequested-grant`: consent for a service that requests no grant, or for another grant than it requests, gets -32602 `grant_not_requested`.
+- `settings-files-match-verbs`: the same settings made through the calls on one profile and through `gardend service ...` on another leave byte-equal files (`.autostart`, `.env`, `.grant.json`), mode 600, after enable and again after unset, withdraw and disable.
+- `env-value-never-answered`: `service_settings` names the env, and the value set is in no answer.
+
+Ingest facts that hold today, written to stay true when a consented lane for Compute's run records lands (no label):
+- `ingest-member-token-refused-rdf-update`: a plain member token, with no grant and no consent, gets 403 naming `rdf.update` on generic ingest, and nothing lands.
+- `agent-core-mode-not-ingestable`: a `sophia-agent-core` Mode is refused even with the owner key (that vocab has no projection write target), and nothing lands.
+- `ingest-refuses-undeclared-field`: a record with a field its vocab does not declare is refused naming the field, and nothing of the batch lands.
+
 ## chat suite (`chat/suite.mjs`; `--tuwunel`, `--grapevine <checkout>`, `--python`, and the archive's Compute)
 
 Local chat end to end. The engine under test supervises a Tuwunel homeserver (matrix), Grapevine and Sophia Compute, and the owner's Matrix client mentions the Agent. Nothing is reimplemented: `chat/shim.py` loads the checkout's `scripts/local_chat_run.py` and calls its `run()` the way the checkout's tests do, with Compute's mock model `mock:done` (no key, no network). Everything listens on 127.0.0.1, and nothing is downloaded. Without every input the suite is one skip that names what is missing.

@@ -110,10 +110,12 @@ export async function reap(root, graceMs = 5000) {
 }
 
 /** Run a command to completion: { code, signal, stdout, stderr, ms }. */
-export function run(bin, args, { env, timeoutMs = 20000, cwd } = {}) {
+export function run(bin, args, { env, timeoutMs = 20000, cwd, input } = {}) {
   return new Promise((resolve) => {
     const t0 = Date.now();
-    const child = spawn(bin, args, { env, cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+    // `input`: written to the child's stdin, which is then closed (stdin is otherwise ignored).
+    const child = spawn(bin, args, { env, cwd, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
+    if (input !== undefined) { child.stdin.on('error', () => {}); child.stdin.end(input); }
     let stdout = '', stderr = '';
     child.stdout.on('data', (d) => { stdout += d; });
     child.stderr.on('data', (d) => { stderr += d; });

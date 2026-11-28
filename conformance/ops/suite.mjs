@@ -94,7 +94,8 @@ phase("reply")
 return { reply: "heard: " + args.text }
 `;
   /** Write the workflow's source and its wf:Workflow, and return the records that publish it. */
-  const workflow = async (e, G) => {
+  const workflow = async (e, G, source = SOURCE) => {
+    const SOURCE = source;
     const digest = crypto.createHash('sha256').update(SOURCE).digest('hex');
     await e.mcp('write_document', { graphId: G, document_id: 'wf-respond', tiptapJson: { type: 'doc', content: [
       { type: 'codeBlock', attrs: { 'data-block-id': 'block-src', language: 'javascript' }, content: [{ type: 'text', text: SOURCE }] }] } });
@@ -539,6 +540,291 @@ INSERT DATA { GRAPH <urn:mnemosyne:local:graph:${G}:user:rdf> { <${wfUri}> a wf:
         ensure(copyA.includes('first version'), `the copy reads ${copyA.slice(0, 80)} after the restore`);
         ensure(srcA.includes('second version'), `the source reads ${srcA.slice(0, 80)}`);
         return 'the copy reads "first version", the source "second version"; the point kept its id';
+      });
+    } finally { await e.eng.stop(); }
+  });
+
+  // ---- 9. A failed Operation says why in one line, and names no machine path (operation-failure-stack, fixed in
+  // engine >= adfb62d; error.cause and runId came with 9c52124).
+  await suite.scenario('operation-failure', async (t) => {
+    const froot = path.join(root, 'operation-failure');
+    const e = await open(ctx.engine, froot, 'operation-failure', { GARDEN_SERVICES_DIR: servicesDir(froot, [], ctx.archiveDir) });
+    let compute, r;
+    try {
+      const G = 'ops-fail';
+      await e.mcp('create_graph', { graph_id: G, title: 'Failing' });
+      const failing = SOURCE.replace('return { reply: "heard: " + args.text }', 'throw new Error("a model provider key is required for this step: set one with gardend chat key set")');
+      const records = await workflow(e, G, failing);
+      const pub = await e.post(`/emporium/ingest/${G}`, { vocab: 'workflow', payload: { kind: 'generic', records } });
+      if (hasCompute && pub.status === 200) { compute = await startCompute(e); if (compute.ok) r = await e.post(`${e.door(G)}/operations/ops.respond/invoke`, { text: 'hello' }); }
+      const need = () => {
+        if (!hasCompute) skip('no Compute: give --engine-archive-dir with services/choreograph (the release archive has it)');
+        ensure(pub.status === 200, `setup: publishing the failing Operation: HTTP ${pub.status} ${pub.text.slice(0, 120)}`);
+        ensure(compute?.ok, compute?.why);
+        ensure(r && r.status >= 400 && r.json?.error, `invoke of a workflow that throws: HTTP ${r?.status} ${r?.text.slice(0, 160)}`);
+        return r.json.error;
+      };
+      await t.check('operation-failure-message-is-one-line', { known: 'operation-failure-stack' }, () => {
+        const err = need();
+        const msg = String(err.message ?? '');
+        ensure(msg && !msg.includes('\n'), `error.message has ${msg.split('\n').length} lines: ${String(JSON.stringify(msg)).slice(0, 200)}`);
+        ensure(/model provider key is required/.test(msg), `error.message does not carry the workflow's reason: ${msg.slice(0, 120)}`);
+        ensure(err.cause && (err.runId ?? err.cause.runId), `error.cause ${JSON.stringify(err.cause)?.slice(0, 80)}, runId ${err.runId ?? err.cause?.runId}`);
+        return `HTTP ${r.status} ${err.code}: "${msg.slice(0, 100)}"; error.cause present, runId ${String(err.runId ?? err.cause.runId).slice(0, 8)}…`;
+      });
+      await t.check('operation-failure-names-no-machine-path', { known: 'operation-failure-stack' }, () => {
+        need();
+        const paths = [...new Set(r.text.match(/(file:\/\/)?\/(tmp|home|root|Users|var|usr|opt)\/[^\s"'\\)]+/g) ?? [])];
+        ensure(!paths.length && !r.text.includes(froot), `the answer names ${paths.length} path(s): ${paths.slice(0, 2).join(', ').slice(0, 200)}`);
+        return `the whole answer (${r.text.length} bytes, error.cause included) names no path`;
+      });
+    } finally { if (compute) await e.cli(['service', 'disable', 'choreograph']); await e.eng.stop(); }
+  });
+
+  // ---- 10. duplicate_graph_from_folder on the control plane (folder-dup-absent, fixed in engine >= 5126bf8): a graph made
+  // from a backup folder, beside the live graph it came from.
+  await suite.scenario('folder-dup', async (t) => {
+    const droot = path.join(root, 'folder-dup');
+    const e = await open(ctx.engine, droot, 'folder-dup');
+    try {
+      const control = (name, args, bearer) => e.mcpAt('/control/mcp', name, args, bearer);
+      const offers = ((await e.post('/control/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} })).json?.result?.tools ?? []).some((x) => x.name === 'duplicate_graph_from_folder');
+      const why = 'this engine has no duplicate_graph_from_folder on its control plane (it predates 5126bf8)';
+      const G = 'ops-notes';
+      await e.mcp('create_graph', { graph_id: G, title: 'Notes' });
+      await e.mcp('write_document', { graphId: G, document_id: 'a', content: 'alpha, first version' });
+      await e.mcp('write_document', { graphId: G, document_id: 'b', content: 'beta note' });
+      const rp0 = (await e.mcp('create_restore_point', { graphId: G, label: 'first' })).payload; const rpId = rp0?.restorePointId ?? rp0?.restore_point_id;
+      await e.mcp('write_document', { graphId: G, document_id: 'a', content: 'alpha, second version' });
+      const bk = await control('backup_graph', { graphId: G, dir: path.join(droot, 'backup') });
+      const folder = bk.payload?.path;
+      const hashes = (dir) => { const out = {}; const walk = (d) => { for (const x of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, x.name); if (x.isDirectory()) walk(p); else if (x.isFile()) out[path.relative(dir, p)] = crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'); } }; walk(dir); return out; };
+      const before = folder && fs.existsSync(folder) ? hashes(folder) : undefined;
+      // The live graph moves on after the backup.
+      await e.mcp('write_document', { graphId: G, document_id: 'a', content: 'alpha, third version (after the backup)' });
+      await e.mcp('write_document', { graphId: G, document_id: 'c', content: 'gamma, only in the live graph' });
+      const need = () => { if (!offers) fail(why); ensure(folder && before, `setup: backup_graph: ${String(JSON.stringify(bk.error ?? bk.payload)).slice(0, 120)}`); };
+      await t.check('folder-dup-refusals-by-reason', { known: 'folder-dup-absent' }, async () => {
+        need();
+        const member = await e.token('--grant', 'member');
+        const empty = path.join(droot, 'empty'); fs.mkdirSync(empty, { recursive: true });
+        const noStore = path.join(droot, 'nostore'); fs.mkdirSync(noStore, { recursive: true }); fs.copyFileSync(path.join(folder, 'graph.json'), path.join(noStore, 'graph.json'));
+        const cases = [
+          ['not_owner', -32003, { folder, newGraphId: 'x' }, member],
+          ['folder_not_absolute', -32602, { folder: 'backup/ops-notes', newGraphId: 'x' }],
+          ['no_graph_record', -32602, { folder: empty, newGraphId: 'x' }],
+          ['no_store', -32602, { folder: noStore, newGraphId: 'x' }],
+          ['folder_in_home', -32602, { folder: path.join(e.eng.profileDir, 'graphs', G), newGraphId: 'x' }],
+          ['graph_exists', -32602, { folder, newGraphId: G }],
+        ];
+        const bad = [], seen = [];
+        for (const [reason, code, args, bearer] of cases) {
+          const r = await control('duplicate_graph_from_folder', args, bearer);
+          seen.push(`${reason} ${r.error?.code}`);
+          if (r.error?.code !== code || r.error?.data?.reason !== reason) bad.push(`${reason}: ${String(JSON.stringify(r.error ?? r.payload)).slice(0, 140)}`);
+        }
+        const made = ((await e.mcp('list_graphs', {})).payload?.graphs ?? []).filter((g) => g.graph_id === 'x');
+        ensure(!bad.length && !made.length, `${bad.join('; ')}${made.length ? '; a graph x was made' : ''}`);
+        return seen.join(', ');
+      });
+      let made;
+      await t.check('folder-dup-carries-docs-and-restore-points', { known: 'folder-dup-absent' }, async () => {
+        need();
+        made = await control('duplicate_graph_from_folder', { folder, newGraphId: 'ops-notes-restored', preserveCreatedAt: true });
+        ensure(!made.error, `duplicate_graph_from_folder: ${String(JSON.stringify(made.error)).slice(0, 160)}`);
+        const p = made.payload, text = JSON.stringify(p);
+        const read = async (g, d) => String((await e.mcp('read_document', { graphId: g, documentId: d })).payload?.content ?? '');
+        const created = async (g) => String(((await e.mcp('list_graphs', {})).payload?.graphs ?? []).find((x) => x.graph_id === g)?.created_at ?? '');
+        ensure(p?.documentCount === 2 && p?.restorePointCount === 1, `documentCount ${p?.documentCount}, restorePointCount ${p?.restorePointCount}`);
+        ensure(!text.includes(folder) && !text.includes(droot), `the answer names the folder: ${text.slice(0, 160)}`);
+        const ca = await read('ops-notes-restored', 'a'), cb = await read('ops-notes-restored', 'b'), cc = (await e.mcp('read_document', { graphId: 'ops-notes-restored', documentId: 'c' }));
+        ensure(ca.includes('alpha, second version') && cb.includes('beta note') && !String(cc.payload?.content ?? '').includes('gamma'), `the copy reads a ${ca.slice(0, 60)}, b ${cb.slice(0, 40)}, c ${String(JSON.stringify(cc.payload?.content ?? cc.error?.message)).slice(0, 60)}`);
+        const src = await created(G), cp = await created('ops-notes-restored');
+        ensure(src && cp === src && String(p.createdAt) === src, `createdAt: source ${src}, copy ${cp}, answer ${p.createdAt}`);
+        const rps = (await e.mcp('list_restore_points', { graphId: 'ops-notes-restored' })).payload?.restorePoints ?? [];
+        const rp = rps.find((x) => x.label === 'first');
+        ensure(rp && rp.restorePointId === rpId, `the copy's restore points ${JSON.stringify(rps.map((x) => [x.label, x.restorePointId]))}; the source's id ${rpId}`);
+        const rr = await e.mcp('restore_to_restore_point', { graphId: 'ops-notes-restored', restorePointId: rp.restorePointId });
+        ensure(!rr.error, `restore_to_restore_point on the copy: ${rr.error?.message}`);
+        let now = '';
+        for (let i = 0; i < 30 && !now.includes('first version'); i++) { await sleep(200); now = await read('ops-notes-restored', 'a'); }
+        const live = await read(G, 'a');
+        ensure(now.includes('alpha, first version') && live.includes('third version'), `after restoring the copy to "first": the copy reads ${now.slice(0, 60)}, the live graph ${live.slice(0, 60)}`);
+        return `2 documents as backed up (not the live graph's later writes), the restore point "first" with its id, createdAt kept; restoring the copy to it reads "first version" while the live graph reads its third; the answer names no path`;
+      });
+      await t.check('folder-dup-source-unchanged', { known: 'folder-dup-absent' }, () => {
+        need();
+        ensure(made && !made.error, 'cannot judge: no copy was made');
+        const after = hashes(folder);
+        const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])];
+        const changed = keys.filter((k) => before[k] !== after[k]);
+        ensure(!changed.length, `${changed.length} of ${keys.length} files of the folder changed: ${changed.slice(0, 4).join(', ')}`);
+        const scratch = path.join(e.eng.profileDir, '.folder-duplicates');
+        const left = fs.existsSync(scratch) ? fs.readdirSync(scratch) : [];
+        ensure(!left.length, `left in the home: .folder-duplicates/${left.join(', ')}`);
+        return `${keys.length} files hashed before and after: all the same`;
+      });
+    } finally { await e.eng.stop(); }
+  });
+
+  // ---- 11. A service that needs the owner exits 78 with a last line `needs-owner: <why>` (needs-owner-restarts, fixed in
+  // engine >= 0b90b14): not restarted, the reason in its status, still so after a restart, cleared by enable.
+  await suite.scenario('needs-owner', async (t) => {
+    const nroot = path.join(root, 'needs-owner');
+    const svc = servicesDir(nroot, ['waiter']);
+    const profile = path.join(nroot, 'profile');
+    let e = await open(ctx.engine, nroot, 'needs-owner', { GARDEN_SERVICES_DIR: svc }, profile);
+    const REASON = 'no room is set: gardend service env set WAITER_ROOM --service waiter';
+    const status = async () => (await e.req('GET', '/api/services/waiter/status')).json ?? {};
+    const brief = (st) => JSON.stringify({ state: st.state, pid: st.pid, restarts: st.restarts, reason: st.reason, lastError: st.lastError });
+    try {
+      await sleep(1500);
+      const first = await status();
+      await sleep(4000);
+      const later = await status();
+      await t.check('needs-owner-exit-not-restarted', { known: 'needs-owner-restarts' }, () => {
+        ensure(first.state === 'needs_owner' && later.state === 'needs_owner' && !later.pid && !(later.restarts > 0), `1.5 s after boot ${brief(first)}; 4 s later ${brief(later)}`);
+        return `needs_owner 1.5 s after boot and 4 s later, restarts ${later.restarts ?? 0}, no pid`;
+      });
+      await t.check('needs-owner-reason-in-status', { known: 'needs-owner-restarts' }, async () => {
+        const said = await e.cli(['service', 'status', 'waiter']);
+        ensure(later.reason === REASON, `status .reason is ${JSON.stringify(later.reason)}; the service said "needs-owner: ${REASON}"`);
+        ensure(said.stdout.includes(`needs the owner: ${REASON}`), `gardend service status waiter: ${said.stdout.trim().slice(0, 200)}`);
+        return `state needs_owner, reason "${REASON}"; \`gardend service status\` says it too`;
+      });
+      await e.eng.stop();
+      e = await open(ctx.engine, nroot, 'needs-owner-again', { GARDEN_SERVICES_DIR: svc }, profile);
+      await sleep(1500);
+      const again = await status();
+      await t.check('needs-owner-survives-restart', { known: 'needs-owner-restarts' }, () => {
+        ensure(again.state === 'needs_owner' && again.reason === REASON && !again.pid, `after the engine restarts: ${brief(again)}`);
+        return `after the engine restarts: needs_owner with its reason, not started at boot`;
+      });
+      await t.check('enable-clears-needs-owner', { known: 'needs-owner-restarts' }, async () => {
+        const set = await run(ctx.engine, ['service', 'env', 'set', 'WAITER_ROOM', '--service', 'waiter', '--profile', profile], { env: e.env, input: '!room:local', timeoutMs: 30000 });
+        ensure(set.code === 0, `gardend service env set: exit ${set.code} ${set.stderr.slice(0, 120)}`);
+        const en = await e.cli(['service', 'enable', 'waiter']);
+        let st = {};
+        for (let i = 0; i < 50 && st.state !== 'running'; i++) { await sleep(200); st = await status(); }
+        const marker = fs.readdirSync(path.join(profile, 'services')).filter((f) => /needs-owner/.test(f));
+        ensure(st.state === 'running' && st.pid && !st.reason, `after env set and enable: ${brief(st)} (${en.stdout.trim().split('\n').pop()})`);
+        ensure(!marker.length, `still on disk: ${marker.join(', ')}`);
+        return `running (pid ${st.pid}), no reason, no needs-owner marker left`;
+      });
+    } finally { await e.post('/api/services/waiter/stop'); await e.eng.stop(); }
+  });
+
+  // ---- 12. Service settings on the control plane, profile key only (settings-routes-absent, fixed in engine >= 50cd76d):
+  // the files they write are what the `gardend service ...` verbs write.
+  await suite.scenario('settings-routes', async (t) => {
+    const sroot = path.join(root, 'settings-routes');
+    const svc = servicesDir(sroot, ['probe', 'omega']);
+    const A = await open(ctx.engine, path.join(sroot, 'a'), 'settings-routes', { GARDEN_SERVICES_DIR: svc });
+    const B = await open(ctx.engine, path.join(sroot, 'b'), 'settings-verbs', { GARDEN_SERVICES_DIR: svc });
+    const SECRET = `matrix.example-${crypto.randomUUID().slice(0, 8)}`;
+    const answers = [];
+    const control = async (name, args, bearer) => { const r = await A.mcpAt('/control/mcp', name, args, bearer); answers.push(r.text); return r; };
+    try {
+      const TOOLS = ['service_enable', 'service_disable', 'service_env_set', 'service_env_unset', 'service_grant_consent', 'service_grant_withdraw', 'service_settings'];
+      const listed = ((await A.post('/control/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} })).json?.result?.tools ?? []).map((x) => x.name);
+      const missing = TOOLS.filter((x) => !listed.includes(x));
+      const need = () => { if (missing.length) fail(`this engine has no ${missing.join(', ')} on its control plane (it predates 50cd76d)`); };
+      await t.check('settings-routes-owner-only', { known: 'settings-routes-absent' }, async () => {
+        need();
+        const member = await A.token('--grant', 'member');
+        const args = { serviceId: 'probe', name: 'MATRIX_CLIENT_PORT', value: '1', grant: 'grapevine', graphs: ['notes'] };
+        const bad = [];
+        for (const tool of TOOLS) { const r = await control(tool, args, member); if (r.error?.code !== -32003 || r.error?.data?.reason !== 'not_owner') bad.push(`${tool}: ${String(JSON.stringify(r.error ?? r.payload)).slice(0, 100)}`); }
+        ensure(!bad.length, bad.join('; '));
+        ensure(!fs.existsSync(path.join(A.eng.profileDir, 'services', 'probe.autostart')) && !fs.existsSync(path.join(A.eng.profileDir, 'services', 'probe.env')), 'a member call left a settings file');
+        return `all ${TOOLS.length} calls with a member token: -32003 not_owner, nothing written`;
+      });
+      await t.check('consent-refuses-unrequested-grant', { known: 'settings-routes-absent' }, async () => {
+        need();
+        const plain = await control('service_grant_consent', { serviceId: 'omega', grant: 'grapevine', graphs: ['notes'] });
+        const other = await control('service_grant_consent', { serviceId: 'probe', grant: 'member', graphs: ['notes'] });
+        const ok = (r) => r.error?.code === -32602 && r.error?.data?.reason === 'grant_not_requested';
+        ensure(ok(plain) && ok(other), `a service whose manifest requests no grant: ${String(JSON.stringify(plain.error ?? plain.payload)).slice(0, 120)}; another grant than requested: ${String(JSON.stringify(other.error ?? other.payload)).slice(0, 120)}`);
+        ensure(!fs.existsSync(path.join(A.eng.profileDir, 'services', 'omega.grant.json')) && !fs.existsSync(path.join(A.eng.profileDir, 'services', 'probe.grant.json')), 'a refused consent left a grant file');
+        return `-32602 grant_not_requested for both: "${plain.error.message.slice(0, 80)}"`;
+      });
+      const files = ['probe.autostart', 'probe.env', 'probe.grant.json'];
+      const read = (e) => Object.fromEntries(files.map((f) => { const p = path.join(e.eng.profileDir, 'services', f); return [f, fs.existsSync(p) ? { text: fs.readFileSync(p, 'utf8'), mode: (fs.statSync(p).mode & 0o777).toString(8) } : null]; }));
+      let settings;
+      await t.check('settings-files-match-verbs', { known: 'settings-routes-absent' }, async () => {
+        need();
+        const calls = [
+          ['service_env_set', { serviceId: 'probe', name: 'MATRIX_SERVER_NAME', value: SECRET }],
+          ['service_env_set', { serviceId: 'probe', name: 'MATRIX_CLIENT_PORT', value: '8448' }],
+          ['service_grant_consent', { serviceId: 'probe', grant: 'grapevine', graphs: ['notes'] }],
+          ['service_enable', { serviceId: 'probe', grant: 'grapevine', graphs: ['notes'] }],
+        ];
+        for (const [n, a] of calls) { const r = await control(n, a); ensure(!r.error, `${n}: ${String(JSON.stringify(r.error)).slice(0, 140)}`); }
+        settings = await control('service_settings', { serviceId: 'probe' });
+        const verb = async (args, input) => { const r = await run(ctx.engine, [...args, '--profile', B.eng.profileDir], { env: B.env, input, timeoutMs: 30000 }); ensure(r.code === 0, `gardend ${args.join(' ')}: exit ${r.code} ${r.stderr.slice(0, 120)}`); };
+        await verb(['service', 'env', 'set', 'MATRIX_SERVER_NAME', '--service', 'probe'], SECRET);
+        await verb(['service', 'env', 'set', 'MATRIX_CLIENT_PORT', '--service', 'probe'], '8448');
+        await verb(['service', 'enable', 'probe', '--grant', 'grapevine', '--graph', 'notes']);
+        const ra = read(A), rb = read(B);
+        const diff1 = files.filter((f) => JSON.stringify(ra[f]) !== JSON.stringify(rb[f]) || !ra[f] || ra[f].mode !== '600');
+        for (const [n, a] of [['service_env_unset', { serviceId: 'probe', name: 'MATRIX_CLIENT_PORT' }], ['service_grant_withdraw', { serviceId: 'probe' }], ['service_disable', { serviceId: 'probe' }]]) { const r = await control(n, a); ensure(!r.error, `${n}: ${String(JSON.stringify(r.error)).slice(0, 140)}`); }
+        await verb(['service', 'env', 'unset', 'MATRIX_CLIENT_PORT', '--service', 'probe']);
+        await verb(['service', 'disable', 'probe']);
+        const da = read(A), db = read(B);
+        const diff2 = files.filter((f) => JSON.stringify(da[f]) !== JSON.stringify(db[f]) || (da[f] && da[f].mode !== '600'));
+        const show = (x) => String(JSON.stringify(Object.fromEntries(Object.entries(x).map(([f, v]) => [f, v && { ...v, text: v.text.replace(SECRET, '<value>').slice(-60) }])))).slice(0, 300);
+        ensure(ra['probe.autostart']?.text === 'on\n' && /^MATRIX_CLIENT_PORT=8448$/m.test(ra['probe.env']?.text ?? ''), `after enable: ${show(ra)}`);
+        ensure(!/MATRIX_CLIENT_PORT/.test(da['probe.env']?.text ?? '') && /^MATRIX_SERVER_NAME=/m.test(da['probe.env']?.text ?? ''), `after unset, probe.env: ${show(da)}`);
+        ensure(!diff1.length, `after enable, the calls and the verbs differ (or not mode 600) in ${diff1.join(', ')}: calls ${show(ra)}; verbs ${show(rb)}`);
+        ensure(!diff2.length && da['probe.autostart']?.text === 'off\n' && !da['probe.grant.json'], `after disable they differ in ${diff2.join(', ')}: calls ${show(da)}; verbs ${show(db)}`);
+        return `after enable: ${files.join(', ')} byte-equal to the verbs', mode 600 (autostart "on"); after unset, withdraw and disable: autostart "off", no grant file, env without the port, equal again`;
+      });
+      await t.check('env-value-never-answered', { known: 'settings-routes-absent' }, () => {
+        need();
+        ensure(settings && !settings.error, `cannot judge: service_settings ${String(JSON.stringify(settings?.error)).slice(0, 100)}`);
+        const names = JSON.stringify(settings.payload);
+        ensure(/MATRIX_SERVER_NAME/.test(names), `service_settings does not name MATRIX_SERVER_NAME: ${names.slice(0, 160)}`);
+        const hits = answers.filter((x) => x.includes(SECRET)).length;
+        ensure(!hits, `the value appears in ${hits} of ${answers.length} answers`);
+        return `service_settings names the env (${(settings.payload?.services?.[0]?.env ?? []).join(', ')}), and the value is in none of ${answers.length} answers`;
+      });
+    } finally { for (const e of [A, B]) { await e.post('/api/services/probe/stop'); await e.eng.stop(); } }
+  });
+
+  // ---- 13. Ingest facts that hold today and must stay true when a consented lane for Compute's run records lands:
+  // each is about a caller or a record that no lane admits.
+  await suite.scenario('ingest-fence', async (t) => {
+    const e = await open(ctx.engine, path.join(root, 'ingest-fence'), 'ingest-fence');
+    try {
+      const G = 'ops-fence';
+      await e.mcp('create_graph', { graph_id: G, title: 'Fence' });
+      const ingest = (vocab, records, bearer) => e.post(`/emporium/ingest/${G}`, { vocab, payload: { kind: 'generic', records } }, bearer);
+      const ask = async (q) => (await e.post(`${e.door(G)}/api/sparql/query`, { query: q })).json?.boolean;
+      const agent = 'urn:sophia:agent:fence-probe';
+      const session = [{ kind: 'Agent', localId: agent, agentId: 'fence-probe', voicing: 'http://mnemosyne.dev/agent#Monovocal', hasVoice: [`${agent}#voice:monovocal`] },
+        { kind: 'Voice', localId: `${agent}#voice:monovocal`, voiceOf: agent, voiceId: 'monovocal' }];
+      await t.check('ingest-member-token-refused-rdf-update', {}, async () => {
+        const member = await e.token('--grant', 'member');
+        ensure(member, 'setup: could not mint a member token');
+        const r = await ingest('wf-agent-session-projection', session, member);
+        const landed = await ask(`ASK { GRAPH ?g { <${agent}> ?p ?o } }`);
+        ensure(r.status === 403 && /rdf\.update/.test(r.text), `a plain member token (no grant, no consent) on generic ingest: HTTP ${r.status} ${r.text.slice(0, 140)}`);
+        ensure(landed === false, `the records landed anyway (ASK ${landed})`);
+        return `HTTP 403 ${r.text.slice(0, 90)}; nothing written`;
+      });
+      await t.check('agent-core-mode-not-ingestable', {}, async () => {
+        const r = await ingest('sophia-agent-core', [{ kind: 'Mode', localId: 'urn:sophia:mode:fence-reader', access: 'write', allowsTool: ['sparql_update'] }]);
+        const landed = await ask('ASK { GRAPH ?g { <urn:sophia:mode:fence-reader> ?p ?o } }');
+        ensure(r.status >= 400 && r.status < 500 && /no 'projection:\*' write_target/.test(r.text), `a sophia-agent-core Mode through generic ingest, with the owner key: HTTP ${r.status} ${r.text.slice(0, 160)}`);
+        ensure(landed === false, `the Mode landed anyway (ASK ${landed})`);
+        return `HTTP ${r.status} with the owner key: ${r.text.replace(/^.*"error":"/, '').slice(0, 110)}; nothing written`;
+      });
+      await t.check('ingest-refuses-undeclared-field', {}, async () => {
+        const r = await ingest('wf-agent-session-projection', [...session, { kind: 'Session', localId: `${agent}:session:s1`, ofAgent: agent, sessionId: 's1', ownerUserId: 'owner', ranInMode: 'urn:sophia:mode:writer' }]);
+        const landed = await ask(`ASK { GRAPH ?g { <${agent}> ?p ?o } }`);
+        ensure(r.status >= 400 && r.status < 500 && /unknown field\(s\) \[\\?"ranInMode\\?"\]/.test(r.text), `a Session with an undeclared field (ranInMode), with the owner key: HTTP ${r.status} ${r.text.slice(0, 160)}`);
+        ensure(landed === false, `part of the batch landed anyway (ASK ${landed})`);
+        return `HTTP ${r.status} naming ranInMode; nothing of the batch written`;
       });
     } finally { await e.eng.stop(); }
   });

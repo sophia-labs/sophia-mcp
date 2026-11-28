@@ -192,6 +192,21 @@
       "status": "fixed",
       "fixedIn": "engine >= 5126bf8",
       "what": "no duplicate_graph_from_folder on the control plane: `sophia graph restore --as` could not restore beside the graph the archive came from (the archive's own id had to be free)"
+    },
+    "operation-failure-stack": {
+      "status": "fixed",
+      "fixedIn": "engine >= adfb62d",
+      "what": "a failed Operation's error.message carried the workflow's whole stack trace, with the machine paths of Compute's files, and no error.cause or runId (7f57b32)"
+    },
+    "needs-owner-restarts": {
+      "status": "fixed",
+      "fixedIn": "engine >= 0b90b14",
+      "what": "a service that cannot run until the owner acts (exit 78, last line `needs-owner: <why>`) was restarted in a loop, its status said only 'restarting' (7f57b32)"
+    },
+    "settings-routes-absent": {
+      "status": "fixed",
+      "fixedIn": "engine >= 50cd76d",
+      "what": "no service settings on the control plane (service_enable, service_disable, service_env_set, service_env_unset, service_grant_consent, service_grant_withdraw, service_settings): only the `gardend service` verbs could change them"
     }
   }
 }

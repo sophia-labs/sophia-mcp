@@ -1,0 +1,2 @@
+{ "serviceId": "waiter", "command": "sh", "args": ["-c", "if [ -z \"$WAITER_ROOM\" ]; then echo starting; echo 'needs-owner: no room is set: gardend service env set WAITER_ROOM --service waiter' >&2; exit 78; fi; echo \"serving $WAITER_ROOM\"; exec sleep 600"],
+  "workingDir": ".", "healthPath": "/health", "proxyMount": "/services/waiter", "autostart": true }
