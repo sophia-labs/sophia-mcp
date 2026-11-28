@@ -56,7 +56,7 @@ export async function runDaily(ctx) {
     const rec = readJson(path.join(uj.home, 'loopback.json'));
     const key = readJson(path.join(uj.home, 'selfhost-key.json'))?.key;
     const base = `http://127.0.0.1:${rec.port}`, mcpUrl = `${base}/mcp`;
-    for (const g of ['daily-l', 'daily-d', 'daily-other']) { const r = await go(['graph', 'new', g, '--json']); if (r.code !== 0) throw new Error(`graph new ${g}: ${said(r)}`); }
+    for (const g of ['daily-l', 'daily-d', 'daily-other', 'daily-bulk', 'daily-q', 'daily-adv']) { const r = await go(['graph', 'new', g, '--json']); if (r.code !== 0) throw new Error(`graph new ${g}: ${said(r)}`); }
     const tok = async (role) => parse((await go(['token', 'new', '--label', `daily-${role}`, '--role', role, '--json'])).stdout)?.token;
     const editor = await tok('editor'), viewer = await tok('viewer');
     if (!editor || !viewer) throw new Error('could not mint editor and viewer tokens');
@@ -64,12 +64,34 @@ export async function runDaily(ctx) {
     if ((await go(['login', 'here', '--json'], { input: `${editor}\n` })).code !== 0) throw new Error('login here failed');
     const V = { SOPHIA_TOKEN: viewer };
 
-    // -------- graph use
+    // -------- graph use: with no graph chosen (before any default exists)
     const nogr = await go(['doc', 'ls']);
     await t.check('no-graph-chosen-exits-2-and-lists-graphs', { ms: nogr.ms }, () => {
       ensure(nogr.code === 2, `doc ls with no graph chosen: ${said(nogr)} (expected exit 2)`);
       ensure(['daily-l', 'daily-d'].every((g) => nogr.stderr.includes(g)), `the message does not list the door's graphs: ${nogr.stderr.trim().slice(0, 160)}`);
     });
+    // Rows that touch no default share nothing but the engine: they run as
+    // concurrent groups, each on its own graph, and print in this order.
+    // The engine cuts a list_documents page by bytes: with 96-character titles
+    // a page holds about 270 rows, so 300 documents need two pages.
+    const BULK = 300;
+    const lines = Array.from({ length: 3000 }, (_, i) => `Line ${String(i + 1).padStart(5, '0')} of a long document that the engine has to page.`);
+    const long = `# Long\n\n${lines.join('\n\n')}\n`;
+    // Fixtures built once, in the background, while the default-graph rows run.
+    const longWritten = go(['doc', 'write', 'long', '--door', 'here', '--graph', 'daily-d'], { input: long });
+    const bulkReady = (async () => {
+      for (let i = 0; i < BULK; i += 10) {
+        const rs = await Promise.all(Array.from({ length: Math.min(10, BULK - i) }, (_, k) => callTool(mcpUrl, 'write_document', { graphId: 'daily-bulk', documentId: `bulk-${String(i + k).padStart(3, '0')}`, title: `Bulk ${String(i + k).padStart(3, '0')} ${'a longer title '.repeat(6)}`.slice(0, 96), content: `bulk ${i + k}`, format: 'markdown' }, { token: key, timeoutMs: 60000 })));
+        const bad = rs.find((r) => !r.ok);
+        if (bad) throw new Error(`building the bulk fixture: HTTP ${bad.status} ${bad.transportError || String(JSON.stringify(bad.error || bad.payload)).slice(0, 160)}`);
+      }
+      const f = (await callTool(mcpUrl, 'create_folder', { graphId: 'daily-bulk', name: 'Shelf' }, { token: key })).payload;
+      await callTool(mcpUrl, 'move_documents', { graphId: 'daily-bulk', documentIds: ['bulk-000', 'bulk-001'], parentId: f?.folderId }, { token: key });
+      return f;
+    })();
+    const group = (name, fn) => suite.scenario(name, fn);
+    await Promise.all([
+      group('graph use', async (t) => {
     for (const [target, door] of [['local', []], ['door', ['--door', 'here']]]) {
       const G = target === 'local' ? 'daily-l' : 'daily-d';
       await t.check(`${target}-graph-use-sets-the-default`, {}, async () => {
@@ -97,42 +119,45 @@ export async function runDaily(ctx) {
       });
     }
 
+      }),
+      group('doc ls', async (t) => {
     // -------- doc ls: enough documents to cross a page, a folder, a viewer
-    const N = 230;
-    for (let i = 0; i < N; i += 23) {
-      await Promise.all(Array.from({ length: Math.min(23, N - i) }, (_, k) => callTool(mcpUrl, 'write_document', { graphId: 'daily-d', documentId: `bulk-${String(i + k).padStart(3, '0')}`, title: `Bulk ${i + k}`, content: `bulk ${i + k}`, format: 'markdown' }, { token: key })));
-    }
-    const folder = (await callTool(mcpUrl, 'create_folder', { graphId: 'daily-d', name: 'Shelf' }, { token: key })).payload;
-    await callTool(mcpUrl, 'move_documents', { graphId: 'daily-d', documentIds: ['bulk-000', 'bulk-001'], parentId: folder?.folderId }, { token: key });
+    const N = BULK;
+    const folder = await bulkReady;
     await t.check('doc-ls-lists-every-document-across-pages', {}, async () => {
-      const r = await go(['doc', 'ls', '--door', 'here', '--json']);
+      const r = await go(['doc', 'ls', '--door', 'here', '--graph', 'daily-bulk', '--json']);
       const docs = parse(r.stdout)?.documents || [];
       const bulk = docs.filter((d) => /^bulk-/.test(d.documentId));
       ensure(r.code === 0 && bulk.length === N, `doc ls listed ${bulk.length} of ${N} bulk documents (${docs.length} in all)`);
       ensure(docs.every((d) => d.documentId && d.title !== undefined), 'a row lacks id or title');
-      return `${docs.length} documents`;
+      // Evidence that the engine really pages this graph at the verb's request size.
+      const first = await callTool(mcpUrl, 'list_documents', { graphId: 'daily-bulk', limit: 500 }, { token: key });
+      const p1 = first.payload || {};
+      const next = p1.page?.nextCursor;
+      ensure(next, `the engine answered all ${(p1.documents || []).length} documents in one page: the paging path was not exercised`);
+      return `${docs.length} documents; the engine's first page held ${(p1.documents || []).length}, so the verb followed page.nextCursor`;
     });
     await t.check('doc-ls-folder-lists-only-that-folder', {}, async () => {
       ensure(folder?.folderId, 'setup: no folder');
       const tries = [folder.folderId, 'Shelf'];
       let last;
       for (const f of tries) {
-        last = await go(['doc', 'ls', '--door', 'here', '--folder', f, '--json']);
+        last = await go(['doc', 'ls', '--door', 'here', '--graph', 'daily-bulk', '--folder', f, '--json']);
         const ids = (parse(last.stdout)?.documents || []).map((d) => d.documentId).sort();
         if (last.code === 0 && ids.join() === 'bulk-000,bulk-001') return `--folder ${f === 'Shelf' ? 'by name' : 'by id'}`;
       }
       fail(`--folder by id or name: ${said(last)}`);
     });
     await t.check('doc-ls-viewer-can-list', {}, async () => {
-      const r = await go(['doc', 'ls', '--door', 'here', '--json'], { env: V });
+      const r = await go(['doc', 'ls', '--door', 'here', '--graph', 'daily-bulk', '--json'], { env: V });
       ensure(r.code === 0 && (parse(r.stdout)?.documents || []).length >= N, `viewer doc ls: ${said(r)}`);
     });
 
+      }),
+      group('doc read write', async (t) => {
     // -------- doc read / write / append / rm, on the door graph daily-d (default of `here`)
-    const D = ['--door', 'here'];
-    const lines = Array.from({ length: 3000 }, (_, i) => `Line ${String(i + 1).padStart(5, '0')} of a long document that the engine has to page.`);
-    const long = `# Long\n\n${lines.join('\n\n')}\n`;
-    const wl = await go(['doc', 'write', 'long', ...D], { input: long });
+    const D = ['--door', 'here', '--graph', 'daily-d'];
+    const wl = await longWritten;
     await t.check('doc-write-says-created-then-replaced', {}, async () => {
       ensure(wl.code === 0 && /created/i.test(wl.stdout), `first write: ${said(wl)}`);
       const again = await go(['doc', 'write', 'long', ...D], { input: long });
@@ -212,6 +237,9 @@ export async function runDaily(ctx) {
       ensure(r.code === 4 && (await go(['doc', 'read', 'app', ...D])).code === 0, said(r));
     });
 
+      }),
+      group('find query', async (t) => {
+    const D = ['--door', 'here', '--graph', 'daily-q'];
     // -------- find / query
     await go(['doc', 'write', 'findme', ...D], { input: 'The zebrafinch met a quokka.\n' });
     await t.check('find-lexical-finds-the-words', {}, async () => {
@@ -233,7 +261,7 @@ export async function runDaily(ctx) {
     const Q = 'PREFIX doc: <http://mnemosyne.dev/doc#> SELECT ?d WHERE { GRAPH ?g { ?d a doc:Document } } ORDER BY ?d LIMIT 5';
     await t.check('query-json-is-the-engines-sparql-result', {}, async () => {
       const r = await go(['query', Q, ...D, '--json']);
-      const engine = await callTool(`${base}/o/user%3Aowner/g/daily-d/mcp`, 'sparql_query', { query: Q }, { token: editor });
+      const engine = await callTool(`${base}/o/user%3Aowner/g/daily-q/mcp`, 'sparql_query', { query: Q }, { token: editor });
       const mine = parse(r.stdout);
       ensure(r.code === 0 && mine, `sophia query --json: ${said(r)}`);
       const strip = canon;
@@ -242,11 +270,14 @@ export async function runDaily(ctx) {
     await t.check('query-zero-rows-without-graph-hints-on-stderr-only', {}, async () => {
       const q = 'SELECT ?s WHERE { ?s ?p ?o } LIMIT 1';
       const r = await go(['query', q, ...D, '--json']);
-      const engine = await callTool(`${base}/o/user%3Aowner/g/daily-d/mcp`, 'sparql_query', { query: q }, { token: editor });
+      const engine = await callTool(`${base}/o/user%3Aowner/g/daily-q/mcp`, 'sparql_query', { query: q }, { token: editor });
       ensure(r.code === 0 && /GRAPH/.test(r.stderr), `stderr: ${r.stderr.trim().slice(0, 120)}`);
       ensure(canon(parse(r.stdout)) === canon(engine.payload) && !/hint/i.test(r.stdout), `stdout is not just the engine's result: ${r.stdout.slice(0, 120)}`);
     });
 
+      }),
+      group('adversarial', async (t) => {
+    const D = ['--door', 'here', '--graph', 'daily-adv'];
     // -------- adversarial, day one
     const roundTrip = async (id, body, extra = []) => {
       const w = await go(['doc', 'write', id, ...D, ...extra], { input: body });
@@ -294,6 +325,8 @@ export async function runDaily(ctx) {
       ensure(a.code === 0 && b.code === 0, `appends: ${said(a)} / ${said(b)}`);
       ensure(r.stdout.includes('alpha line') && r.stdout.includes('beta line') && r.stdout.includes('start'), `after two racing appends: ${JSON.stringify(r.stdout)}`);
     });
+      }),
+    ]);
     await go(['down', '--json']);
   });
   await reap(root);
