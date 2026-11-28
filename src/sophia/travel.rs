@@ -10,12 +10,18 @@
 //!   `{format: "TriG", mediaType, data, quadCount}`: an RDF dump of every
 //!   named graph of that graph (the user RDF and the engine's projections of
 //!   its documents and workspace). The file written is `data`, byte for byte.
-//! - **import** sends the file to the engine's import route for its kind:
-//!   a gzip tar (the engine's "mnemosyne-graph-export" archive, as the
-//!   hosted Sophia wrote them) to `POST /graphs/import` with the new graph
-//!   id; any other file (RDF, e.g. an export) to a new graph's
-//!   `POST /graphs/{id}/imports/rdf`. Both are jobs; sophia waits for them.
-//!   An existing graph is refused; there is no overwrite.
+//! - **import**: a gzip tar (the engine's "mnemosyne-graph-export" archive,
+//!   as the hosted Sophia wrote them) goes to `POST /graphs/import` (a job;
+//!   sophia waits). An export (TriG) cannot go to any engine import route:
+//!   they refuse the engine's own projection graphs. So it is read and given
+//!   back through the engine's own tools: `create_graph`; per document,
+//!   `write_document` with the `tiptapXml` the engine projected (format
+//!   `xml`, which keeps block ids and structure) and the title from the
+//!   workspace projection; `rdf_load` for the graph's own RDF (`user:rdf`).
+//!   The engine rebuilds its projections from those. Not carried: document
+//!   history, restore points, artifacts (the export refuses them),
+//!   comments, timestamps, workspace order, and quads in other named graphs
+//!   (counted in the output). An existing graph is refused; no overwrite.
 
 use std::io::Read;
 use std::path::Path;
@@ -244,6 +250,75 @@ fn multipart(parts: &[Part]) -> (String, Vec<u8>) {
     (format!("multipart/form-data; boundary={boundary}"), body)
 }
 
+/// What `import` rebuilds from an export.
+#[derive(Debug, Default)]
+pub struct Plan {
+    pub title: Option<String>,
+    pub documents: Vec<Doc>,
+    /// The graph's own RDF (`…:user:rdf`) as N-Triples lines.
+    pub user_rdf: Vec<String>,
+    /// Quads in named graphs that are neither the projections nor user:rdf.
+    pub other_quads: usize,
+}
+
+#[derive(Debug)]
+pub struct Doc {
+    pub id: String,
+    pub title: String,
+    pub xml: String,
+}
+
+const NS: &str = "https://mnemosyne.local/ns#";
+const DC_TITLE: &str = "http://purl.org/dc/terms/title";
+
+/// Read an export's quads: per document (from its projection graph) the
+/// `tiptapXml` the engine projected, its title (from the workspace
+/// projection), and the graph's own RDF.
+pub fn rebuild_plan(quads: &[super::trig::Quad], source: Option<&str>) -> anyhow::Result<Plan> {
+    let src = source.ok_or_else(|| anyhow!("the export names no source graph"))?;
+    let base = format!("urn:mnemosyne:local:graph:{src}:");
+    let doc_subject = "urn:mnemosyne:local:document:";
+    let mut plan = Plan::default();
+    let mut titles = std::collections::BTreeMap::new();
+    let mut xml = std::collections::BTreeMap::new();
+    for q in quads {
+        let g = q.graph.as_ref().and_then(|g| g.iri()).unwrap_or("");
+        let Some(local) = g.strip_prefix(&base) else {
+            plan.other_quads += 1;
+            continue;
+        };
+        if local == "user:rdf" {
+            plan.user_rdf
+                .push(format!("{} {} {} .", q.s.nt(), q.p.nt(), q.o.nt()));
+        } else if local == "projection:graph" {
+            if q.p.iri() == Some(DC_TITLE) {
+                plan.title = q.o.lexical().map(str::to_string);
+            }
+        } else if local == "projection:workspace" {
+            if let (Some(s), Some(DC_TITLE)) = (q.s.iri(), q.p.iri()) {
+                if let (Some(id), Some(t)) = (s.strip_prefix(doc_subject), q.o.lexical()) {
+                    titles.insert(id.to_string(), t.to_string());
+                }
+            }
+        } else if let Some(id) = local.strip_prefix("projection:document:") {
+            if q.p.iri() == Some(&format!("{NS}tiptapXml"))
+                && q.s.iri() == Some(&format!("{doc_subject}{id}"))
+            {
+                if let Some(x) = q.o.lexical() {
+                    xml.insert(id.to_string(), x.to_string());
+                }
+            }
+        } else if !local.starts_with("projection:") {
+            plan.other_quads += 1;
+        }
+    }
+    for (id, x) in xml {
+        let title = titles.get(&id).cloned().unwrap_or_else(|| id.clone());
+        plan.documents.push(Doc { id, title, xml: x });
+    }
+    Ok(plan)
+}
+
 pub async fn import(a: &GraphImportArgs) -> anyhow::Result<Outcome> {
     let bytes = std::fs::read(&a.file).with_context(|| format!("reading {}", a.file.display()))?;
     let gzip = bytes.starts_with(&[0x1f, 0x8b]);
@@ -313,39 +388,49 @@ pub async fn import(a: &GraphImportArgs) -> anyhow::Result<Outcome> {
         }
         out["via"] = json!("POST /graphs/import (archive)");
     } else {
-        // A new, empty graph, then the engine's RDF import into it.
-        let created = c
-            .direct()?
+        // The engine's own export: its import routes refuse it (the dump
+        // names the engine's projection graphs), so the pieces go back
+        // through the engine's own tools instead.
+        let text =
+            std::str::from_utf8(&bytes).context("the file is neither a .tar.gz nor text RDF")?;
+        let quads = super::trig::parse(text).context("reading the export")?;
+        let plan = rebuild_plan(&quads, graph_id_in(&bytes, false).as_deref())?;
+        let mcp = c.direct()?;
+        let title = plan.title.clone().unwrap_or_else(|| graph.clone());
+        let created = mcp
             .call_tool(
-                json!({"name": "create_graph", "arguments": {"graph_id": graph, "title": graph}}),
+                json!({"name": "create_graph", "arguments": {"graph_id": graph, "title": title}}),
             )
             .await
             .context("creating the graph for the import")?;
         if created["isError"] == json!(true) {
             bail!("creating the graph for the import failed: {created}");
         }
-        let url = format!("{}/graphs/{}/imports/rdf", c.base, doors::segment(&graph));
-        let ctype = if a.file.extension().is_some_and(|e| e == "ttl") {
-            "text/turtle"
-        } else {
-            "application/trig"
-        };
-        let (mp, body) = multipart(&[
-            ("file", Some((&filename, ctype)), &bytes),
-            ("format", None, ctype.as_bytes()),
-        ]);
-        let resp = client
-            .post(&url)
-            .bearer_auth(c.token())
-            .header("content-type", mp)
-            .body(body)
-            .send()
-            .await
-            .with_context(|| format!("POST {url}"))?;
-        let result = match check(resp, "graph import").await {
-            Ok(job) => wait_job(&c, &c.base, &job, "graph import").await,
-            Err(e) => Err(e),
-        };
+        let result = async {
+            for d in &plan.documents {
+                let r = mcp
+                    .call_tool(json!({"name": "write_document", "arguments": {
+                        "graph_id": graph, "document_id": d.id, "title": d.title,
+                        "content": d.xml, "format": "xml"}}))
+                    .await
+                    .with_context(|| format!("writing the document {}", d.id))?;
+                if r["isError"] == json!(true) {
+                    bail!("writing the document {} failed: {r}", d.id);
+                }
+            }
+            if !plan.user_rdf.is_empty() {
+                let r = mcp
+                    .call_tool(json!({"name": "rdf_load", "arguments": {
+                        "graphId": graph, "format": "turtle", "data": plan.user_rdf.join("\n")}}))
+                    .await
+                    .context("loading the graph's own RDF")?;
+                if r["isError"] == json!(true) {
+                    bail!("loading the graph's own RDF failed: {r}");
+                }
+            }
+            Ok(())
+        }
+        .await;
         if let Err(e) = result {
             // Leave nothing half-made: the graph was created for this import.
             let _ = client
@@ -353,9 +438,19 @@ pub async fn import(a: &GraphImportArgs) -> anyhow::Result<Outcome> {
                 .bearer_auth(c.token())
                 .send()
                 .await;
-            bail!("{e:#} (the empty graph {graph:?} made for the import was removed)");
+            bail!("{e:#} (the graph {graph:?} made for the import was removed)");
         }
-        out["via"] = json!("create_graph + POST /graphs/{id}/imports/rdf");
+        out["via"] = json!("create_graph, then write_document (format xml) per document and rdf_load for the graph's own RDF");
+        out["documents"] = json!(plan
+            .documents
+            .iter()
+            .map(|d| d.id.clone())
+            .collect::<Vec<_>>());
+        out["rdfTriples"] = json!(plan.user_rdf.len());
+        out["notCarried"] = json!({
+            "otherNamedGraphQuads": plan.other_quads,
+            "note": "the engine's projection graphs are rebuilt by the engine from the documents, not loaded; document history, restore points, artifacts, comments, timestamps and workspace order are not in the export"
+        });
     }
     Ok(Outcome::ok(
         out,

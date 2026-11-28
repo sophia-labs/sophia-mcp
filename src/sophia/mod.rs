@@ -27,6 +27,7 @@ mod status;
 mod takehome;
 mod token;
 mod travel;
+mod trig;
 mod uninstall;
 mod up;
 
