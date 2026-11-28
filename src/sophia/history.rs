@@ -30,7 +30,9 @@
 //!   emptying from the app's editor looks was not checked.
 //! - with `--ledger`, also the graph's receipt ledger (`source_pull`'s
 //!   `receipts`): a lifecycle `create` for that document that the engine
-//!   did not apply (status other than `applied`, or an `effectError`). That
+//!   did not apply (status other than `applied`, or an `effectError`), or
+//!   applied by adopting the client's identity (`outcome.adoptedIdentity`,
+//!   a repairing engine's record that the create had been stuck). That
 //!   is the engine's own record, but on the 0.1.4 engine a `source_pull`
 //!   re-runs the stuck create's empty write and wipes the note again, so it
 //!   is opt-in and wrong on 0.1.4.
@@ -393,7 +395,11 @@ async fn stuck_creates(
         if o["action"] != "create" && o["action"] != "recreate" {
             continue;
         }
-        let stuck = rc["status"] != "applied" || rc["effectError"].is_string();
+        // Not applied, or failed, or applied only by adopting the client's
+        // identity over one a reader minted (a repairing engine records
+        // `outcome.adoptedIdentity.replaced`): each is the stuck create.
+        let adopted = o["adoptedIdentity"]["replaced"].as_str();
+        let stuck = rc["status"] != "applied" || rc["effectError"].is_string() || adopted.is_some();
         if let (true, Some(doc)) = (stuck, o["documentId"].as_str()) {
             let why = format!(
                 "a {} receipt {} with status {}{}",
@@ -404,7 +410,9 @@ async fn stuck_creates(
                     .as_str()
                     .map(|e| format!(" ({})", e.chars().take(120).collect::<String>()))
                     .unwrap_or_default()
-            );
+            ) + &adopted
+                .map(|r| format!(", repaired by adopting the client's identity over {r}"))
+                .unwrap_or_default();
             out.push((doc.to_string(), why));
         }
     }
