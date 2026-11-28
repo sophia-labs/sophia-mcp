@@ -13,6 +13,7 @@ import { brief, callTool, graphIds, rpc } from '../lib/mcp-http.mjs';
 import { StdioClient } from '../lib/mcp-stdio.mjs';
 import { alive, describeProc, enginesUnder, findFiles, makeRoot, procsUnder, readJson, reap, run, sleep, tilde } from '../lib/proc.mjs';
 import { Suite, ensure, parseArgs, printMatrix } from '../lib/runner.mjs';
+import { resolverGroup } from './resolver.mjs';
 
 const CLIENT_TIMEOUT_S = 10;
 const REQUEST_MS = (CLIENT_TIMEOUT_S + 10) * 1000;
@@ -299,7 +300,7 @@ async function durability(t, ctx) {
   await eng.stop();
 }
 
-export const scenarios = { noFlags, attach, spawnShare, clientExit, staleRecord, durability };
+export const scenarios = { noFlags, attach, spawnShare, clientExit, staleRecord, durability, resolver: resolverGroup };
 
 /** Run the suite. ctx: { engine, mcp, root?, serial? }. Returns the Suite. */
 export async function runHome(ctx) {
@@ -317,9 +318,9 @@ export async function runHome(ctx) {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const a = parseArgs(process.argv.slice(2));
-  if (!a.engine || !a.mcp) { console.error('usage: node conformance/home/suite.mjs --engine <gardend> --mcp <sophia-mcp> [--keep] [--serial]'); process.exit(2); }
+  if (!a.engine || !a.mcp) { console.error('usage: node conformance/home/suite.mjs --engine <gardend> --mcp <sophia-mcp> [--sophia <sophia>] [--keep] [--serial]'); process.exit(2); }
   const t0 = Date.now();
-  const s = await runHome({ engine: path.resolve(a.engine), mcp: path.resolve(a.mcp), keep: a.keep, serial: a.serial });
+  const s = await runHome({ engine: path.resolve(a.engine), mcp: path.resolve(a.mcp), sophia: a.sophia && path.resolve(a.sophia), keep: a.keep, serial: a.serial });
   printMatrix(s.sorted());
   console.log(`home suite wall-clock ${((Date.now() - t0) / 1000).toFixed(1)} s`);
   process.exit(s.sorted().some((r) => r.result === 'fail' || r.result === 'error') ? 1 : 0);

@@ -5,7 +5,9 @@
 //
 //   node conformance/prove.mjs --engine <gardend> --mcp <sophia-mcp> [--sophia <sophia>]
 //        [--target laptop] [--only home,engine,door,cli] [--door-target auto|bare,adapter,native]
-//        [--json out.jsonl] [--keep]
+//        [--json out.jsonl] [--keep] [--verbose]
+//
+// --verbose also prints, under each demonstration, what its checks do not cover.
 //
 // door targets: `bare` is the engine itself at the hosted shapes; `adapter`
 // is the engine behind door/fixtures/door-adapter.mjs; `native` is the engine
@@ -27,7 +29,7 @@ import { Suite, isRed, parseArgs, printMatrix } from './lib/runner.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const a = parseArgs(process.argv.slice(2));
-const usage = 'usage: node conformance/prove.mjs --engine <gardend> --mcp <sophia-mcp> [--sophia <sophia>] [--target laptop] [--only home,engine,door,cli] [--door-target auto|bare,adapter,native] [--json out.jsonl] [--keep]';
+const usage = 'usage: node conformance/prove.mjs --engine <gardend> --mcp <sophia-mcp> [--sophia <sophia>] [--target laptop] [--only home,engine,door,cli] [--door-target auto|bare,adapter,native] [--json out.jsonl] [--keep] [--verbose]';
 if (!a.engine || !a.mcp) { console.error(usage); process.exit(2); }
 const target = a.target || 'laptop';
 if (target !== 'laptop') { console.error(`--target ${target}: only the laptop target can run here (cf-local and cf-real need a deployment)`); process.exit(2); }
@@ -57,7 +59,7 @@ const timed = async (label, fn) => { const t0 = Date.now(); const s = await fn()
 const notes = [];
 
 if (only.has('home')) {
-  const home = await timed('home', () => runHome({ engine, mcp, root: path.join(root, 'home') }));
+  const home = await timed('home', () => runHome({ engine, mcp, sophia, root: path.join(root, 'home') }));
   if (home.leftovers.length) notes.push(`home suite reaped at its end: ${home.leftovers.join('; ')}`);
   suites.push(home);
 }
@@ -100,7 +102,7 @@ if (only.has('door')) {
       if (!targets.has(name)) continue;
       const s = await timed(`door[${name}]`, () => runDoor({ ...common, name: `door[${name}]`, base: eng.base }));
       suites.push(s);
-      laptopDoor ||= s;
+      if (name === 'native') laptopDoor = s;
     }
     if (targets.has('adapter')) {
       const port = await freePort();
@@ -160,13 +162,14 @@ const demoRows = demos.demonstrations.map((d) => {
     const pass = recs.filter((r) => r?.result === 'pass').length;
     cells[t] = red ? `red (${red}/${refs.length} red)` : missing || skipped ? `incomplete (${pass}/${refs.length} pass, ${skipped} skipped, ${missing} not run)` : `green (${pass}/${refs.length})`;
   }
-  return { id: d.id, title: d.title, ...cells, gaps: d.gaps };
+  return { id: d.id, title: d.title, ...cells, notCovered: d.notCovered || [] };
 });
 const w = Math.max(...demoRows.map((r) => r.title.length));
-console.log(`\ndemonstrations (laptop door = ${laptopDoor?.name || 'not run'}; the adapter never counts)`);
-console.log(`${'#'.padStart(2)}  ${'demonstration'.padEnd(Math.min(w, 70))}  ${demos.targets.map((t) => t.padEnd(28)).join('')}`);
+console.log(`\ndemonstrations (laptop door = ${laptopDoor?.name || 'none: the engine does not serve the hosted shapes, so door checks count as not run'})`);
+console.log(`${'#'.padStart(2)}  ${'demonstration'.padEnd(Math.min(w, 70))}  ${demos.targets.map((t) => t.padEnd(46)).join('')}`);
 for (const r of demoRows) {
-  console.log(`${String(r.id).padStart(2)}  ${r.title.slice(0, 70).padEnd(Math.min(w, 70))}  ${demos.targets.map((t) => r[t].padEnd(28)).join('')}`);
+  console.log(`${String(r.id).padStart(2)}  ${r.title.slice(0, 70).padEnd(Math.min(w, 70))}  ${demos.targets.map((t) => r[t].padEnd(46)).join('')}`);
+  if (a.verbose) for (const n of r.notCovered) console.log(`    not covered: ${n}`);
 }
 
 if (a.json) {
