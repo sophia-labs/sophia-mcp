@@ -462,9 +462,14 @@ pub struct DocRestoreArgs {
     /// The snapshot to bring back (an id from `sophia doc history`).
     #[arg(long, value_name = "SNAPSHOT")]
     pub at: String,
-    /// Write it. Without --yes: show what would change, exit 2.
+    /// Write it. Without --yes: show what would change and the command
+    /// that confirms it, exit 2. --yes alone replaces only an empty note.
     #[arg(long)]
     pub yes: bool,
+    /// With --yes: write only while the note is still at this revision
+    /// (the one the preview printed); a note that has moved on is refused.
+    #[arg(long, value_name = "N", requires = "yes")]
+    pub revision: Option<u64>,
     #[command(flatten)]
     pub graph: GraphArgs,
 }
