@@ -1862,9 +1862,13 @@ fn graph_backup_and_restore_carry_the_whole_folder() {
     up(&b);
     down(&b);
     let b_out = |args: &[&str]| b.json(args);
-    assert_eq!(
-        b_out(&["graph", "restore", &out_s, "--as", "other", "--json"]).0,
-        3
+    // --as needs an engine to make the copy; none is found here (the test
+    // HOME has none on PATH): refused before anything is placed.
+    let (c, v) = b_out(&["graph", "restore", &out_s, "--as", "other", "--json"]);
+    assert_eq!(c, 1, "{v}");
+    assert!(
+        !b.sophia_home().join("graphs/trip").exists()
+            && !b.sophia_home().join("graphs/other").exists()
     );
     assert_eq!(
         b_out(&[
@@ -2217,4 +2221,169 @@ fn graph_backup_while_the_engine_runs_restores_whole() {
     );
     assert_eq!(r["content"].as_str().unwrap().trim(), "Note 999.");
     assert_eq!(b.json(&["down", "--json"]).0, 0);
+}
+
+/// `graph restore --as <new>` while the archive's own id is free in the
+/// home: every note, the restore point (and restoring to it works) and the
+/// graph's creation time arrive under the new id, the original id is not
+/// left behind, and the engine started for the copy is stopped again.
+/// While the archive's own id is taken: exit 3 and nothing changes. Skips on
+/// an engine whose duplicate_graph keeps no restore points.
+#[test]
+fn graph_restore_as_a_new_id() {
+    let Some(bin) = gardend("graph_restore_as_a_new_id") else {
+        return;
+    };
+    let bin_s = bin.display().to_string();
+    let a = UserHome::new("as-a");
+    let b = UserHome::new("as-b");
+    let eng = || engine_args(&bin_s, free_port());
+    let call = |u: &UserHome, tool: &str, args: Value| -> Value {
+        let (c, v) = run_json(u, &["call", tool, &args.to_string(), "--json"], &[]);
+        assert_eq!(c, 0, "{tool}: {v}");
+        v["structuredContent"].clone()
+    };
+    assert_eq!(run_json(&a, &["up", "--json"], &eng()).0, 0);
+    call(
+        &a,
+        "create_graph",
+        json!({"graph_id": "trip", "title": "Trip"}),
+    );
+    for i in 1..=3 {
+        call(
+            &a,
+            "write_document",
+            json!({"graphId": "trip", "documentId": format!("n{i}"), "title": format!("n{i}"), "content": format!("Note {i}."), "format": "markdown"}),
+        );
+    }
+    call(
+        &a,
+        "create_restore_point",
+        json!({"graphId": "trip", "label": "before"}),
+    );
+    let created = call(&a, "list_graphs", json!({}))["graphs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["graph_id"] == "trip")
+        .unwrap()["created_at"]
+        .clone();
+    assert_eq!(a.json(&["down", "--json"]).0, 0);
+    let out = a.0.join("trip.tar.gz");
+    let out_s = out.display().to_string();
+    assert_eq!(
+        run_json(
+            &a,
+            &["graph", "backup", "trip", "--out", &out_s, "--json"],
+            &["--garden-bin".into(), bin_s.clone()]
+        )
+        .0,
+        0
+    );
+
+    assert_eq!(run_json(&b, &["up", "--json"], &eng()).0, 0);
+    assert_eq!(b.json(&["down", "--json"]).0, 0);
+    let ga = ["--garden-bin".to_string(), bin_s.clone()];
+    let (c, v) = run_json(
+        &b,
+        &["graph", "restore", &out_s, "--as", "journey", "--json"],
+        &ga,
+    );
+    assert_eq!(c, 0, "{v}");
+    if v["restorePointCount"] == 0 {
+        let _ = writeln!(
+            std::io::stderr(),
+            "SKIPPED: this engine's duplicate_graph keeps no restore points"
+        );
+        return;
+    }
+    assert!(
+        sophia_home::live_record(&b.sophia_home()).is_none(),
+        "the engine is stopped again"
+    );
+    let graphs = b.sophia_home().join("graphs");
+    assert!(!graphs.join("trip").exists() && graphs.join("journey").exists());
+    assert_eq!(run_json(&b, &["up", "--json"], &eng()).0, 0);
+    for i in 1..=3 {
+        let r = call(
+            &b,
+            "read_document",
+            json!({"graphId": "journey", "documentId": format!("n{i}"), "format": "markdown"}),
+        );
+        assert_eq!(r["content"].as_str().unwrap().trim(), format!("Note {i}."));
+    }
+    let g = call(&b, "list_graphs", json!({}));
+    assert_eq!(
+        g["graphs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["graph_id"] == "journey")
+            .unwrap()["created_at"],
+        created
+    );
+    let rps = call(&b, "list_restore_points", json!({"graphId": "journey"}));
+    let rp = rps["restorePoints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["label"] == "before")
+        .unwrap()["restorePointId"]
+        .clone();
+    let op = call(
+        &b,
+        "restore_to_restore_point",
+        json!({"graphId": "journey", "restorePointId": rp}),
+    )["operationId"]
+        .clone();
+    let mut phase = Value::Null;
+    for _ in 0..100 {
+        phase = call(
+            &b,
+            "get_restore_operation",
+            json!({"graphId": "journey", "operationId": op}),
+        )["phase"]
+            .clone();
+        if phase == "succeeded" || phase == "failed" {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(phase, "succeeded");
+    assert_eq!(b.json(&["down", "--json"]).0, 0);
+
+    // The archive's own id taken here: exit 3, nothing changes.
+    assert_eq!(
+        run_json(&b, &["graph", "restore", &out_s, "--json"], &ga).0,
+        0
+    );
+    let snapshot = |d: &Path| -> Vec<(PathBuf, Vec<u8>)> {
+        let mut all = Vec::new();
+        let mut stack = vec![d.to_path_buf()];
+        while let Some(p) = stack.pop() {
+            for e in std::fs::read_dir(&p).unwrap() {
+                let e = e.unwrap();
+                if e.file_type().unwrap().is_dir() {
+                    stack.push(e.path());
+                } else {
+                    all.push((e.path(), std::fs::read(e.path()).unwrap()));
+                }
+            }
+        }
+        all.sort();
+        all
+    };
+    let before = snapshot(&graphs);
+    let (c, v) = run_json(
+        &b,
+        &["graph", "restore", &out_s, "--as", "other", "--json"],
+        &ga,
+    );
+    assert_eq!(c, 3, "{v}");
+    assert!(
+        v["error"].as_str().unwrap().contains("nothing changed"),
+        "{v}"
+    );
+    assert_eq!(snapshot(&graphs), before);
+    assert!(!graphs.join("other").exists());
 }

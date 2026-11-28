@@ -31,11 +31,13 @@
 //! graph, write atomically (a temporary file or a staging folder, then a
 //! rename), and print the archive's sha256.
 //!
-//! `restore --as <id>` is not offered (exit 3): a graph's id is written into
-//! its files (RDF named graphs `urn:mnemosyne:local:graph:<id>:...`, the
-//! workspace, document trees, restore points), and a renamed copy is a mix
-//! of two ids. The engine's `duplicate_graph` rewrites them (and drops
-//! restore points); restore under the archive's id, then duplicate.
+//! `restore --as <id>`: a graph's id is written into its files (RDF named
+//! graphs `urn:mnemosyne:local:graph:<id>:...`, the workspace, document
+//! trees, restore points), so a folder is never renamed; the engine's
+//! `duplicate_graph` rewrites them. While the archive's own id is free in
+//! the home: place it under that id, duplicate it as the new id (restore
+//! points and `createdAt` kept), purge the placed original. While that id
+//! is taken: refused (exit 3) until the engine can copy from a folder.
 
 use std::fs;
 use std::io::{Read, Write};
@@ -376,17 +378,158 @@ fn safe(p: &Path) -> bool {
 }
 
 /// `sophia graph restore <file>`.
-pub fn restore(a: &super::GraphRestoreArgs) -> anyhow::Result<Outcome> {
-    if let Some(new) = &a.as_graph {
-        return Err(Coded::new(
-            EXIT_NOT_OFFERED,
-            format!(
-                "--as {new} is not offered: a graph's id is written into its files (its RDF named graphs, workspace, document trees and restore points), so a folder placed under another id is a mix of two graphs. Restore it under its own id, then copy it with the engine: sophia call duplicate_graph '{{\"source_graph_id\":\"<id>\",\"new_graph_id\":\"{new}\"}}' (that copy keeps documents, history, folders and artifacts, and drops restore points)"
-            ),
-        )
-        .into());
-    }
+/// What `place` put where.
+struct Placed {
+    id: String,
+    files: usize,
+    sha: String,
+    format: Option<u64>,
+    manifest: Value,
+}
+
+/// `sophia graph restore <file> [--as <id>]`.
+pub async fn restore(a: &super::GraphRestoreArgs) -> anyhow::Result<Outcome> {
     let home = local_home(&a.door, "restore")?;
+    let p = place(a, &home)?;
+    let Some(new) = a.as_graph.as_deref() else {
+        return Ok(Outcome::ok(
+            json!({"graph": p.id, "home": home.display().to_string(), "file": a.file.display().to_string(),
+                   "sha256": p.sha, "files": p.files, "storageFormat": p.format,
+                   "from": p.manifest["engine"], "backedUpAt": p.manifest["backedUpAt"]}),
+            format!(
+                "Restored the graph {} ({} files) into {}; `sophia up` serves it.\nsha256 {}",
+                p.id,
+                p.files,
+                home.display(),
+                p.sha
+            ),
+        ));
+    };
+    rename_through_engine(a, &home, &p, new).await
+}
+
+/// The route for `--as` while the archive's own id is free in this home:
+/// the folder is placed under its own id (done by `place`), the engine
+/// copies it (`duplicate_graph`, keeping restore points and `createdAt`),
+/// and the placed original is purged. The engine is started for this and
+/// stopped again. The other case (the archive's id is taken here) needs
+/// an engine copy whose source is a folder: `RenameRoute::FromFolder`,
+/// refused in `place` until the engine offers it.
+async fn rename_through_engine(
+    a: &super::GraphRestoreArgs,
+    home: &Path,
+    p: &Placed,
+    new: &str,
+) -> anyhow::Result<Outcome> {
+    let id = &p.id;
+    let left = |what: &str| {
+        format!(
+            "{what}. What is left in {}: the archive's graph under its own id {id} (graphs/{id}); remove it with `sophia call manage_graph '{{\"graph_id\":\"{id}\",\"action\":\"delete\",\"hard\":true}}'` or keep it",
+            home.display()
+        )
+    };
+    let dir = doors::config_dir_for_process()?;
+    let mut d = doors::resolve(Some("local"), &sophia_home::process_env, &dir)?;
+    d.stored_token = None;
+    let c = match doors::connect(d, &a.door.engine, home).await {
+        Ok(c) => c,
+        Err(e) => bail!(left(&format!(
+            "the engine did not start to copy it as {new} ({e:#})"
+        ))),
+    };
+    // Graph-to-graph tools take the engine's unbound address (`/mcp`): a
+    // graph's own address refuses a call that reaches another graph.
+    let engine = c.direct()?;
+    let call = |name: &'static str, args: Value| {
+        let engine = &engine;
+        async move {
+            let r = engine
+                .call_tool(json!({"name": name, "arguments": args}))
+                .await
+                .with_context(|| format!("tool {name}"))?;
+            if r["isError"] == json!(true) {
+                bail!(
+                    "{name} failed: {}",
+                    r["content"][0]["text"].as_str().unwrap_or("")
+                );
+            }
+            anyhow::Ok(r)
+        }
+    };
+    let dup = call(
+        "duplicate_graph",
+        json!({"source_graph_id": id, "new_graph_id": new, "preserveCreatedAt": true, "preserve_created_at": true}),
+    )
+    .await;
+    let dup = match dup {
+        Ok(r) => r["structuredContent"].clone(),
+        Err(e) => {
+            stop_engine(home).await;
+            bail!(left(&format!(
+                "the engine could not copy {id} as {new} ({e:#}); no graph {new} was made"
+            )));
+        }
+    };
+    let purge = call(
+        "manage_graph",
+        json!({"graph_id": id, "action": "delete", "hard": true}),
+    )
+    .await;
+    let stopped = stop_engine(home).await;
+    if let Err(e) = purge {
+        bail!(
+            "restored as {new} (with {} restore point(s)), but the placed original {id} could not be removed ({e:#}): both are in {} now; remove {id} with `sophia call manage_graph '{{\"graph_id\":\"{id}\",\"action\":\"delete\",\"hard\":true}}'`",
+            dup["restorePointCount"],
+            home.display()
+        );
+    }
+    Ok(Outcome::ok(
+        json!({"graph": new, "from": id, "home": home.display().to_string(), "file": a.file.display().to_string(),
+               "sha256": p.sha, "files": p.files, "storageFormat": p.format,
+               "route": "placed under its own id, duplicate_graph (restore points and createdAt kept), original purged",
+               "restorePointCount": dup["restorePointCount"], "createdAt": dup["createdAt"],
+               "documentCount": dup["documentCount"], "engineStoppedAgain": stopped,
+               "backedUpAt": p.manifest["backedUpAt"]}),
+        format!(
+            "Restored the graph {id} as {new} into {} ({} documents, {} restore point(s), created {}); `sophia up` serves it.\nsha256 {}",
+            home.display(),
+            dup["documentCount"],
+            dup["restorePointCount"],
+            dup["createdAt"]
+                .as_str()
+                .and_then(|t| t.parse::<i64>().ok())
+                .map(super::history::rfc3339)
+                .unwrap_or_else(|| dup["createdAt"].to_string()),
+            p.sha
+        ),
+    ))
+}
+
+/// Stop this home's engine (started for the copy); true when it stopped.
+async fn stop_engine(home: &Path) -> bool {
+    match sophia_home::live_record(home) {
+        Some(r) => matches!(
+            super::down::stop(home, &r).await,
+            Ok(super::down::Stop::Stopped(_))
+        ),
+        None => true,
+    }
+}
+
+/// How a restore under another id gets there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RenameRoute {
+    /// The archive's own id is free here: place, duplicate, purge.
+    ViaOwnId,
+    /// The archive's own id is taken here: the engine must copy from a
+    /// folder (not offered yet: refused).
+    FromFolder,
+}
+
+/// Place the archive's folder under its own id (checked, atomic).
+fn place(a: &super::GraphRestoreArgs, home: &Path) -> anyhow::Result<Placed> {
+    let home = home.to_path_buf();
+
     let bytes = fs::read(&a.file).with_context(|| format!("reading {}", a.file.display()))?;
     let sha = hex(&Sha256::digest(&bytes));
     let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(&bytes[..]));
@@ -439,6 +582,36 @@ pub fn restore(a: &super::GraphRestoreArgs) -> anyhow::Result<Outcome> {
     }
     let graphs = home.join("graphs");
     let target = graphs.join(&id);
+    if let Some(new) = a.as_graph.as_deref() {
+        if !valid_id(new) {
+            bail!("--as {new:?} is not a graph id");
+        }
+        if new == id {
+            bail!("--as {new} is the archive's own id: drop --as");
+        }
+        if graphs.join(new).exists() {
+            bail!("{} already has a graph {new} (graphs/{new} exists, perhaps as a deleted tombstone): nothing restored", home.display());
+        }
+        let route = if target.exists() {
+            RenameRoute::FromFolder
+        } else {
+            RenameRoute::ViaOwnId
+        };
+        if route == RenameRoute::ViaOwnId
+            && crate::backend::local::locate_gardend(a.door.engine.garden_bin.as_deref()).is_none()
+        {
+            bail!("--as {new}: the engine copies the graph to its new id, and no gardend was found (pass --garden-bin, or run `sophia up` once to fetch one); nothing restored");
+        }
+        if route == RenameRoute::FromFolder {
+            return Err(Coded::new(
+                EXIT_NOT_OFFERED,
+                format!(
+                    "--as {new}: this home already has a graph {id}, the archive's own id, and the engine cannot yet copy a graph from a folder; nothing changed. What works today: restore it as {new} in a home where {id} is free (`sophia graph restore <file> --as {new} --profile-dir <another home>`), or restore it there under its own id"
+                ),
+            )
+            .into());
+        }
+    }
     if target.exists() {
         bail!("{} already has a graph {id} (graphs/{id} exists, perhaps as a deleted tombstone): nothing restored. Restoring over a graph is not offered", home.display());
     }
@@ -523,15 +696,13 @@ pub fn restore(a: &super::GraphRestoreArgs) -> anyhow::Result<Outcome> {
     // locks, is not empty and stays).
     let _ = fs::remove_dir(home.join(".graph-staging"));
     let n = result?;
-    Ok(Outcome::ok(
-        json!({"graph": id, "home": home.display().to_string(), "file": a.file.display().to_string(),
-               "sha256": sha, "files": n, "storageFormat": theirs,
-               "from": manifest["engine"], "backedUpAt": manifest["backedUpAt"]}),
-        format!(
-            "Restored the graph {id} ({n} files) into {}; `sophia up` serves it.\nsha256 {sha}",
-            home.display()
-        ),
-    ))
+    Ok(Placed {
+        id,
+        files: n,
+        sha,
+        format: theirs,
+        manifest,
+    })
 }
 
 #[cfg(test)]

@@ -398,7 +398,9 @@ pub struct GraphBackupArgs {
 pub struct GraphRestoreArgs {
     /// An archive `sophia graph backup` wrote.
     pub file: PathBuf,
-    /// Not offered (exit 3): a graph's id is written into its files.
+    /// Restore it under this id instead: the engine copies it (restore
+    /// points and creation time kept). Exit 3 while the archive's own id is
+    /// taken in this home.
     #[arg(long = "as", value_name = "GRAPH")]
     pub as_graph: Option<String>,
     #[command(flatten)]
@@ -977,7 +979,7 @@ async fn run_verb(verb: Verb) -> anyhow::Result<Outcome> {
         .into()),
         Verb::Graph(GraphVerb::Import(a)) => travel::import(&a).await,
         Verb::Graph(GraphVerb::Backup(a)) => backup::backup(&a).await,
-        Verb::Graph(GraphVerb::Restore(a)) => backup::restore(&a),
+        Verb::Graph(GraphVerb::Restore(a)) => backup::restore(&a).await,
         Verb::Graph(g) => graph::run(&g).await,
         Verb::Commands(_) => {
             let m = manifest::manifest();
