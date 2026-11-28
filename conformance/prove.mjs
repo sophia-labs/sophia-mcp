@@ -35,6 +35,7 @@ import { runFresh } from './fresh/suite.mjs';
 import { runCommands } from './commands/suite.mjs';
 import { runTravel } from './travel/suite.mjs';
 import { runVerbs } from './verbs/suite.mjs';
+import { runRideHost } from './ride/host.mjs';
 import { Engine } from './lib/engine.mjs';
 import { brief, callTool } from './lib/mcp-http.mjs';
 import { cleanEnv, describeProc, freePort, listProcs, makeRoot, procsUnder, reap, run, sleep } from './lib/proc.mjs';
@@ -42,7 +43,7 @@ import { Suite, isRed, parseArgs, printMatrix } from './lib/runner.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const a = parseArgs(process.argv.slice(2));
-const usage = 'usage: node conformance/prove.mjs --engine <gardend> --mcp <sophia-mcp> [--sophia <sophia>] [--target laptop] [--only home,engine,door,cli] [--door-target auto|bare,adapter,native] [--vehicle <vehicle>] [--engine-archive-dir <dir>] [--network] [--json out.jsonl] [--keep] [--verbose] [--allow-known-red | --allow-open-red]';
+const usage = 'usage: node conformance/prove.mjs --engine <gardend> --mcp <sophia-mcp> [--sophia <sophia>] [--target laptop] [--only home,engine,door,cli] [--door-target auto|bare,adapter,native] [--vehicle <vehicle>] [--engine-archive-dir <dir>] [--ride-suite-dir <vehicle>/conformance/ride-host] [--network] [--json out.jsonl] [--keep] [--verbose] [--allow-known-red | --allow-open-red] [--serial | --jobs <n>]';
 if (!a.engine || !a.mcp) { console.error(usage); process.exit(2); }
 const target = a.target || 'laptop';
 if (target !== 'laptop') { console.error(`--target ${target}: only the laptop target can run here (cf-local and cf-real need a deployment)`); process.exit(2); }
@@ -50,10 +51,11 @@ const engine = path.resolve(a.engine), mcp = path.resolve(a.mcp);
 const sophia = a.sophia ? path.resolve(a.sophia) : undefined;
 const vehicle = a.vehicle ? path.resolve(a.vehicle) : undefined;
 const archiveDir = a['engine-archive-dir'] ? path.resolve(a['engine-archive-dir']) : undefined;
+const rideSuiteDir = a['ride-suite-dir'] ? path.resolve(a['ride-suite-dir']) : undefined;
 const allowKnownRed = Boolean(a['allow-known-red']);
 const allowOpenRed = Boolean(a['allow-open-red']);
 for (const f of [engine, mcp]) if (!fs.existsSync(f)) { console.error(`not found: ${f}`); process.exit(2); }
-const only = new Set(String(a.only || 'home,engine,door,cli,ride,web,fresh,travel,verbs,commands').split(','));
+const only = new Set(String(a.only || 'home,engine,door,cli,ride,ride-host,web,fresh,travel,verbs,commands').split(','));
 const root = makeRoot('sophia-prove-');
 const t00 = Date.now();
 
@@ -72,33 +74,20 @@ console.log(`vehicle ${vehicle || '(none given)'}`);
 console.log(`archive ${archiveDir || '(none given)'}`);
 console.log(`root    ${root}\n`);
 
-const suites = [];
+// Each suite is a task with its own temporary root (and so its own homes and
+// ports). Independent tasks run concurrently (--jobs, default 4; --serial for
+// one at a time); their rows are printed in this fixed order whatever order
+// they finish in. The commands suite runs last, on everyone's rows.
 const timings = [];
-const timed = async (label, fn) => { const t0 = Date.now(); const s = await fn(); timings.push([label, Date.now() - t0]); return s; };
 const notes = [];
-
-if (only.has('home')) {
-  const home = await timed('home', () => runHome({ engine, mcp, sophia, root: path.join(root, 'home') }));
-  if (home.leftovers.length) notes.push(`home suite reaped at its end: ${home.leftovers.join('; ')}`);
-  suites.push(home);
-}
-if (only.has('engine')) suites.push(await timed('engine', () => runEngine({ engine, root: path.join(root, 'engine') })));
-if (only.has('cli')) suites.push(await timed('cli', () => runCli({ engine, sophia, root: path.join(root, 'cli') })));
-if (only.has('ride')) suites.push(await timed('ride', () => runRide({ engine, sophia, vehicle, root: path.join(root, 'ride') })));
-if (only.has('web')) suites.push(await timed('web', () => runWeb({ archiveDir, sophia, root: path.join(root, 'web') })));
-if (only.has('travel')) suites.push(await timed('travel', () => runTravel({ engine, sophia, root: path.join(root, 'travel') })));
-if (only.has('verbs')) suites.push(await timed('verbs', () => runVerbs({ engine, sophia, root: path.join(root, 'verbs') })));
-if (only.has('fresh')) {
-  const f = await timed('fresh', () => runFresh({ sophia, mcp, engine, network: Boolean(a.network), root: path.join(root, 'fresh') }));
-  if (f.mode) notes.push(`fresh: ${f.mode}` + (f.firstGraphSeconds ? `; install start to first graph ${f.firstGraphSeconds.toFixed(1)} s` : ''));
-  suites.push(f);
-}
-
 let laptopDoor;
-if (only.has('door')) {
+const jobs = a.serial ? 1 : Math.max(1, Number(a.jobs || 4));
+
+async function doorTask() {
+  const out = [];
   const droot = path.join(root, 'door');
   const setup = new Suite('door-setup', { tags: ['harness'] });
-  const eng = new Engine({ bin: engine, root: droot, home: path.join(droot, 'home'), profile: path.join(droot, 'profile'), name: 'engine' });
+  const eng = new Engine({ bin: engine, root: droot, home: path.join(droot, 'home'), profile: path.join(droot, 'profile'), name: 'engine', envExtra: { GARDEN_SERVICES_DIR: path.join(here, 'door', 'fixtures', 'services') } });
   let viewer, editor, native = false;
   await setup.scenario('setup', async (t) => {
     await t.check('engine-starts', {}, async () => { await eng.start(); return `port ${eng.port} in ${eng.startMs} ms`; });
@@ -114,7 +103,7 @@ if (only.has('door')) {
     });
     try { native = (await fetch(`${eng.base}/me/capabilities`, { headers: { authorization: `Bearer ${eng.key}` }, signal: AbortSignal.timeout(5000) })).status === 200; } catch {}
   });
-  if (setup.records.some(isRed)) suites.push(setup);
+  if (setup.records.some(isRed)) out.push(setup);
   else {
     const want = String(a['door-target'] || 'auto');
     const targets = new Set(want === 'auto' ? (native ? ['native'] : ['bare', 'adapter']) : want.split(','));
@@ -125,11 +114,11 @@ if (only.has('door')) {
       editor: { token: editor.token, as: 'a `member` grant token' },
       viewer: { token: viewer.token, as: 'a `read-only` grant token' },
     };
-    const common = { owner: 'user:owner', graph: 'door-probe', otherGraph: 'door-other', roles, hooks, mcp, sophia, root: droot };
+    const common = { owner: 'user:owner', graph: 'door-probe', otherGraph: 'door-other', roles, hooks, mcp, sophia, root: droot, service: 'echo' };
     for (const name of ['native', 'bare']) {
       if (!targets.has(name)) continue;
       const s = await timed(`door[${name}]`, () => runDoor({ ...common, name: `door[${name}]`, base: eng.base }));
-      suites.push(s);
+      out.push(s);
       if (name === 'native') laptopDoor = s;
     }
     if (targets.has('adapter')) {
@@ -139,16 +128,45 @@ if (only.has('door')) {
       fs.closeSync(log);
       const base = `http://127.0.0.1:${port}`;
       for (let i = 0; i < 100; i++) { try { if ((await fetch(`${base}/__log`)).ok) break; } catch {} await sleep(50); }
-      suites.push(await timed('door[adapter]', () => runDoor({ ...common, name: 'door[adapter]', base })));
+      out.push(await timed('door[adapter]', () => runDoor({ ...common, name: 'door[adapter]', base })));
       adapter.kill('SIGTERM');
     }
-    notes.push(`door roles: ${suites.find((s) => s.roles)?.roles}`);
+    notes.push(`door roles: ${out.find((s) => s.roles)?.roles}`);
   }
   await eng.stop();
+  return out;
 }
 
+const timed = async (label, fn) => { const t0 = Date.now(); const s = await fn(); timings.push([label, Date.now() - t0]); return s; };
+const tasks = [
+  ['home', async () => { const s = await runHome({ engine, mcp, sophia, root: path.join(root, 'home') }); if (s.leftovers.length) notes.push(`home suite reaped at its end: ${s.leftovers.join('; ')}`); return [s]; }],
+  ['engine', async () => [await runEngine({ engine, root: path.join(root, 'engine') })]],
+  ['cli', async () => [await runCli({ engine, sophia, root: path.join(root, 'cli') })]],
+  ['ride', async () => [await runRide({ engine, sophia, vehicle, root: path.join(root, 'ride') })]],
+  ['ride-host', async () => [await runRideHost({ dir: rideSuiteDir, root: path.join(root, 'ride-host') })]],
+  ['web', async () => [await runWeb({ archiveDir, sophia, root: path.join(root, 'web') })]],
+  ['travel', async () => [await runTravel({ engine, sophia, root: path.join(root, 'travel') })]],
+  ['verbs', async () => [await runVerbs({ engine, sophia, root: path.join(root, 'verbs') })]],
+  ['fresh', async () => { const f = await runFresh({ sophia, mcp, engine, network: Boolean(a.network), root: path.join(root, 'fresh') }); if (f.mode) notes.push(`fresh: ${f.mode}` + (f.firstGraphSeconds ? `; install start to first graph ${f.firstGraphSeconds.toFixed(1)} s` : '')); return [f]; }],
+  ['door', doorTask],
+].filter(([name]) => only.has(name));
+
+const slots = new Array(tasks.length);
+let next = 0;
+const tWall = Date.now();
+await Promise.all(Array.from({ length: Math.min(jobs, tasks.length) }, async () => {
+  while (next < tasks.length) {
+    const i = next++;
+    const [name, fn] = tasks[i];
+    const t0 = Date.now();
+    slots[i] = await fn();
+    if (name !== 'door') timings.push([name, Date.now() - t0]); else timings.push(['door (all targets)', Date.now() - t0]);
+  }
+}));
+const suites = slots.flat();
 // Last: the commands manifest, checked against this run's own rows.
 if (only.has('commands')) suites.push(await timed('commands', () => runCommands({ sophia, records: suites.flatMap((x) => x.sorted()), doorSuite: laptopDoor?.name, root: path.join(root, 'commands') })));
+const wallMs = Date.now() - tWall;
 
 // No process may outlive the run.
 const left = await reap(root);
@@ -170,7 +188,9 @@ const records = suites.flatMap((s) => s.sorted());
 const known = JSON.parse(fs.readFileSync(path.join(here, 'known.json'), 'utf8')).labels;
 for (const r of records) if (r.known) r.knownStatus = known[r.known]?.status || 'unregistered';
 printMatrix(records);
-console.log(timings.map(([l, ms]) => `${l} ${(ms / 1000).toFixed(1)} s`).join(' · ') + ` · total ${((Date.now() - t00) / 1000).toFixed(1)} s`);
+const order = (l) => { const i = tasks.findIndex(([n]) => l === n || l.startsWith(`${n}[`) || l.startsWith(`${n} `)); return i < 0 ? 99 : i; };
+timings.sort((x, y) => order(x[0]) - order(y[0]));
+console.log(timings.map(([l, ms]) => `${l} ${(ms / 1000).toFixed(1)} s`).join(' · ') + ` · suites wall ${(wallMs / 1000).toFixed(1)} s (${jobs === 1 ? 'serial' : `${jobs} at a time`}) · total ${((Date.now() - t00) / 1000).toFixed(1)} s`);
 for (const n of notes) console.log(n);
 
 // ---- demonstrations
@@ -214,7 +234,7 @@ for (const r of demoRows) {
 if (a.json) {
   const lines = records.map((r) => JSON.stringify(r));
   for (const r of demoRows) lines.push(JSON.stringify({ type: 'demonstration', ...r }));
-  lines.push(JSON.stringify({ type: 'summary', target, engine, mcp, sophia: sophia || null, at: new Date().toISOString(), timings: Object.fromEntries(timings), red: records.filter(isRed).length, harnessErrors: records.filter((r) => r.result === 'error').length, total: records.length }));
+  lines.push(JSON.stringify({ type: 'summary', target, engine, mcp, sophia: sophia || null, at: new Date().toISOString(), timings: Object.fromEntries(timings), wallMs, jobs, red: records.filter(isRed).length, harnessErrors: records.filter((r) => r.result === 'error').length, total: records.length }));
   fs.writeFileSync(a.json, lines.join('\n') + '\n');
 }
 if (!a.keep) fs.rmSync(root, { recursive: true, force: true });

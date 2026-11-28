@@ -1,0 +1,11 @@
+{
+	"serviceId": "echo",
+	"displayName": "Conformance echo",
+	"command": "node",
+	"args": ["main.mjs"],
+	"workingDir": ".",
+	"healthPath": "/health",
+	"proxyMount": "/services/echo",
+	"autostart": true,
+	"env": []
+}

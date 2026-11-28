@@ -302,6 +302,73 @@ export async function runDoor(o) {
       ensure(status === 200 && j && typeof j === 'object', `GET /me/capabilities: HTTP ${status} ${body.slice(0, 100)}`);
     });
 
+    // A prefixed REST route that names another graph stays 404.
+    await t.check('prefixed-rest-naming-another-graph-is-404', { known: 'D4' }, async () => {
+      ensure(ownerWrote && o.otherGraph, 'cannot judge: needs the owner path and --other-graph');
+      const other = o.otherGraph;
+      const w = await callTool(`${base}/o/${enc(owner)}/g/${enc(other)}/mcp`, 'write_document', { [docArg]: docId, title: 'other', content: `${marker}-other` }, own);
+      ensure(w.ok, `setup: the same document id in ${other}: ${brief(w)}`);
+      const get = async (g) => { const r = await fetch(`${prefix}/documents/${enc(g)}/${enc(docId)}`, { headers: { authorization: `Bearer ${own.token}` } }); await r.text(); return r.status; };
+      const [sameG, otherG] = [await get(graph), await get(other)];
+      ensure(sameG === 200, `GET <prefix ${graph}>/documents/${graph}/<doc>: ${sameG}`);
+      ensure(otherG === 404, `GET <prefix ${graph}>/documents/${other}/<doc>: ${otherG} (the document exists in ${other})`);
+      return `same graph ${sameG}, another graph ${otherG}`;
+    });
+
+    // Local services under the door, through a stand-in service (fixtures/services/echo).
+    const svc = o.service;
+    const noSvc = 'no stand-in service registered (prove.mjs starts the engine with GARDEN_SERVICES_DIR=door/fixtures/services)';
+    const sget = async (url, opts = {}) => {
+      const t0 = Date.now();
+      try {
+        const r = await fetch(url, { headers: { authorization: `Bearer ${own.token}` }, signal: AbortSignal.timeout(20000), ...opts });
+        const text = await r.text(); let j; try { j = JSON.parse(text); } catch {}
+        return { status: r.status, text, j, ms: Date.now() - t0, type: r.headers.get('content-type') || '' };
+      } catch (e) { return { status: 0, text: String(e.message), ms: Date.now() - t0, type: '' }; }
+    };
+    await t.check('door-service-path-same-status-as-bare', { known: 'door-services' }, async () => {
+      if (!svc) skip(noSvc);
+      // The engine starts the service at boot; wait (up to 15 s) until the bare path answers.
+      for (let i = 0; i < 150 && (await sget(`${base}/services/${svc}/g/${enc(graph)}/ping`)).status !== 200; i++) await new Promise((r) => setTimeout(r, 100));
+      const bare = await sget(`${base}/services/${svc}/g/${enc(graph)}/ping`);
+      const door = await sget(`${prefix}/services/${svc}/g/${enc(graph)}/ping`);
+      ensure(bare.status === door.status, `through the door ${door.status} ${door.text.slice(0, 100)}; bare ${bare.status} ${bare.text.slice(0, 100)}`);
+      ensure(door.status === 200 && door.j?.graphId === graph, `the service saw ${door.text.slice(0, 120)}`);
+      return `both ${door.status}; the service saw path ${door.j.path}, graph ${door.j.graphId}, role ${door.j.graphRole}`;
+    });
+    await t.check('door-service-path-naming-another-graph-403', { known: 'door-services' }, async () => {
+      if (!svc) skip(noSvc);
+      const r = await sget(`${prefix}/services/${svc}/g/${enc(o.otherGraph || `${graph}-other`)}/ping`);
+      ensure(r.status === 403 && /this address is bound to the graph/.test(r.j?.error || ''), `${r.status} ${r.text.slice(0, 140)}`);
+    });
+    await t.check('door-service-path-without-a-graph-403', { known: 'door-services' }, async () => {
+      if (!svc) skip(noSvc);
+      const r = await sget(`${prefix}/services/${svc}/sessions`);
+      ensure(r.status === 403 && /must name it/.test(r.j?.error || ''), `${r.status} ${r.text.slice(0, 140)}`);
+    });
+    await t.check('door-service-event-stream-arrives-unbuffered', { known: 'door-services' }, async () => {
+      if (!svc) skip(noSvc);
+      const t0 = Date.now();
+      const r = await fetch(`${prefix}/services/${svc}/g/${enc(graph)}/events`, { headers: { authorization: `Bearer ${own.token}`, accept: 'text/event-stream' }, signal: AbortSignal.timeout(20000) });
+      ensure(r.status === 200 && /text\/event-stream/.test(r.headers.get('content-type') || ''), `${r.status} ${r.headers.get('content-type')}`);
+      const at = []; let buf = '';
+      const dec = new TextDecoder();
+      for await (const chunk of r.body) {
+        buf += dec.decode(chunk, { stream: true });
+        let i; while ((i = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, i); buf = buf.slice(i + 1); if (line.startsWith('id:')) at.push(Date.now() - t0); }
+      }
+      ensure(at.length === 3, `${at.length} id: lines`);
+      const spread = at[2] - at[0];
+      ensure(spread >= 200, `the three events arrived within ${spread} ms of each other (sent 150 ms apart): buffered`);
+      return `id: lines at ${at.join(', ')} ms`;
+    });
+    await t.check('door-service-long-poll-waits', { known: 'door-services' }, async () => {
+      if (!svc) skip(noSvc);
+      const r = await sget(`${prefix}/services/${svc}/g/${enc(graph)}/poll?waitMs=800`);
+      ensure(r.status === 200 && r.ms >= 750, `${r.status} after ${r.ms} ms (asked to wait 800): ${r.text.slice(0, 100)}`);
+      return `answered after ${r.ms} ms`;
+    });
+
     await cliDoorGroup(t, o, { base, ctl, graph });
 
     const hostedOnly = 'hosted-only: needs a deployment that idles cells; not faked against a local engine, and not yet implemented';

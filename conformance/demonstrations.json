@@ -230,7 +230,13 @@
         "door/me-capabilities-answers",
         "door/another-graph-under-prefix-refused",
         "door/wrong-owner-gives-404",
-        "ride/ride-through-the-door-address"
+        "ride/ride-through-the-door-address",
+        "door/prefixed-rest-naming-another-graph-is-404",
+        "door/door-service-path-same-status-as-bare",
+        "door/door-service-path-naming-another-graph-403",
+        "door/door-service-path-without-a-graph-403",
+        "door/door-service-event-stream-arrives-unbuffered",
+        "door/door-service-long-poll-waits"
       ],
       "cf-local": [
         "door/catalogue-lists-graphs",
@@ -245,7 +251,13 @@
         "door/workspace-socket-syncs",
         "door/me-capabilities-answers",
         "door/another-graph-under-prefix-refused",
-        "door/wrong-owner-gives-404"
+        "door/wrong-owner-gives-404",
+        "door/prefixed-rest-naming-another-graph-is-404",
+        "door/door-service-path-same-status-as-bare",
+        "door/door-service-path-naming-another-graph-403",
+        "door/door-service-path-without-a-graph-403",
+        "door/door-service-event-stream-arrives-unbuffered",
+        "door/door-service-long-poll-waits"
       ],
       "cf-real": [
         "door/catalogue-lists-graphs",
@@ -260,11 +272,18 @@
         "door/workspace-socket-syncs",
         "door/me-capabilities-answers",
         "door/another-graph-under-prefix-refused",
-        "door/wrong-owner-gives-404"
+        "door/wrong-owner-gives-404",
+        "door/prefixed-rest-naming-another-graph-is-404",
+        "door/door-service-path-same-status-as-bare",
+        "door/door-service-path-naming-another-graph-403",
+        "door/door-service-path-without-a-graph-403",
+        "door/door-service-event-stream-arrives-unbuffered",
+        "door/door-service-long-poll-waits"
       ],
       "notCovered": [
         "reaching it from another machine (that is demonstration 14)",
-        "a real chat through the door: the engine under test has no ride service, so the ride check compares the answers of the two addresses (a session list or a 503), not a conversation"
+        "a real chat through the door: the engine under test has no ride service, so the ride check compares the answers of the two addresses (a session list or a 503), not a conversation",
+        "the local-service rows use a stand-in service (door/fixtures/services/echo); a real service's own protocol under the door is the ride row"
       ]
     },
     {
@@ -277,9 +296,48 @@
     {
       "id": 10,
       "title": "one ride suite on both chat hosts",
-      "laptop": [],
+      "laptop": [
+        "ride-host/a-bad-token-is-refused",
+        "ride-host/an-overlong-client-id-is-refused",
+        "ride-host/create-returns-session-and-id",
+        "ride-host/create-replays-the-same-request-id",
+        "ride-host/request-id-reused-with-another-body-conflicts",
+        "ride-host/create-without-a-graph-is-graph-required",
+        "ride-host/list-shows-the-created-session",
+        "ride-host/another-principal-does-not-list-it",
+        "ride-host/another-principal-cannot-read-it",
+        "ride-host/another-graphs-path-does-not-find-it",
+        "ride-host/a-command-without-the-lease-is-lease-required",
+        "ride-host/claim-then-command-is-accepted",
+        "ride-host/a-command-from-another-client-is-lease-held",
+        "ride-host/a-second-client-of-the-same-principal-takes-over",
+        "ride-host/the-replay-flag-is-where-documented-and-only-there",
+        "ride-host/a-short-lease-expires-and-a-command-then-needs-one",
+        "ride-host/lease-events-carry-the-documented-payloads",
+        "ride-host/events-from-zero-arrive-in-order-with-no-gaps",
+        "ride-host/since-n-replays-nothing-before-n-and-misses-nothing-after",
+        "ride-host/long-poll-returns-at-wait-ms-when-idle",
+        "ride-host/a-long-poll-without-wait-ms-returns-at-once",
+        "ride-host/rename-answers-the-summary",
+        "ride-host/long-poll-returns-early-when-an-event-lands",
+        "ride-host/event-stream-delivers-an-event-sent-after-it-opened",
+        "ride-host/event-stream-resumes-after-last-event-id",
+        "ride-host/a-chime-lands-pending-under-suggest",
+        "ride-host/the-driver-resolves-a-pending-chime",
+        "ride-host/a-chime-is-refused-while-the-room-observes",
+        "ride-host/a-no-model-host-refuses-text-as-model-unavailable",
+        "ride-host/release-frees-the-lease",
+        "ride-host/release-by-a-non-holder-is-lease-not-held",
+        "ride-host/an-unknown-session-is-not-found",
+        "ride-host/delete-removes-the-session"
+      ],
       "cf-local": [],
-      "cf-real": []
+      "cf-real": [],
+      "notCovered": [
+        "the real hosted conversation host is not exercised: the rows run the vehicle repo's ride-host suite against its reference host (built from the protocol document), not the engine's own chat service nor the hosted one",
+        "a model call: the suite sends no text turns (the reference host has no model)",
+        "both hosts in one run: one host at a time; cf-local and cf-real would name the hosted one"
+      ]
     },
     {
       "id": 11,

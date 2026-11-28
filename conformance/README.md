@@ -110,6 +110,20 @@ A check whose owner path does not work reports "cannot judge" instead of passing
 
 `prove.mjs --door-target auto` runs `door[native]` when the engine answers `/me/capabilities`. Otherwise it runs `door[bare]` (the engine at the hosted shapes) and `door[adapter]` (the engine behind `door/fixtures/door-adapter.mjs`). The adapter is a prototype: it carries no WebSocket upgrades and no `/me/capabilities`, and it lets a `graphId` argument override the path.
 
+### local services through the door (door suite)
+
+`prove.mjs` starts the door engine with `GARDEN_SERVICES_DIR=door/fixtures/services`. That directory holds `echo`, a stand-in service with no dependencies. It echoes the forwarded path and the graph headers, streams three events 150 ms apart at `…/events`, and long-polls at `…/poll?waitMs=`.
+
+The rows:
+- `door-service-path-same-status-as-bare`
+- `door-service-path-naming-another-graph-403`: the error says "this address is bound to the graph".
+- `door-service-path-without-a-graph-403`: the error says "must name it".
+- `door-service-event-stream-arrives-unbuffered`: three `id:` lines, at least 200 ms apart from first to last.
+- `door-service-long-poll-waits`
+- `prefixed-rest-naming-another-graph-is-404`: the same document id exists in both graphs; the same graph answers 200 and the other answers 404.
+
+These map into demonstration 8.
+
 ### cli-door group (inside the door suite; needs `--sophia`)
 
 This group runs the claims of `scripts/sophia-door-session.sh` as checks, against the door under test. It uses a fresh HOME with no engine of its own. The door is added by URL, and the editor and viewer credentials are the role tokens.
@@ -230,6 +244,14 @@ Small checks for the verbs no other suite proves:
 - `mcp home`: agrees with `home`.
 - `commands`: the text output names every manifest verb.
 - `skill`: SKILL.md has front matter and names every verb.
+
+## ride-host (`ride/host.mjs`; `--ride-suite-dir <vehicle>/conformance/ride-host`)
+
+This runs the vehicle repo's own ride-host suite (`run.mjs`) against its reference host (`reference-host/serve.mjs`). The host is started on a free port with two tokens and stopped afterwards. The rows are folded into the board unchanged under the suite name `ride-host`, and they map to demonstration 10.
+
+## running time
+
+Each suite has its own temporary root, so its own homes and ports, and `freePort` never hands out the same port twice. `prove.mjs` therefore runs the suites concurrently: `--jobs 4` by default, or `--serial` for one at a time. Rows print in a fixed order whatever order the suites finish in. The commands suite runs last, on everyone's rows. The time line shows each suite, then the suites' wall time and the mode.
 
 ## known-defect labels (`known.json`)
 

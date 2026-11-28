@@ -7,7 +7,9 @@ import { spawn } from 'node:child_process';
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** A port that was free a moment ago (bind 0, read, close). Never 7674. */
+/** A port that was free a moment ago (bind 0, read, close). Never 7674, and
+ * never one this process handed out before (suites run concurrently). */
+const handedOut = new Set();
 export async function freePort() {
   for (;;) {
     const port = await new Promise((resolve, reject) => {
@@ -18,7 +20,7 @@ export async function freePort() {
         s.close(() => resolve(p));
       });
     });
-    if (port !== 7674) return port;
+    if (port !== 7674 && !handedOut.has(port)) { handedOut.add(port); return port; }
   }
 }
 
@@ -60,9 +62,13 @@ export function listProcs() {
 
 /** Live (non-zombie) processes that belong to a test root: argv or HOME under it. */
 export function procsUnder(root) {
+  // `root` must match as a whole path: a sibling such as <run>/ride-host is
+  // not under <run>/ride (suites run concurrently in sibling roots).
+  const inside = (p) => p === root || p.startsWith(root + '/');
   return listProcs().filter((p) =>
     p.state !== 'Z' && p.pid !== process.pid &&
-    (p.cmd.join(' ').includes(root) || p.env.split('\0').some((kv) => kv.startsWith('HOME=' + root))));
+    (p.cmd.some((arg) => inside(arg) || arg.split(/[=:,]/).some(inside)) ||
+      p.env.split('\0').some((kv) => kv.startsWith('HOME=') && inside(kv.slice(5)))));
 }
 
 /** Engine instances under a root: processes of the engine binary whose parent is not one. */
