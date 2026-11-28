@@ -81,6 +81,16 @@
       "status": "fixed",
       "fixedIn": "engine >= 33c8211",
       "what": "the control plane offered no create_graph, so `sophia graph new` through a grammar door could not create (exit 3)"
+    },
+    "create-identity-window": {
+      "status": "fixed",
+      "fixedIn": "engine >= e267925",
+      "what": "a source_push create with a client-minted identity wrote the document before publishing the identity; a read in between made the engine mint its own, and the create then failed for good while the push answered 'accepted'"
+    },
+    "create-resend-wipes": {
+      "status": "fixed",
+      "fixedIn": "engine >= e267925",
+      "what": "every re-send of a stuck create re-ran the create's empty document.write, wiping content written since"
     }
   }
 }

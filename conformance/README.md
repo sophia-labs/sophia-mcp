@@ -295,6 +295,16 @@ The adversarial pass covers:
 
 The verbs suite also runs one MCP exchange (tools/list, then a list_graphs call) through `sophia mcp` and through `sophia-mcp`. Both must give identical answers.
 
+## integrity suite (`integrity/suite.mjs`; `--old-engine` optional)
+
+This suite makes a dozen `source_push` creates with a client-minted identity, reading the blob while each create is in flight. It checks:
+- `create-keeps-the-asked-identity-under-reads`: no read sees a foreign identity, and every push is applied.
+- `acknowledged-create-blob-carries-the-identity`: the blob carries the requested identity afterwards.
+- `resent-acknowledged-create-keeps-content`: a re-send of an acknowledged create keeps content written since.
+- `resent-stuck-create-keeps-content`: a create left stuck by `--old-engine` keeps its content after one re-send on the engine under test. Without `--old-engine` it skips.
+
+The labels are `create-identity-window` and `create-resend-wipes`, both fixed in engine >= e267925. The rows map to demonstration 5.
+
 ## tokens suite (`tokens/suite.mjs`)
 
 This suite runs on its own engine, with the echo stand-in service. It checks the engine's round-5 claims.
