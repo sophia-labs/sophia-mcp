@@ -308,6 +308,10 @@ SPARQL under a bound address (`door-sparql-unbound`, fixed in engine >= b38b22e,
 - `door-sparql-query-scope-cannot-update`: a member token (rdf.query, no rdf.update) can query, its update gets 403, and nothing is written.
 - `door-sparql-token-for-another-graph-refused`: a token limited to another graph gets 403.
 
+A home that moved folders (`backup-carries-source-path`, fixed in engine >= c4bae66):
+- `moved-home-reads-and-writes`: make a profile with two notes, an uploaded original and a restore point, stop the engine, and rename the folder. Reopened, all of them read and a write lands. No RDF literal and no record at rest names the old path; the RDF store's own LOG files are left out of the scan.
+- `old-folder-paths-heal-on-save`: the same profile, written by an older engine (`--ops-old-engine`, else prove.mjs's `--old-engine`) and opened by the engine under test after the move. Reads work, and the saved note's record no longer names the old path. The row's note lists the records that still name it because they were not saved, which is expected: a save rewrites a record.
+
 ## verbs suite (`verbs/suite.mjs`; needs `--sophia`)
 
 Small checks for the verbs no other suite proves:

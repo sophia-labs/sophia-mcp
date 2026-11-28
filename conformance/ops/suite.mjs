@@ -331,6 +331,80 @@ INSERT DATA { GRAPH <urn:mnemosyne:local:graph:${G}:user:rdf> { <${wfUri}> a wf:
     } finally { await e.eng.stop(); }
   });
 
+  // ---- 6. A home that moved folders: everything still reads, writes land, and nothing at rest names the old path.
+  /** Files under dir (store logs aside: the RDF store's own LOG files) that hold needle. */
+  const naming = (dir, needle) => { const out = []; const walk = (d) => { for (const x of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, x.name);
+    if (x.isDirectory()) walk(p); else if (!/store\.oxigraph/.test(p) && fs.readFileSync(p).includes(needle)) out.push(path.relative(dir, p)); } }; if (fs.existsSync(dir)) walk(dir); return out; };
+  /** Build a graph on `bin` in profile A: two notes, an uploaded original, a restore point. Stop, move A to B. */
+  const buildAndMove = async (bin, mroot, name) => {
+    const A = path.join(mroot, 'profile-a'), B = path.join(mroot, 'profile-b');
+    const e = await open(bin, mroot, `${name}-a`, {}, A);
+    const G = 'ops-moved';
+    try {
+      await e.mcp('create_graph', { graph_id: G, title: 'Moved' });
+      await e.mcp('write_document', { graphId: G, document_id: 'doc-one', content: '# One\n\nfirst words' });
+      await e.mcp('write_document', { graphId: G, document_id: 'doc-two', content: 'second words' });
+      const src = path.join(mroot, 'note.txt'); fs.writeFileSync(src, 'an uploaded note with distinctive words');
+      const up = await e.mcp('upload_artifact', { graph_id: G, file_path: src, label: 'note' });
+      const job = up.payload?.job_id;
+      for (let i = 0; i < 50 && job; i++) { const st = await e.mcp('get_job_status', { job_id: job }); if (/succeeded|completed|failed/.test(JSON.stringify(st.payload?.status ?? st.payload))) break; await sleep(200); }
+      await e.mcp('create_restore_point', { graphId: G, label: 'before the move' });
+      await sleep(1500);
+    } finally { await e.eng.stop(); }
+    fs.renameSync(A, B);
+    return { A, B, G };
+  };
+  const reopen = async (bin, mroot, name, B, A, G) => {
+    const e = await open(bin, mroot, `${name}-b`, {}, B);
+    const ws = (await e.mcp('get_workspace', { graphId: G, depth: 3 })).payload;
+    const uploaded = (ws?.documents || []).map((d) => d.documentId ?? d.id).find((id) => !['doc-one', 'doc-two'].includes(id));
+    return {
+      e,
+      one: String((await e.mcp('read_document', { graphId: G, documentId: 'doc-one' })).payload?.content ?? ''),
+      uploaded, upText: uploaded ? JSON.stringify((await e.mcp('read_document', { graphId: G, documentId: uploaded })).payload ?? '') : '',
+      points: ((await e.mcp('list_restore_points', { graphId: G })).payload?.restorePoints || []).length,
+      write: await e.mcp('write_document', { graphId: G, document_id: 'doc-two', content: 'second words, edited after the move' }),
+      two: async () => String((await e.mcp('read_document', { graphId: G, documentId: 'doc-two' })).payload?.content ?? ''),
+      rdf: async () => { const q = await e.mcp('sparql_query', { graphId: G, query: `SELECT ?o WHERE { GRAPH ?g { ?s ?p ?o FILTER(isLiteral(?o) && CONTAINS(STR(?o), ${JSON.stringify(A)})) } } LIMIT 5` }); return q.payload?.rows ?? q.payload; },
+    };
+  };
+  await suite.scenario('moved-home', async (t) => {
+    const mroot = path.join(root, 'moved');
+    await t.check('moved-home-reads-and-writes', { known: 'backup-carries-source-path' }, async () => {
+      const { A, B, G } = await buildAndMove(ctx.engine, mroot, 'moved');
+      const r = await reopen(ctx.engine, mroot, 'moved', B, A, G);
+      try {
+        ensure(r.one.includes('first words'), `doc-one after the move: ${r.one.slice(0, 80)}`);
+        ensure(r.uploaded && /distinctive words/.test(r.upText), `the uploaded original after the move: ${r.uploaded ?? 'no uploaded document'} ${r.upText.slice(0, 80)}`);
+        ensure(r.points > 0, 'no restore point after the move');
+        ensure(!r.write.error && (await r.two()).includes('edited after the move'), `a write after the move: ${r.write.error?.message ?? 'not read back'}`);
+        const rows = await r.rdf();
+        ensure(Array.isArray(rows) && !rows.length, `RDF literals naming the old path: ${JSON.stringify(rows).slice(0, 160)}`);
+        await sleep(1500);
+      } finally { await r.e.eng.stop(); }
+      const files = naming(path.join(B, 'graphs'), A);
+      ensure(!files.length, `files at rest naming the old path: ${files.slice(0, 4).join(', ')}`);
+      return `doc-one, the uploaded original and ${r.points} restore point read; a write landed; no RDF literal or record names the old path`;
+    });
+    await t.check('old-folder-paths-heal-on-save', { known: 'backup-carries-source-path' }, async () => {
+      if (!ctx.oldEngine || !fs.existsSync(ctx.oldEngine)) skip('no --ops-old-engine (an engine before c4bae66) to write the old folder');
+      const hroot = path.join(root, 'heal');
+      const { A, B, G } = await buildAndMove(ctx.oldEngine, hroot, 'heal');
+      const record = path.join(B, 'graphs', G, 'documents', 'doc-two', 'document.json');
+      const before = fs.readFileSync(record).includes(A);
+      const r = await reopen(ctx.engine, hroot, 'heal', B, A, G);
+      try {
+        ensure(r.one.includes('first words') && r.points > 0 && /distinctive words/.test(r.upText), `reads after the move: doc-one ${r.one.slice(0, 40)}, ${r.points} restore points, upload ${r.upText.slice(0, 40)}`);
+        ensure(!r.write.error, `the save: ${r.write.error?.message}`);
+        await sleep(1500);
+      } finally { await r.e.eng.stop(); }
+      ensure(before, 'setup: the old engine did not write the old path into the record (nothing to heal)');
+      ensure(!fs.readFileSync(record).includes(A), "the saved document's record still names the old path");
+      const unsaved = naming(path.join(B, 'graphs'), A);
+      return `reads work; doc-two's record named the old path and no longer does after a save` + (unsaved.length ? `; not yet saved, still naming it: ${unsaved.join(', ')}` : '');
+    });
+  });
+
   await reap(root);
   if (ownRoot && !ctx.keep) fs.rmSync(root, { recursive: true, force: true });
   return suite;
@@ -339,7 +413,7 @@ INSERT DATA { GRAPH <urn:mnemosyne:local:graph:${G}:user:rdf> { <${wfUri}> a wf:
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const a = parseArgs(process.argv.slice(2));
   const t0 = Date.now();
-  const s = await runOps({ engine: a.engine && path.resolve(a.engine), oldEngine: a['old-engine'] && path.resolve(a['old-engine']), archiveDir: a['engine-archive-dir'] && path.resolve(a['engine-archive-dir']), keep: a.keep });
+  const s = await runOps({ engine: a.engine && path.resolve(a.engine), oldEngine: (a['ops-old-engine'] || a['old-engine']) && path.resolve(a['ops-old-engine'] || a['old-engine']), archiveDir: a['engine-archive-dir'] && path.resolve(a['engine-archive-dir']), keep: a.keep });
   printMatrix(s.sorted());
   console.log(`ops suite wall-clock ${((Date.now() - t0) / 1000).toFixed(1)} s`);
   process.exit(s.sorted().some((r) => r.result === 'fail' || r.result === 'error') ? 1 : 0);

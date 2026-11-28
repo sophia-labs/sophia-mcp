@@ -168,7 +168,7 @@ const tasks = [
   ['tokens', async () => [await runTokens({ engine, root: path.join(root, 'tokens') })]],
   ['integrity', async () => [await runIntegrity({ engine, oldEngine, root: path.join(root, 'integrity') })]],
   ['recovery', async () => [await runRecovery({ engine, oldEngine, sophia, root: path.join(root, 'recovery') })]],
-  ['ops', async () => [await runOps({ engine, oldEngine: a['ops-old-engine'] ? path.resolve(a['ops-old-engine']) : undefined, archiveDir, root: path.join(root, 'ops') })]],
+  ['ops', async () => [await runOps({ engine, oldEngine: a['ops-old-engine'] ? path.resolve(a['ops-old-engine']) : oldEngine, archiveDir, root: path.join(root, 'ops') })]],
   ['update', async () => [await runUpdate({ sophia, mcp, root: path.join(root, 'update') })]],
   ['fresh', async () => { const f = await runFresh({ sophia, mcp, engine, network: Boolean(a.network), root: path.join(root, 'fresh') }); if (f.mode) notes.push(`fresh: ${f.mode}` + (f.firstGraphSeconds ? `; install start to first graph ${f.firstGraphSeconds.toFixed(1)} s` : '')); return [f]; }],
   ['door', doorTask],
