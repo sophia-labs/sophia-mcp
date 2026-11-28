@@ -272,7 +272,12 @@ Demonstration 10 maps the memory and SQLite rows to the laptop column, and the w
 
 ## running time
 
-Each suite has its own temporary root, so its own homes and ports, and `freePort` never hands out the same port twice. `prove.mjs` therefore runs the suites concurrently: `--jobs 4` by default, or `--serial` for one at a time. Rows print in a fixed order whatever order the suites finish in. The commands suite runs last, on everyone's rows. The time line shows each suite, then the suites' wall time and the mode.
+Each suite (task) has its own temporary root, so its own homes and ports, and `freePort` never hands out the same port twice. `prove.mjs` runs the tasks concurrently: `--jobs 4` by default, or `--serial` for one at a time. Rows print in a fixed order whatever order the tasks finish in. The commands suite runs last, on everyone's rows. The time line shows each task, then the wall time and the mode.
+
+How the time is kept down:
+- The longest tasks start first: the worker ride host, travel, daily, fresh, web, cli.
+- The ride hosts are separate tasks. The worker host's suite and its crash test share one task, because two Workers runtimes at once do not start reliably on a loaded machine. The crash tests run with `--loops 2`; the row set is the same.
+- The daily rows run in concurrent groups on separate graphs, with their fixtures built once in the background.
 
 ## daily suite (`daily/suite.mjs`; needs `--sophia`)
 

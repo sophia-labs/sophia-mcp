@@ -149,7 +149,11 @@ const tasks = [
   ['engine', async () => [await runEngine({ engine, root: path.join(root, 'engine') })]],
   ['cli', async () => [await runCli({ engine, sophia, root: path.join(root, 'cli') })]],
   ['ride', async () => [await runRide({ engine, sophia, vehicle, root: path.join(root, 'ride') })]],
-  ['ride-host', async () => runRideHost({ dir: rideSuiteDir, root: path.join(root, 'ride-host') })],
+  ['ride-host', async () => runRideHost({ dir: rideSuiteDir, parts: ['ride-host'], root: path.join(root, 'ride-host') })],
+  ['ride-host[sqlite]', async () => runRideHost({ dir: rideSuiteDir, parts: ['ride-host[sqlite]'], root: path.join(root, 'ride-host-sqlite') })],
+  ['ride-durability[sqlite]', async () => runRideHost({ dir: rideSuiteDir, parts: ['ride-durability[sqlite]'], loops: 2, root: path.join(root, 'ride-durability-sqlite') })],
+  // Two Workers runtimes at once do not start reliably on a loaded machine: the worker suite and its crash test share one task.
+  ['ride-host[worker]', async () => runRideHost({ dir: rideSuiteDir, parts: ['ride-host[worker]', 'ride-durability[worker]'], loops: 2, root: path.join(root, 'ride-host-worker') })],
   ['web', async () => [await runWeb({ archiveDir, sophia, root: path.join(root, 'web') })]],
   ['travel', async () => [await runTravel({ engine, sophia, onboardingArchive, root: path.join(root, 'travel') })]],
   ['verbs', async () => [await runVerbs({ engine, sophia, mcp, root: path.join(root, 'verbs') })]],
@@ -159,11 +163,11 @@ const tasks = [
   ['update', async () => [await runUpdate({ sophia, mcp, root: path.join(root, 'update') })]],
   ['fresh', async () => { const f = await runFresh({ sophia, mcp, engine, network: Boolean(a.network), root: path.join(root, 'fresh') }); if (f.mode) notes.push(`fresh: ${f.mode}` + (f.firstGraphSeconds ? `; install start to first graph ${f.firstGraphSeconds.toFixed(1)} s` : '')); return [f]; }],
   ['door', doorTask],
-].filter(([name]) => only.has(name));
+].filter(([name]) => only.has(name) || (only.has('ride-host') && /^ride-(host|durability)/.test(name)));
 
 const slots = new Array(tasks.length);
 // Start the longest suites first so they overlap the rest; print in task order.
-const LONG = ['travel', 'daily', 'fresh', 'web', 'cli'];
+const LONG = ['ride-host[worker]', 'travel', 'daily', 'fresh', 'web', 'cli'];
 const startOrder = tasks.map((_, i) => i).sort((x, y) => (LONG.indexOf(tasks[x][0]) + 1 || 99) - (LONG.indexOf(tasks[y][0]) + 1 || 99) || x - y);
 let next = 0;
 const tWall = Date.now();

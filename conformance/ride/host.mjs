@@ -49,15 +49,20 @@ export async function runRideHost(ctx) {
   const dir = ctx.dir;
   const runner = dir && path.join(dir, 'run.mjs'), host = dir && path.join(dir, 'reference-host', 'serve.mjs');
   if (!dir || !fs.existsSync(runner) || !fs.existsSync(host)) {
+    if (ctx.parts && !ctx.parts.includes('ride-host')) return []; // one skip row, from the ride-host task
     return [await skipped('ride-host', dir ? `no run.mjs and reference-host/serve.mjs under ${dir}` : 'no --ride-suite-dir given')];
   }
   const root = ctx.root; fs.mkdirSync(root, { recursive: true });
+  // ctx.parts: which of the five suites to run (default all); the board runs
+  // each as its own task so they overlap.
+  const want = (name) => !ctx.parts || ctx.parts.includes(name);
   const env = cleanEnv({ HOME: root, TMPDIR: root });
   const out = [];
   const tokens = () => [randomUUID(), randomUUID()];
 
   // The reference host, in memory and on SQLite.
   for (const [name, store] of [['ride-host', 'memory'], ['ride-host[sqlite]', `sqlite:${path.join(root, 'ride.sqlite')}`]]) {
+    if (!want(name)) continue;
     if (store !== 'memory' && !fs.existsSync(path.join(dir, 'reference-host', 'store-sqlite.mjs'))) { out.push(await skipped(name, 'this reference host has no SQLite store')); continue; }
     const port = await freePort(); const [ta, tb] = tokens();
     const log = fs.openSync(path.join(root, `${name.replace(/\W+/g, '-')}.log`), 'a');
@@ -71,7 +76,7 @@ export async function runRideHost(ctx) {
   const workerDir = path.join(dir, 'worker-host');
   const wrangler = path.join(workerDir, 'node_modules', '.bin', 'wrangler');
   const hasWorker = fs.existsSync(wrangler);
-  if (!hasWorker) out.push(await skipped('ride-host[worker]', `no ${path.relative(dir, wrangler)}: install the worker host's dependencies to run the Durable Object host`, ['cf-local']));
+  if (!want('ride-host[worker]')) { /* not this task */ } else if (!hasWorker) out.push(await skipped('ride-host[worker]', `no ${path.relative(dir, wrangler)}: install the worker host's dependencies to run the Durable Object host`, ['cf-local']));
   else {
     const port = await freePort(); const [ta, tb] = tokens();
     const log = fs.openSync(path.join(root, 'worker-host.log'), 'a');
@@ -86,6 +91,7 @@ export async function runRideHost(ctx) {
   // The crash test against the durable hosts.
   const durability = path.join(dir, 'durability.mjs');
   for (const [name, args, tags] of [['ride-durability[sqlite]', ['--host', 'reference'], ['local']], ['ride-durability[worker]', ['--host', 'worker', '--worker-dir', workerDir], ['cf-local']]]) {
+    if (!want(name)) continue;
     if (!fs.existsSync(durability)) { out.push(await skipped(name, 'no durability.mjs in this ride-host suite', tags)); continue; }
     if (name.includes('worker') && !hasWorker) { out.push(await skipped(name, 'no worker host dependencies (see ride-host[worker])', tags)); continue; }
     const file = path.join(root, `${name.replace(/\W+/g, '-')}.jsonl`);
