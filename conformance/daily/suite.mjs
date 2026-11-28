@@ -284,13 +284,19 @@ export async function runDaily(ctx) {
       ensure(Array.isArray(j?.warnings) && j.warnings.length, `.warnings is ${JSON.stringify(j?.warnings)}`);
       return r.stderr.trim().split('\n').find((l) => /duplicate id/.test(l))?.slice(0, 140);
     });
+    // Older engines answer inserted 0 and the CLI warns "not inserted" (exit 0); from engine 24701eb other text under
+    // a held id is refused naming the id, "nothing was inserted" (exit 1). Either way the document is unchanged.
     await t.check('doc-append-xml-with-a-present-id-inserts-nothing', {}, async () => {
       await go(['doc', 'write', 'xml-have', ...D, '--format', 'xml'], { input: P('block-have', 'a') });
+      const before = (await go(['doc', 'read', 'xml-have', ...D, '--format', 'xml'])).stdout;
       const r = await go(['doc', 'append', 'xml-have', ...D, '--format', 'xml', '--json'], { input: P('block-have', 'again') });
-      const j = parse(r.stdout);
-      ensure(r.code === 0 && /not inserted/.test(r.stdout + r.stderr) && (r.stdout + r.stderr).includes('block-have'), `doc append --format xml with a present id: ${said(r)}`);
-      ensure(j?.blocksInserted === 0, `.blocksInserted is ${JSON.stringify(j?.blocksInserted)}`);
-      return (r.stderr.trim() || 'not inserted').split('\n').find((l) => /not inserted/.test(l))?.slice(0, 140) ?? 'not inserted';
+      const j = parse(r.stdout), out = r.stdout + r.stderr;
+      const after = (await go(['doc', 'read', 'xml-have', ...D, '--format', 'xml'])).stdout;
+      const warned = r.code === 0 && /not inserted/.test(out) && out.includes('block-have') && j?.blocksInserted === 0;
+      const refused = r.code === 1 && /nothing was inserted/.test(out) && out.includes('block-have');
+      ensure(warned || refused, `doc append --format xml with a present id and other text: ${said(r)}; .blocksInserted ${JSON.stringify(j?.blocksInserted)}`);
+      ensure(after === before, 'the document changed');
+      return `${warned ? 'exit 0, warned not inserted' : 'exit 1, refused: nothing was inserted'}, naming block-have; the document is unchanged`;
     });
       }),
       group('adversarial', async (t) => {

@@ -71,11 +71,12 @@ The three `client-*-leaves-nothing-unusable` checks pass in one of two cases: no
 - `kill9-leaves-record`
 - `token-create-accepts--profile` and `token-create-accepts--profile-dir`
 
-Write fidelity, on one engine of its own, after the engine seat's scripts. All five labels are fixed in engine >= c2e51a7.
+Write fidelity, on one engine of its own, after the engine seat's scripts. The labels are fixed in engine >= c2e51a7 unless noted.
 - `xml-write-over-content-keeps-marks-whole` (`write-splits-marks`): bold, italic, code, strike and underline, written fresh and over two kinds of content.
 - `xml-write-replaces-empty-only-note` (`xml-write-keeps-empty-block`): a full XML write over an empty block, with the same id or another, replaces it exactly.
 - `no-write-stores-a-block-id-twice` (`xml-write-keeps-empty-block`): xml and tiptapJson writes naming an id twice, insert_blocks with a present id or a new id twice, and update_blocks to a present id.
 - `delete-blocks-refuses-stale-expected-revision` (`delete-blocks-ignores-revision`).
+- `insert-held-id-receipt-or-refusal` (`insert-drops-held-id-silently`, fixed in engine >= 24701eb): insert_blocks under an id the document holds. The same text gets a "block-contract existing id" receipt and nothing is added. Other text is refused, naming the id and saying "nothing was inserted". The document is unchanged either way.
 - `snapshot-restore-equals-the-snapshot` (`snapshot-restore-inexact`): the brief gave this row no label. Without one it would be unlabelled red on the released engine, which has no `.tiptapXml`, and that would block the released-engine CI job.
 
 The last two map to demonstration 5, since a stale delete loses an edit and an inexact restore loses blocks. The first three are formatting and identity fidelity, not loss of confirmed content, so they are left unmapped.

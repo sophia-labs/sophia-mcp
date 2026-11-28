@@ -197,6 +197,19 @@ export async function runEngine(ctx) {
         ensure(!bad.length, `block ids stored twice: ${bad.join('; ')}`);
         return `${Object.keys(seen).length} writes, every block id once`;
       });
+      await t.check('insert-held-id-receipt-or-refusal', { known: 'insert-drops-held-id-silently' }, async () => {
+        await call('write_document', { document_id: 'held', content: p('block-held', 'kept text'), format: 'xml' });
+        const before = await read('held');
+        const same = await call('insert_blocks', { documentId: 'held', content: p('block-held', 'kept text'), format: 'xml' });
+        const mid = await read('held');
+        const other = await call('insert_blocks', { documentId: 'held', content: p('block-held', 'other text'), format: 'xml' });
+        const after = await read('held');
+        const sameSays = JSON.stringify(same);
+        ensure(!same?.rpcError && /block-contract existing id/.test(sameSays) && sameSays.includes('block-held'), `the same text under the held id: ${sameSays.slice(0, 200)}`);
+        ensure(other?.rpcError && String(other.rpcError.message).includes('block-held') && /nothing was inserted/.test(other.rpcError.message), `other text under the held id: ${JSON.stringify(other).slice(0, 200)}`);
+        ensure(mid === before && after === before, `the document changed: ${after.slice(0, 120)}`);
+        return 'same text: a receipt, nothing added; other text: refused naming the id; the document unchanged';
+      });
       await t.check('delete-blocks-refuses-stale-expected-revision', { known: 'delete-blocks-ignores-revision' }, async () => {
         const d = await call('read_document', { documentId: 'rep-content' });
         const del = await call('delete_blocks', { documentId: 'rep-content', blockIds: ['block-aaaa0002'], expectedRevision: d.revision - 1 });

@@ -156,6 +156,11 @@
       "status": "fixed",
       "fixedIn": "engine >= 3877581",
       "what": "an engine that crashed between a create's write and its identity publication left the document without the requested identity: after restart a reader minted another"
+    },
+    "insert-drops-held-id-silently": {
+      "status": "fixed",
+      "fixedIn": "engine >= 24701eb",
+      "what": "insert_blocks with an id the document already holds answered inserted 0 with no warning, whether the text was the same or other"
     }
   }
 }
