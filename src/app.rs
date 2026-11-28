@@ -74,6 +74,16 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
         anyhow::bail!("--agent-id requires --graph");
     }
 
+    let profile =
+        crate::backend::profile::Profile::parse(&cli.tools).map_err(anyhow::Error::msg)?;
+    if profile != crate::backend::profile::Profile::All {
+        tracing::info!(
+            profile = profile.name(),
+            "MCP tool profile: tools/list filtered, other tools refused"
+        );
+    }
+    backend = crate::backend::profile::ProfileBackend::wrap(backend, profile);
+
     tracing::info!("sophia-mcp proxy ready; serving MCP over stdio");
     let served = serve_until_shutdown(backend.clone()).await;
     // Runs on every way out of the session: stdin closed, SIGINT, SIGTERM,
