@@ -46,6 +46,11 @@ agent) to run their Sophia. `sophia mcp` is exactly `sophia-mcp`, with the
 same flags; `sophia-mcp` keeps working unchanged.
 
 ```bash
+sophia graph use notes        # the default graph for this door
+sophia find heron             # search document text (lexical; --semantic adds the index)
+sophia doc read d1            # the document, markdown, on stdout
+sophia doc write d1 < d1.md   # create or replace (stdin or --file); doc append, doc ls, doc rm --yes
+sophia query 'SELECT ?d ?t WHERE { GRAPH ?g { ?d <http://purl.org/dc/terms/title> ?t } }'
 sophia up          # attach to (or start) the home's engine; print the browser link
 sophia up --from garden.tar   # fill a NEW home from a take-home archive first
 sophia status      # home, engine pid/port/version, number of graphs
@@ -98,6 +103,18 @@ exercises says `(unproven)`), `sophia commands --json` prints it as
 `sophia.commands/1`, and `sophia skill` writes an agent skill from it. A test
 fails if clap's verbs and the manifest disagree, or if a proof id names a
 check that does not exist in `conformance/`.
+
+**The daily verbs** work through any door and on one graph: `--graph`,
+else `SOPHIA_GRAPH`, else the door's default from `sophia graph use` (shown
+by `status` and `door ls`). With none, they exit 2 and list the door's
+graphs. Each is one engine tool: `doc ls` = `list_documents` (`--folder`:
+`get_workspace`), `doc read` = `read_document` (all pages), `doc write` =
+`write_document` (it says whether it created or replaced), `doc append` =
+`insert_blocks`, `doc rm` = `delete_document`, `find` = `search_blocks`
+(lexical; `--semantic` asks for hybrid and says whether the semantic index
+was there), `query` = `sparql_query`, the SPARQL passed through untouched
+(a SELECT with no rows and no `GRAPH` clause gets a hint on stderr). Bodies
+are text only, up to 8 MiB; `doc read a | doc write b` copies a document.
 
 **Graphs that travel (v0).** `graph export` writes what the engine's
 `POST /graphs/{id}/export` returns (an RDF TriG dump of the graph: its own

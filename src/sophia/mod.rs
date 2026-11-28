@@ -14,6 +14,7 @@ use crate::config::Cli;
 
 mod call;
 mod connect;
+mod docs;
 pub mod doctor;
 mod door_cmd;
 pub mod doors;
@@ -23,6 +24,7 @@ pub mod identity;
 mod logs;
 pub mod manifest;
 mod open;
+mod search;
 mod status;
 mod takehome;
 mod token;
@@ -84,6 +86,13 @@ pub enum Verb {
     /// Graphs, through a door.
     #[command(subcommand)]
     Graph(GraphVerb),
+    /// Documents in a graph: ls, read, write, append, rm.
+    #[command(subcommand)]
+    Doc(DocVerb),
+    /// Search document text in a graph (lexical; --semantic adds the index).
+    Find(FindArgs),
+    /// Run SPARQL against a graph, passed through as given.
+    Query(QueryArgs),
     /// The verbs, from the built-in manifest (`--json`: sophia.commands/1).
     Commands(Common),
     /// Write a SKILL.md for agents, generated from the manifest.
@@ -313,8 +322,136 @@ pub enum GraphVerb {
     New(GraphNewArgs),
     /// Write a graph to a file: v0, the engine's own export, untouched.
     Export(GraphExportArgs),
+    /// Make a graph this door's default for the graph verbs.
+    Use(GraphUseArgs),
     /// Create a graph from a file: v0, the engine's own import routes.
     Import(GraphImportArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct GraphUseArgs {
+    pub graph: String,
+    #[command(flatten)]
+    pub door: DoorArgs,
+}
+
+/// A door and a graph: `--graph`, else SOPHIA_GRAPH, else the door's
+/// default (`sophia graph use`).
+#[derive(Debug, Clone, Args)]
+pub struct GraphArgs {
+    /// The graph (default: SOPHIA_GRAPH, else `sophia graph use`).
+    #[arg(long, value_name = "GRAPH")]
+    pub graph: Option<String>,
+    #[command(flatten)]
+    pub door: DoorArgs,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum DocFormat {
+    Markdown,
+    Xml,
+}
+
+impl DocFormat {
+    pub fn name(self) -> &'static str {
+        match self {
+            DocFormat::Markdown => "markdown",
+            DocFormat::Xml => "xml",
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DocVerb {
+    /// The graph's documents (or one folder's).
+    Ls(DocLsArgs),
+    /// Print a document (markdown by default) and nothing else.
+    Read(DocReadArgs),
+    /// Create or replace a document from stdin or --file.
+    Write(DocWriteArgs),
+    /// Append to a document from stdin or --file.
+    Append(DocAppendArgs),
+    /// Delete a document (needs --yes).
+    Rm(DocRmArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct DocLsArgs {
+    /// Only this folder's documents.
+    #[arg(long, value_name = "FOLDER")]
+    pub folder: Option<String>,
+    #[command(flatten)]
+    pub graph: GraphArgs,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct DocReadArgs {
+    pub id: String,
+    #[arg(long, value_enum, default_value_t = DocFormat::Markdown)]
+    pub format: DocFormat,
+    #[command(flatten)]
+    pub graph: GraphArgs,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct DocWriteArgs {
+    pub id: String,
+    /// The title (default: kept when replacing; the id when creating).
+    #[arg(long)]
+    pub title: Option<String>,
+    #[arg(long, value_enum, default_value_t = DocFormat::Markdown)]
+    pub format: DocFormat,
+    /// Read the body from this file (default: stdin).
+    #[arg(long, value_name = "FILE")]
+    pub file: Option<PathBuf>,
+    #[command(flatten)]
+    pub graph: GraphArgs,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct DocAppendArgs {
+    pub id: String,
+    #[arg(long, value_enum, default_value_t = DocFormat::Markdown)]
+    pub format: DocFormat,
+    /// Read the text from this file (default: stdin).
+    #[arg(long, value_name = "FILE")]
+    pub file: Option<PathBuf>,
+    #[command(flatten)]
+    pub graph: GraphArgs,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct DocRmArgs {
+    pub id: String,
+    /// Confirm the deletion.
+    #[arg(long)]
+    pub yes: bool,
+    #[command(flatten)]
+    pub graph: GraphArgs,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct FindArgs {
+    /// The words to look for.
+    pub text: String,
+    #[arg(long, default_value_t = 10)]
+    pub limit: u32,
+    /// Also use the semantic index (needs the embedding service to have built one).
+    #[arg(long)]
+    pub semantic: bool,
+    #[command(flatten)]
+    pub graph: GraphArgs,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct QueryArgs {
+    /// The SPARQL (or use --file).
+    pub sparql: Option<String>,
+    /// Read the SPARQL from this file.
+    #[arg(long, value_name = "FILE")]
+    pub file: Option<PathBuf>,
+    #[command(flatten)]
+    pub graph: GraphArgs,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -600,6 +737,14 @@ fn verb_json(verb: &Verb) -> bool {
         Verb::Graph(GraphVerb::Info(a)) => a.door.common.json,
         Verb::Graph(GraphVerb::New(a)) => a.door.common.json,
         Verb::Graph(GraphVerb::Export(a)) => a.door.common.json,
+        Verb::Graph(GraphVerb::Use(a)) => a.door.common.json,
+        Verb::Doc(DocVerb::Ls(a)) => a.graph.door.common.json,
+        Verb::Doc(DocVerb::Read(a)) => a.graph.door.common.json,
+        Verb::Doc(DocVerb::Write(a)) => a.graph.door.common.json,
+        Verb::Doc(DocVerb::Append(a)) => a.graph.door.common.json,
+        Verb::Doc(DocVerb::Rm(a)) => a.graph.door.common.json,
+        Verb::Find(a) => a.graph.door.common.json,
+        Verb::Query(a) => a.graph.door.common.json,
         Verb::Graph(GraphVerb::Import(a)) => a.door.common.json,
         Verb::Call(a) => a.door.common.json,
         Verb::Commands(c) => c.json,
@@ -635,6 +780,9 @@ async fn run_verb(verb: Verb) -> anyhow::Result<Outcome> {
         Verb::Login(a) => door_cmd::login(&a),
         Verb::Logout(a) => door_cmd::logout(&a),
         Verb::Graph(GraphVerb::Export(a)) => travel::export(&a).await,
+        Verb::Doc(d) => docs::run(&d).await,
+        Verb::Find(a) => search::find(&a).await,
+        Verb::Query(a) => search::query(&a).await,
         Verb::Graph(GraphVerb::Import(a)) => travel::import(&a).await,
         Verb::Graph(g) => graph::run(&g).await,
         Verb::Commands(_) => {

@@ -68,6 +68,10 @@ pub struct DoorsFile {
     pub default: Option<String>,
     #[serde(default)]
     pub doors: BTreeMap<String, DoorEntry>,
+    /// The default graph per door (`sophia graph use`), keyed by the door's
+    /// name (`local`, a stored name, or a URL).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub graphs: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -655,6 +659,100 @@ impl Connected {
         };
         Ok(normalize_graphs(&result, self.owner.as_deref()))
     }
+}
+
+pub const ENV_GRAPH: &str = "SOPHIA_GRAPH";
+
+/// One graph, reached: tool calls go to the graph's own address on a
+/// grammar door (no graph argument added: the address names it), or to
+/// `/mcp` with `graphId` added.
+pub struct GraphTarget {
+    pub graph: String,
+    client: RemoteHttp,
+    add_arg: bool,
+}
+
+impl GraphTarget {
+    /// Call `tool`; a result marked `isError` is an error.
+    pub async fn call(&self, tool: &str, mut args: Value) -> anyhow::Result<Value> {
+        if self.add_arg
+            && !["graphId", "graph_id"]
+                .iter()
+                .any(|k| args.get(*k).is_some())
+        {
+            args["graphId"] = json!(self.graph);
+        }
+        let r = self
+            .client
+            .call_tool(json!({"name": tool, "arguments": args}))
+            .await
+            .with_context(|| format!("tool {tool}"))?;
+        if r["isError"] == json!(true) {
+            let text = r["content"][0]["text"].as_str().unwrap_or("");
+            bail!(
+                "{tool} failed: {}",
+                text.chars().take(300).collect::<String>()
+            );
+        }
+        Ok(r)
+    }
+}
+
+impl Connected {
+    pub async fn target(&self, graph: &str) -> anyhow::Result<GraphTarget> {
+        if self.grammar() {
+            self.activate(graph).await?;
+            Ok(GraphTarget {
+                graph: graph.into(),
+                client: self.client(self.graph_url(graph)?)?,
+                add_arg: false,
+            })
+        } else {
+            Ok(GraphTarget {
+                graph: graph.into(),
+                client: self.direct()?,
+                add_arg: true,
+            })
+        }
+    }
+}
+
+/// The graph a verb works on: `--graph`, else `SOPHIA_GRAPH`, else the
+/// door's default (`sophia graph use`). None of them: exit 2, listing the
+/// door's graphs.
+pub async fn choose_graph(c: &Connected, flag: Option<&str>) -> anyhow::Result<String> {
+    if let Some(g) = flag.map(str::trim).filter(|g| !g.is_empty()) {
+        return Ok(g.to_string());
+    }
+    if let Some(g) = sophia_home::process_env(ENV_GRAPH) {
+        return Ok(g);
+    }
+    if let Some(g) = default_graph(&c.door.name) {
+        return Ok(g);
+    }
+    let names: Vec<String> = c
+        .list_graphs()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|g| g["graphId"].as_str().map(str::to_string))
+        .collect();
+    Err(super::Coded::new(
+        2,
+        format!(
+            "no graph chosen: pass --graph <g>, set SOPHIA_GRAPH, or `sophia graph use <g>{}`. Graphs at {}: {}",
+            if c.door.name == LOCAL { String::new() } else { format!(" --door {}", c.door.name) },
+            c.door.name,
+            if names.is_empty() { "none".to_string() } else { names.join(", ") }
+        ),
+    )
+    .into())
+}
+
+/// The stored default graph for a door, if any.
+pub fn default_graph(door: &str) -> Option<String> {
+    let dir = config_dir_for_process().ok()?;
+    load(&dir).ok()?.graphs.get(door).cloned()
 }
 
 /// `list_graphs` results come as an array (the control plane) or as

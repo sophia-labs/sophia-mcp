@@ -55,11 +55,11 @@ pub fn run(v: &DoorVerb) -> anyhow::Result<Outcome> {
             let local_login = doors::read_token(&dir, LOCAL, None).is_some();
             let mut rows = vec![json!({"door": LOCAL, "url": Value::Null,
                 "what": "this home's engine (attach or start)", "default": default == LOCAL,
-                "loggedIn": local_login})];
+                "loggedIn": local_login, "graph": file.graphs.get(LOCAL)})];
             for (name, d) in &file.doors {
                 rows.push(json!({"door": name, "url": d.url, "owner": d.owner,
                     "default": &default == name, "credential": d.credential,
-                    "loggedIn": d.credential.is_some()}));
+                    "loggedIn": d.credential.is_some(), "graph": file.graphs.get(name)}));
             }
             let text = rows
                 .iter()
@@ -75,6 +75,9 @@ pub fn run(v: &DoorVerb) -> anyhow::Result<Outcome> {
                         r["url"].as_str().unwrap_or("this home's engine"),
                         match r["credential"].as_str() {
                             Some(s) => format!("  (logged in, token in the {s})"),
+                            None => String::new(),
+                        } + &match r["graph"].as_str() {
+                            Some(g) => format!("  graph {g}"),
                             None => String::new(),
                         }
                     )

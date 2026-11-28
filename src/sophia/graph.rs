@@ -79,6 +79,36 @@ pub async fn run(v: &GraphVerb) -> anyhow::Result<Outcome> {
             Ok(Outcome::ok(out, text))
         }
         GraphVerb::Export(_) | GraphVerb::Import(_) => unreachable!("handled in travel.rs"),
+        GraphVerb::Use(a) => {
+            let c = reach(&a.door).await?;
+            let graphs = c.list_graphs().await?;
+            if !graphs.iter().any(|g| g["graphId"] == json!(a.graph)) {
+                let names: Vec<&str> = graphs
+                    .iter()
+                    .filter_map(|g| g["graphId"].as_str())
+                    .collect();
+                anyhow::bail!(
+                    "the door {} shows no graph {:?} (graphs: {})",
+                    c.door.name,
+                    a.graph,
+                    if names.is_empty() {
+                        "none".into()
+                    } else {
+                        names.join(", ")
+                    }
+                );
+            }
+            let dir = doors::config_dir_for_process()?;
+            let mut file = doors::load(&dir)?;
+            file.graphs.insert(c.door.name.clone(), a.graph.clone());
+            doors::save(&dir, &file)?;
+            let mut out = door_json(&c);
+            out["defaultGraph"] = json!(a.graph);
+            Ok(Outcome::ok(
+                out,
+                format!("The default graph at {} is now {}.", c.door.name, a.graph),
+            ))
+        }
         GraphVerb::New(a) => {
             let c = reach(&a.door).await?;
             let title = a.title.clone().unwrap_or_else(|| a.id.clone());

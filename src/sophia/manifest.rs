@@ -56,6 +56,80 @@ const HOME_PROOFS: &[&str] = &[
 ];
 
 pub const COMMANDS: &[Spec] = &[
+    // The daily loop first: the skill lists verbs in this order.
+    Spec {
+        path: &["find"],
+        summary: "Search document text in a graph: lexical, no embedding service needed; --semantic adds the engine's semantic index when one is built, and says whether it was used",
+        hosts: LD,
+        json: true,
+        exit_codes: C0134,
+        proofs: &[],
+        example: "sophia find heron --json",
+    },
+    Spec {
+        path: &["doc", "read"],
+        summary: "Print a document (markdown, or --format xml) and nothing else",
+        hosts: LD,
+        json: true,
+        exit_codes: C0134,
+        proofs: &[],
+        example: "sophia doc read d1",
+    },
+    Spec {
+        path: &["doc", "write"],
+        summary: "Create or replace a document from stdin or --file (text only, up to 8 MiB); says which happened",
+        hosts: LD,
+        json: true,
+        exit_codes: C0134,
+        proofs: &[],
+        example: "sophia doc write d1 --title Notes < notes.md",
+    },
+    Spec {
+        path: &["doc", "append"],
+        summary: "Append to a document from stdin or --file",
+        hosts: LD,
+        json: true,
+        exit_codes: C0134,
+        proofs: &[],
+        example: "echo 'one more line' | sophia doc append d1",
+    },
+    Spec {
+        path: &["doc", "ls"],
+        summary: "The graph's documents (--folder for one folder)",
+        hosts: LD,
+        json: true,
+        exit_codes: C0134,
+        proofs: &[],
+        example: "sophia doc ls --json",
+    },
+    Spec {
+        path: &["query"],
+        summary: "Run SPARQL against a graph, passed through untouched; a table on a terminal, the engine's JSON with --json",
+        hosts: LD,
+        json: true,
+        exit_codes: C0134,
+        proofs: &[],
+        example: "sophia query 'SELECT ?d ?t WHERE { GRAPH ?g { ?d <http://purl.org/dc/terms/title> ?t } }'",
+    },
+    Spec {
+        path: &["doc", "rm"],
+        summary: "Delete a document (needs --yes)",
+        hosts: LD,
+        json: true,
+        exit_codes: C0134,
+        proofs: &[],
+        example: "sophia doc rm d1 --yes",
+    },
+    Spec {
+        path: &["graph", "use"],
+        summary: "Make a graph the default for this door (--graph and SOPHIA_GRAPH override)",
+        hosts: LD,
+        json: true,
+        exit_codes: C0134,
+        proofs: &[],
+        example: "sophia graph use notes",
+    },
+
     Spec {
         path: &["mcp"],
         summary: "Serve MCP over stdio for an agent: exactly sophia-mcp, same flags",
@@ -442,6 +516,10 @@ pub fn skill_md() -> String {
     ));
     s.push_str("# sophia\n\n");
     s.push_str("`sophia` runs a person's Sophia: one engine (`gardend`) per home directory, holding graphs of documents and RDF. Use it when a task needs that person's graphs, documents or notes, or to start, stop or check their Sophia.\n\n");
+    s.push_str("## The daily loop\n\n");
+    s.push_str("Pick the graph once (`sophia graph use notes`, or `--graph notes` on each call), then:\n\n");
+    s.push_str("```sh\nsophia find \"heron\" --json                    # where is it? (document ids, matching text)\nsophia doc read d1                             # read it: markdown on stdout, nothing else\nsophia doc write d1 --title Notes < notes.md   # create or replace (stdin or --file)\necho \"one more line\" | sophia doc append d1   # add to the end\nsophia query 'SELECT ?d ?t WHERE { GRAPH ?g { ?d <http://purl.org/dc/terms/title> ?t } }'\nsophia doc read a | sophia doc write b         # copy a document\n```\n\n");
+    s.push_str("- `find` is lexical; `--semantic` adds the semantic index when the embedding service has built one (the output says).\n- In SPARQL, wrap patterns in `GRAPH ?g { ... }`: the engine keeps a graph's data in named graphs.\n- No graph chosen: exit 2, and the message lists the graphs.\n- A viewer token reads; its writes exit 4.\n\n");
     s.push_str("## Rules\n\n");
     let no_json: Vec<String> = COMMANDS
         .iter()

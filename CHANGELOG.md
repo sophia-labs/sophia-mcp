@@ -62,6 +62,9 @@
   `/mcp`. New exit codes: 3 not offered by this door, 4 refused by a role or
   a binding.
 - `sophia call ... | head` no longer panics on a closed pipe.
+- **The daily verbs**: `sophia graph use`, `doc ls|read|write|append|rm`,
+  `find` and `query`, through any door, on the door's default graph or
+  `--graph` / `SOPHIA_GRAPH`. The skill now opens with the daily loop.
 - **`sophia graph export` / `graph import`, v0**: export writes the engine's
   own export (a TriG dump) untouched, atomically, with a sha256; import
   rebuilds a graph from it through the engine's tools (documents from their

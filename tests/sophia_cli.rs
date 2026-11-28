@@ -1159,3 +1159,68 @@ fn graph_export_and_import_v0() {
         assert!(!has_copy, "a refused import left the graph behind: {ls}");
     }
 }
+
+/// The daily verbs against a real engine: no graph chosen is exit 2 with
+/// the graphs listed; write creates then replaces; read prints the
+/// document and nothing else; append adds; find and query see it.
+#[test]
+fn daily_verbs_write_read_append_find_query() {
+    let Some(bin) = gardend("daily_verbs_write_read_append_find_query") else {
+        return;
+    };
+    let bin_s = bin.display().to_string();
+    let u = UserHome::new("daily");
+    let e = engine_args(&bin_s, free_port());
+    assert_eq!(run_json(&u, &["up", "--json"], &e).0, 0);
+    assert_eq!(run_json(&u, &["graph", "new", "notes", "--json"], &e).0, 0);
+    let (code, v) = run_json(&u, &["doc", "ls", "--json"], &e);
+    assert_eq!(code, 2, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("notes"), "{v}");
+    assert_eq!(run_json(&u, &["graph", "use", "notes", "--json"], &e).0, 0);
+    let write = |args: &[&str], body: &str| {
+        let mut a: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        a.extend(e.iter().cloned());
+        let refs: Vec<&str> = a.iter().map(String::as_str).collect();
+        let out = with_stdin(&u, &refs, body);
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).to_string(),
+        )
+    };
+    let (c, o) = write(
+        &["doc", "write", "d1", "--title", "Heron", "--json"],
+        "# Heron\n\nAt dawn.\n",
+    );
+    assert_eq!(c, Some(0), "{o}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&o).unwrap()["result"],
+        "created"
+    );
+    let (_, o) = write(&["doc", "write", "d1", "--json"], "# Heron\n\nAt dusk.\n");
+    assert_eq!(
+        serde_json::from_str::<Value>(&o).unwrap()["result"],
+        "replaced"
+    );
+    let (c, _) = write(&["doc", "append", "d1"], "An OSPREY.\n");
+    assert_eq!(c, Some(0));
+    let mut args = vec!["doc".to_string(), "read".into(), "d1".into()];
+    args.extend(e.iter().cloned());
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = u.sophia(&refs);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "# Heron\n\nAt dusk.\n\nAn OSPREY.\n"
+    );
+    let (code, f) = run_json(&u, &["find", "osprey", "--json"], &e);
+    assert_eq!(code, 0);
+    assert_eq!(f["hits"][0]["documentId"], "d1");
+    let (code, q) = run_json(
+        &u,
+        &["query", "SELECT ?t WHERE { GRAPH ?g { <urn:mnemosyne:local:document:d1> <http://purl.org/dc/terms/title> ?t } }", "--json"],
+        &e,
+    );
+    assert_eq!(code, 0);
+    assert_eq!(q["rows"].as_array().unwrap().len(), 1, "{q}");
+    let (c, _) = write(&["doc", "write", "bin"], "a\u{0}b");
+    assert_eq!(c, Some(1));
+}

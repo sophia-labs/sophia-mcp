@@ -17,6 +17,11 @@ pub async fn run(c: &Common) -> anyhow::Result<Outcome> {
         home.dir.display(),
         home.rule.describe()
     );
+    let default_graph = super::doors::default_graph(super::doors::LOCAL);
+    out["defaultGraph"] = json!(default_graph);
+    if let Some(g) = &default_graph {
+        text.push_str(&format!("\ngraph   {g} (the default: `sophia graph use`)"));
+    }
     let record = sophia_home::read_record(&home.dir);
     let live = matches!(&record, Ok(Some(r)) if r.is_live());
     out["live"] = json!(live);
