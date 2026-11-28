@@ -20,6 +20,17 @@
       "notCovered": [
         "the one install command (binaries are given to the harness)",
         "`sophia up` fetching an engine when none is installed"
+      ],
+      "notes": [
+        {
+          "label": "browser journey",
+          "checks": [
+            "web/app-loads-with-the-link",
+            "web/note-created-and-line-typed",
+            "web/line-survives-reload",
+            "web/line-readable-over-mcp"
+          ]
+        }
       ]
     },
     {
@@ -35,13 +46,26 @@
         "home/client-sigkill-leaves-nothing-unusable",
         "cli/second-up-attaches-same-pid",
         "cli/mcp-over-stdio-lists-same-graph",
-        "cli/up-then-bare-serve-same-home"
+        "cli/up-then-bare-serve-same-home",
+        "ride/no-flag-ride-reaches-engine-on-non-default-port",
+        "ride/no-flag-ride-reaches-engine-in-app-data-home"
       ],
       "cf-local": [],
       "cf-real": [],
       "notCovered": [
-        "the app itself (a bare `gardend serve` stands in, see cli/up-then-bare-serve-same-home)",
-        "the ride client (MCP stdio clients stand in)"
+        "the app is driven only by the browser-journey note (web suite), not counted here; a bare `gardend serve` stands in, see cli/up-then-bare-serve-same-home",
+        "the ride client is probed with one read-only verb (`vehicle sessions --json`), not a chat"
+      ],
+      "notes": [
+        {
+          "label": "browser journey",
+          "checks": [
+            "web/app-loads-with-the-link",
+            "web/note-created-and-line-typed",
+            "web/line-survives-reload",
+            "web/line-readable-over-mcp"
+          ]
+        }
       ]
     },
     {

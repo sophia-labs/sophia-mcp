@@ -5,9 +5,12 @@
 //
 //   node conformance/prove.mjs --engine <gardend> --mcp <sophia-mcp> [--sophia <sophia>]
 //        [--target laptop] [--only home,engine,door,cli] [--door-target auto|bare,adapter,native]
-//        [--json out.jsonl] [--keep] [--verbose]
+//        [--vehicle <vehicle>] [--engine-archive-dir <unpacked release>]
+//        [--json out.jsonl] [--keep] [--verbose] [--allow-known-red]
 //
 // --verbose also prints, under each demonstration, what its checks do not cover.
+// --allow-known-red: exit 0 when the only red is FAIL on checks labelled with a
+// known defect; any harness ERROR or unlabelled FAIL still exits 1 (for CI).
 //
 // door targets: `bare` is the engine itself at the hosted shapes; `adapter`
 // is the engine behind door/fixtures/door-adapter.mjs; `native` is the engine
@@ -22,6 +25,8 @@ import { runHome } from './home/suite.mjs';
 import { runDoor } from './door/suite.mjs';
 import { runEngine } from './engine/suite.mjs';
 import { runCli } from './cli/suite.mjs';
+import { runRide } from './ride/suite.mjs';
+import { runWeb } from './web/suite.mjs';
 import { Engine } from './lib/engine.mjs';
 import { brief, callTool } from './lib/mcp-http.mjs';
 import { cleanEnv, describeProc, freePort, listProcs, makeRoot, procsUnder, reap, run, sleep } from './lib/proc.mjs';
@@ -29,14 +34,17 @@ import { Suite, isRed, parseArgs, printMatrix } from './lib/runner.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const a = parseArgs(process.argv.slice(2));
-const usage = 'usage: node conformance/prove.mjs --engine <gardend> --mcp <sophia-mcp> [--sophia <sophia>] [--target laptop] [--only home,engine,door,cli] [--door-target auto|bare,adapter,native] [--json out.jsonl] [--keep] [--verbose]';
+const usage = 'usage: node conformance/prove.mjs --engine <gardend> --mcp <sophia-mcp> [--sophia <sophia>] [--target laptop] [--only home,engine,door,cli] [--door-target auto|bare,adapter,native] [--vehicle <vehicle>] [--engine-archive-dir <dir>] [--json out.jsonl] [--keep] [--verbose] [--allow-known-red]';
 if (!a.engine || !a.mcp) { console.error(usage); process.exit(2); }
 const target = a.target || 'laptop';
 if (target !== 'laptop') { console.error(`--target ${target}: only the laptop target can run here (cf-local and cf-real need a deployment)`); process.exit(2); }
 const engine = path.resolve(a.engine), mcp = path.resolve(a.mcp);
 const sophia = a.sophia ? path.resolve(a.sophia) : undefined;
+const vehicle = a.vehicle ? path.resolve(a.vehicle) : undefined;
+const archiveDir = a['engine-archive-dir'] ? path.resolve(a['engine-archive-dir']) : undefined;
+const allowKnownRed = Boolean(a['allow-known-red']);
 for (const f of [engine, mcp]) if (!fs.existsSync(f)) { console.error(`not found: ${f}`); process.exit(2); }
-const only = new Set(String(a.only || 'home,engine,door,cli').split(','));
+const only = new Set(String(a.only || 'home,engine,door,cli,ride,web').split(','));
 const root = makeRoot('sophia-prove-');
 const t00 = Date.now();
 
@@ -51,6 +59,8 @@ console.log(`target  ${target}`);
 console.log(`engine  ${engine}\n        ${await version(engine, ['--version'])}`);
 console.log(`client  ${mcp}\n        ${await version(mcp, ['--version'])}`);
 console.log(`sophia  ${sophia ? `${sophia}\n        ${await version(sophia, ['--version'])}` : '(none given)'}`);
+console.log(`vehicle ${vehicle || '(none given)'}`);
+console.log(`archive ${archiveDir || '(none given)'}`);
 console.log(`root    ${root}\n`);
 
 const suites = [];
@@ -65,6 +75,8 @@ if (only.has('home')) {
 }
 if (only.has('engine')) suites.push(await timed('engine', () => runEngine({ engine, root: path.join(root, 'engine') })));
 if (only.has('cli')) suites.push(await timed('cli', () => runCli({ engine, sophia, root: path.join(root, 'cli') })));
+if (only.has('ride')) suites.push(await timed('ride', () => runRide({ engine, sophia, vehicle, root: path.join(root, 'ride') })));
+if (only.has('web')) suites.push(await timed('web', () => runWeb({ archiveDir, sophia, root: path.join(root, 'web') })));
 
 let laptopDoor;
 if (only.has('door')) {
@@ -162,22 +174,33 @@ const demoRows = demos.demonstrations.map((d) => {
     const pass = recs.filter((r) => r?.result === 'pass').length;
     cells[t] = red ? `red (${red}/${refs.length} red)` : missing || skipped ? `incomplete (${pass}/${refs.length} pass, ${skipped} skipped, ${missing} not run)` : `green (${pass}/${refs.length})`;
   }
-  return { id: d.id, title: d.title, ...cells, notCovered: d.notCovered || [] };
+  const notes = (d.notes || []).map((n) => {
+    const recs = n.checks.map(resolve);
+    const red = recs.filter((r) => r && isRed(r)).length, pass = recs.filter((r) => r?.result === 'pass').length;
+    return `${n.label}: ${red ? `red (${red}/${recs.length} red)` : pass === recs.length ? `green (${pass}/${recs.length})` : `not run (${recs.filter((r) => r?.result === 'skip').map((r) => r.reason)[0] || 'suite not run'})`} (a note; not counted)`;
+  });
+  return { id: d.id, title: d.title, ...cells, notCovered: d.notCovered || [], notes };
 });
 const w = Math.max(...demoRows.map((r) => r.title.length));
 console.log(`\ndemonstrations (laptop door = ${laptopDoor?.name || 'none: the engine does not serve the hosted shapes, so door checks count as not run'})`);
 console.log(`${'#'.padStart(2)}  ${'demonstration'.padEnd(Math.min(w, 70))}  ${demos.targets.map((t) => t.padEnd(46)).join('')}`);
 for (const r of demoRows) {
   console.log(`${String(r.id).padStart(2)}  ${r.title.slice(0, 70).padEnd(Math.min(w, 70))}  ${demos.targets.map((t) => r[t].padEnd(46)).join('')}`);
+  for (const n of r.notes) console.log(`    ${n}`);
   if (a.verbose) for (const n of r.notCovered) console.log(`    not covered: ${n}`);
 }
 
 if (a.json) {
   const lines = records.map((r) => JSON.stringify(r));
   for (const r of demoRows) lines.push(JSON.stringify({ type: 'demonstration', ...r }));
-  lines.push(JSON.stringify({ type: 'summary', target, engine, mcp, sophia: sophia || null, at: new Date().toISOString(), timings: Object.fromEntries(timings), red: records.filter(isRed).length, total: records.length }));
+  lines.push(JSON.stringify({ type: 'summary', target, engine, mcp, sophia: sophia || null, at: new Date().toISOString(), timings: Object.fromEntries(timings), red: records.filter(isRed).length, harnessErrors: records.filter((r) => r.result === 'error').length, total: records.length }));
   fs.writeFileSync(a.json, lines.join('\n') + '\n');
 }
 if (!a.keep) fs.rmSync(root, { recursive: true, force: true });
 else console.log(`kept ${root}`);
-process.exit(records.some(isRed) ? 1 : 0);
+// --allow-known-red: a FAIL on a check labelled with a known defect does not fail the run;
+// a harness ERROR, or a FAIL on an unlabelled check, always does.
+const knownRed = records.filter((r) => r.result === 'fail' && r.known);
+const blocking = records.filter((r) => r.result === 'error' || (r.result === 'fail' && !(allowKnownRed && r.known)));
+if (allowKnownRed) console.log(`\n--allow-known-red: ${knownRed.length} known-defect red allowed; ${blocking.length} blocking (${blocking.filter((r) => r.result === 'error').length} harness error)`);
+process.exit(blocking.length ? 1 : 0);

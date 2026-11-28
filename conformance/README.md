@@ -129,6 +129,44 @@ On a clean temporary HOME it checks, in order:
 
 Steps 7 to 9 skip with a reason when the binary lacks the verb or flag.
 
+## ride suite (`ride/suite.mjs`, tag `local`, about 1 s)
+
+This suite needs `--vehicle <path>` (the chat client); without it the suite is one skip. The probe is `vehicle sessions --json`, which is read-only and needs no model key.
+
+For each world, the engine starts the way the other tools would start it: `sophia up` when `--sophia` is given, else `gardend serve --profile <resolved home> --port <free>`. Then:
+1. A control run with `--gardend <engine url> --key-file <home>/selfhost-key.json` records what this engine answers: a session list, or 503 "local service is not running" on an engine without the ride service.
+2. The no-flag run must get the same answer.
+
+The two worlds:
+- `no-flag-ride-reaches-engine-on-non-default-port`: the home is `~/sophia` and the port is free, not 7674.
+- `no-flag-ride-reaches-engine-in-app-data-home`: `~/.local/share/sophia` exists, so it is the home.
+
+If something already listens on 7674, the check is a skip ("cannot judge").
+
+## web suite (`web/suite.mjs`, tag `local`, about 6 s; about 33 s when it fails)
+
+This suite needs `--engine-archive-dir <unpacked release>` (gardend with `ui/` beside it), `--sophia`, and a `require('playwright')` that resolves. Otherwise it is one skip with the reason.
+
+The journey:
+1. `sophia up --show-key` on a temporary HOME.
+2. Open the link and wait for the app.
+3. Create a note and type a line.
+4. Reload: the line is still there.
+5. Read the same line through `sophia call read_document`.
+
+It waits with `domcontentloaded` plus explicit waits, and locators that pierce the app's shadow roots. When typing fails, it names the app's status banners and saves a screenshot in the run root (kept with `--keep`).
+
+The suite is mapped as a "browser journey" note under demonstrations 1 and 2. The note is printed but not counted.
+
+## CI (`.github/workflows/conformance.yml`, not yet run)
+
+On every push and pull request, the workflow:
+1. Builds the client.
+2. Fetches one engine pinned by `GARDEND_SHA` from the engine's `main-latest` prerelease and checks it against its `.sha256`.
+3. Runs `prove.mjs --allow-known-red` and uploads the JSON lines.
+
+With `--allow-known-red`, a FAIL on a check that carries a known-defect label does not fail the run. A harness ERROR, or a FAIL on an unlabelled check, still does.
+
 ## Red today, and what turns it green
 
 | defect | red checks | turns green when |
@@ -138,5 +176,6 @@ Steps 7 to 9 skip with a reason when the binary lacks the verb or flag.
 | D3: a SIGKILLed client leaves an engine the next client cannot use | `client-sigkill-leaves-nothing-unusable` | the next client attaches (green with 0.7.0) |
 | D4: the engine does not serve `/o/{owner}/g/{graph}/…`, `/control/mcp`, `/me/capabilities` | all of `door[bare]` except the skips; on `door[adapter]`, the socket checks, `me-capabilities-answers` and `another-graph-under-prefix-refused` | the engine serves the hosted shapes itself (`door[native]`) |
 | split home: `sophia` defaults to `~/sophia`, a bare `gardend serve` to `~/.local/share/sophia` | `cli/up-then-bare-serve-same-home` (resolver engine rows skip) | the engine adopts the home rule and gains `gardend home --json` |
+| ride-home: `vehicle` defaults to 127.0.0.1:7674 and `~/sophia/selfhost-key.json` and reads no discovery record | both ride checks | the ride client resolves the home and reads its record |
 | D5: `read-only` and `authoring` tokens get 403 `missing required scope mcp.tools.call` | `viewer-reads-document` | a read-only grant may call read tools over MCP |
-| engine predates round 1 | the engine suite's checks, except `kill9-leaves-record` and `token-create-accepts--profile-dir` | round-1 engine (green) |
+| engine predates round 1 (label `engine-round-1`) | the engine suite's checks, except `kill9-leaves-record` and `token-create-accepts--profile-dir` | round-1 engine (green) |
