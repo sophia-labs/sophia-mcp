@@ -303,6 +303,15 @@ pub async fn run_read_at(
     ))
 }
 
+/// Does this address's `tool` take the argument `arg` (its input schema)?
+async fn list_has_arg(t: &GraphTarget, tool: &str, arg: &str) -> anyhow::Result<bool> {
+    Ok(t.list_tools()
+        .await?
+        .iter()
+        .find(|x| x["name"] == json!(tool))
+        .is_some_and(|x| x["inputSchema"]["properties"].get(arg).is_some()))
+}
+
 /// The confirming command, pinned to the revision a preview saw.
 pub fn restore_command(
     c: &Connected,
@@ -401,7 +410,13 @@ pub async fn run_restore(
         _ => {}
     }
     let mut expected = revision.clone();
-    if xml.is_some() && empty_now {
+    // Engines from ee7fa71 up to c2e51a7 keep an empty note's one empty
+    // block after an xml write (a duplicate id when the snapshot names it,
+    // as a wiped note's does). c2e51a7 fixed that in the same change that
+    // gave delete_blocks `expectedRevision`, so that schema field tells the
+    // two apart: with it, the restore is one write with the pinned revision.
+    let replaces_exactly = list_has_arg(t, "delete_blocks", "expectedRevision").await?;
+    if xml.is_some() && empty_now && !replaces_exactly {
         // On an empty note the engine keeps its one empty block when xml is
         // written, after the content (a duplicate block id when the
         // snapshot holds that id too, as a wiped note's does). Remove the

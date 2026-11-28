@@ -113,6 +113,26 @@ async fn exists(t: &GraphTarget, id: &str) -> anyhow::Result<bool> {
     }
 }
 
+/// The engine's write receipts (`warnings`: a block id named twice is given
+/// a fresh one, and says so), plus `extra`, each printed on stderr as a
+/// warning; the exit code stays what the write made it.
+fn warn(sc: &Value, extra: &[String]) -> Vec<String> {
+    let mut all: Vec<String> = sc["warnings"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    all.extend(extra.iter().cloned());
+    for w in &all {
+        eprintln!("warning: {w}");
+    }
+    all
+}
+
 pub async fn run(v: &DocVerb) -> anyhow::Result<Outcome> {
     match v {
         DocVerb::Ls(a) => {
@@ -206,9 +226,11 @@ pub async fn run(v: &DocVerb) -> anyhow::Result<Outcome> {
             let r = t.call("write_document", args).await?;
             let sc = &r["structuredContent"];
             let what = if existed { "replaced" } else { "created" };
+            let warnings = warn(sc, &[]);
             Ok(Outcome::ok(
                 json!({"door": c.door.name, "graph": t.graph, "documentId": a.id,
-                       "result": what, "revision": sc["revision"], "bytes": body.len()}),
+                       "result": what, "revision": sc["revision"], "bytes": body.len(),
+                       "warnings": warnings}),
                 format!(
                     "{} {} in {} (revision {}).",
                     if existed { "Replaced" } else { "Created" },
@@ -236,9 +258,25 @@ pub async fn run(v: &DocVerb) -> anyhow::Result<Outcome> {
                 )
                 .await?;
             let sc = &r["structuredContent"];
+            // An id the document already holds is not inserted (the engine
+            // keeps the existing block): say so, or the text is silently gone.
+            let mut extra = Vec::new();
+            if let Some(ids) = sc["existing_block_ids"]
+                .as_array()
+                .filter(|a| !a.is_empty())
+            {
+                let ids: Vec<&str> = ids.iter().filter_map(Value::as_str).collect();
+                extra.push(format!(
+                    "{} block(s) not inserted: the document already holds the id(s) {}; leave data-block-id out to get fresh ones",
+                    ids.len(),
+                    ids.join(", ")
+                ));
+            }
+            let warnings = warn(sc, &extra);
             Ok(Outcome::ok(
                 json!({"door": c.door.name, "graph": t.graph, "documentId": a.id,
-                       "blocksInserted": sc["blocks_inserted"], "blockIds": sc["block_ids"]}),
+                       "blocksInserted": sc["blocks_inserted"], "blockIds": sc["block_ids"],
+                       "warnings": warnings}),
                 format!("Appended {} block(s) to {}.", sc["blocks_inserted"], a.id),
             ))
         }

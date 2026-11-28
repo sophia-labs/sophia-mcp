@@ -1976,3 +1976,73 @@ fn graph_backup_and_restore_carry_the_whole_folder() {
     );
     down(&b);
 }
+
+/// A write that names a block id twice, or an append that names an id the
+/// document holds, warns on stderr and keeps its exit code (where the
+/// engine reports it: `warnings` from c2e51a7; `existing_block_ids`).
+#[test]
+fn colliding_block_ids_warn_on_stderr() {
+    let Some(bin) = gardend("colliding_block_ids_warn_on_stderr") else {
+        return;
+    };
+    let bin_s = bin.display().to_string();
+    let u = UserHome::new("dup-ids");
+    assert_eq!(
+        run_json(&u, &["up", "--json"], &engine_args(&bin_s, free_port())).0,
+        0
+    );
+    let go = |args: &[&str], stdin: &str| {
+        let mut child = u
+            .cmd(env!("CARGO_BIN_EXE_sophia"))
+            .args(args)
+            .args(["--garden-bin", &bin_s])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stdin.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        (
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stdout).to_string(),
+            String::from_utf8_lossy(&out.stderr).to_string(),
+        )
+    };
+    assert_eq!(go(&["graph", "new", "g", "--json"], "").0, 0);
+    let dup = r#"<paragraph data-block-id="block-same">a</paragraph><paragraph data-block-id="block-same">b</paragraph>"#;
+    let (c, out, err) = go(
+        &[
+            "doc", "write", "d", "--graph", "g", "--format", "xml", "--json",
+        ],
+        dup,
+    );
+    assert_eq!(c, 0, "{out}{err}");
+    let v: Value = serde_json::from_str(out.trim()).unwrap();
+    if v["warnings"].as_array().is_some_and(|w| !w.is_empty()) {
+        assert!(
+            err.contains("warning:") && err.contains("block-same"),
+            "{err}"
+        );
+    }
+    let (c, out, err) = go(
+        &[
+            "doc", "append", "d", "--graph", "g", "--format", "xml", "--json",
+        ],
+        r#"<paragraph data-block-id="block-same">c</paragraph>"#,
+    );
+    assert_eq!(c, 0, "{out}{err}");
+    let v: Value = serde_json::from_str(out.trim()).unwrap();
+    if v["blocksInserted"] == 0 {
+        assert!(
+            err.contains("not inserted") && err.contains("block-same"),
+            "{err}"
+        );
+    }
+    assert_eq!(run_json(&u, &["down", "--json"], &[]).0, 0);
+}
