@@ -260,7 +260,15 @@ Small checks for the verbs no other suite proves:
 
 ## ride-host (`ride/host.mjs`; `--ride-suite-dir <vehicle>/conformance/ride-host`)
 
-This runs the vehicle repo's own ride-host suite (`run.mjs`) against its reference host (`reference-host/serve.mjs`). The host is started on a free port with two tokens and stopped afterwards. The rows are folded into the board unchanged under the suite name `ride-host`, and they map to demonstration 10.
+This runs the vehicle repo's own ride-host suite (`run.mjs`, 33 checks) against each host it ships, and its crash test (`durability.mjs`) against the durable ones. The rows keep their own verdicts.
+
+The suites:
+- `ride-host`: the reference host in memory.
+- `ride-host[sqlite]`: the reference host on SQLite.
+- `ride-host[worker]`: the Durable Object host under the local Workers runtime (`wrangler dev --local`). Started in its own process group and stopped as a group. It runs only when `worker-host/node_modules` exists; otherwise it is a plain skip.
+- `ride-durability[sqlite]` and `ride-durability[worker]`: the crash test, with `--loops 5`.
+
+Demonstration 10 maps the memory and SQLite rows to the laptop column, and the worker rows to the `cf-local` column. These are the first rows that column can show. A column other than the run's target is judged only from rows that ran for it here. A ref ending in `/*` stands for every row of that suite.
 
 ## running time
 
