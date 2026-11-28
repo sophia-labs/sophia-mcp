@@ -476,7 +476,11 @@ pub const COMMANDS: &[Spec] = &[
         proofs: &[
             "travel/restore-into-another-home",
             "travel/restore-a-second-time-exits-1",
-            "travel/restore-as-with-the-archive-id-taken-refuses-and-changes-nothing",
+            "travel/restore-as-beside-the-live-graph-reads-the-older-copy",
+            "travel/restore-as-beside-leaves-the-live-graph-files-unchanged",
+            "travel/restore-as-from-folder-leaves-no-temporary-folder",
+            "travel/restore-as-with-the-engine-running-leaves-it-running",
+            "travel/restore-as-onto-a-taken-new-id-refuses",
             "travel/restore-as-keeps-every-note",
             "travel/restore-as-leaves-no-original-and-no-engine-running",
             "travel/restore-through-a-door-exits-3",

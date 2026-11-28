@@ -273,6 +273,11 @@ export async function runTravel(ctx) {
     // As the CLI decides: does the control plane list backup_graph?
     const tl = await fetch(`${A.base}/control/mcp`, { method: 'POST', headers: { authorization: `Bearer ${A.key}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }) }).then((r) => r.text()).catch(() => '');
     const offers = /"backup_graph"/.test(tl);
+    // The same probe for `restore --as`: an engine whose control plane lists duplicate_graph_from_folder (gardend
+    // >= 5126bf8) copies the archive from a temporary folder, beside the graph it came from; an older one needs the
+    // archive's own id free.
+    const fromFolder = /"duplicate_graph_from_folder"/.test(tl);
+    const noFromFolder = !fromFolder && 'this engine has no duplicate_graph_from_folder (it predates 5126bf8): see restore-as-on-an-engine-without-from-folder-needs-the-id-free';
     const noRunning = !offers && 'this engine has no backup_graph (it predates d74cc39): see backup-on-an-engine-without-backup-graph-says-upgrade';
     let bjr, writes = [], busyAfter;
     if (!noBackup && offers) {
@@ -357,14 +362,6 @@ export async function runTravel(ctx) {
       const r = await C.go(['graph', 'restore', bk, '--json']);
       ensure(r.code === 1 && tree(cHome) === pre, `a second restore: ${said(r)}; home changed: ${tree(cHome) !== pre}`);
     });
-    await t.check('restore-as-with-the-archive-id-taken-refuses-and-changes-nothing', {}, async () => {
-      if (noBackup) skip(noBackup);
-      ensure(C, 'cannot judge: no first restore');
-      const pre = tree(cHome);
-      const r = await C.go(['graph', 'restore', bk, '--as', 'travel-copy', '--json']);
-      ensure(r.code === 3 && tree(cHome) === pre, `restore --as while ${GRAPH} is taken here: ${said(r)}; home changed: ${tree(cHome) !== pre}`);
-      return said(r);
-    });
     // Damaged archives, into a home of their own: nothing may be placed.
     const remade = async (name, edit) => {
       const x = path.join(root, 'out', `${name}.d`); fs.mkdirSync(x, { recursive: true });
@@ -417,6 +414,9 @@ export async function runTravel(ctx) {
         fc = await facts(C);
       }
     }
+    const readOn = async (h, g, d) => String((await callTool(h.mcp, 'read_document', { graphId: g, documentId: d, format: 'markdown' }, { token: h.key })).payload?.content ?? '');
+    const graphsOf = (h) => { const g = path.join(h, 'sophia', 'graphs'); return fs.existsSync(g) ? fs.readdirSync(g) : []; };
+    const engineUp = (h) => { const rec = readJson(path.join(h, 'sophia', 'loopback.json')); try { return Boolean(rec?.pid) && process.kill(rec.pid, 0); } catch { return false; } };
     const needC = () => { if (noBackup) skip(noBackup); ensure(fc, 'cannot judge: no restored home to read'); };
     await t.check('backup-keeps-documents-folder-and-place', {}, async () => {
       needC();
@@ -444,6 +444,93 @@ export async function runTravel(ctx) {
       ensure(fa.blockIds.join() === fc.blockIds.join() && fc.heading && fc.bold, `block ids or formatting differ`);
       return `createdAt ${fc.createdAt}; ${fc.blockIds.length} block ids`;
     });
+    // restore --as beside the live graph it came from (home C holds the restored travel, which then moves on).
+    const OLD_A = DOCS['travel-a'], NEW_A = 'Travel note A: OSPREY-41, changed after the backup.';
+    const liveFiles = (d) => { const out = {}; for (const n of tree(d).split('\n').filter(Boolean)) { const p = path.join(d, n); if (fs.statSync(p).isFile() && !/^(LOCK|LOG|LOG\.old\..*|\.lock)$/.test(path.basename(n))) out[n] = sha256(p); } return out; };
+    const pidOf = (h) => readJson(path.join(h, 'sophia', 'loopback.json'))?.pid;
+    const alive = (pid) => { try { return Boolean(pid) && process.kill(pid, 0); } catch { return false; } };
+    let running, beside, besideFacts;
+    const cTmp = path.join(root, 'tmp-c'); fs.mkdirSync(cTmp, { recursive: true });
+    const cGo = (args) => run(ctx.sophia, args, { env: { ...C.env, TMPDIR: cTmp }, cwd: C.dir, timeoutMs: 120000 });
+    if (fc) {
+      await callTool(C.mcp, 'write_document', { graphId: GRAPH, documentId: 'travel-a', title: 'travel-a', content: NEW_A, format: 'markdown' }, { token: C.key });
+      await callTool(C.mcp, 'create_graph', { graph_id: 'taken-here', title: 'taken here' }, { token: C.key });
+      // With the engine running.
+      const pid = pidOf(cHome), pre = tree(cHome);
+      const r = await cGo(['graph', 'restore', bk, '--as', 'travel-older-running', '--json']);
+      running = { r, j: parse(r.stdout), pid, pidAfter: pidOf(cHome), alive: alive(pid), preTree: pre, postTree: tree(cHome), read: r.code === 0 ? await readOn(C, 'travel-older-running', 'travel-a') : undefined };
+      // With the engine stopped: the live graph's files before and after.
+      await C.go(['down', '--json'], 30000);
+      const before = liveFiles(path.join(cHome, 'sophia', 'graphs', GRAPH)), preTree = tree(cHome);
+      const b = await cGo(['graph', 'restore', bk, '--as', 'travel-older', '--json']);
+      beside = { r: b, j: parse(b.stdout), before, after: liveFiles(path.join(cHome, 'sophia', 'graphs', GRAPH)), preTree, postTree: tree(cHome), up: engineUp(cHome), tmpLeft: fs.readdirSync(cTmp) };
+      const up = parse((await C.go(['up', '--json'])).stdout);
+      const rec = up?.home && readJson(path.join(up.home, 'loopback.json'));
+      if (rec) {
+        C = { ...C, base: `http://127.0.0.1:${rec.port}`, mcp: `http://127.0.0.1:${rec.port}/mcp`, key: readJson(path.join(up.home, 'selfhost-key.json'))?.key };
+        besideFacts = { copy: b.code === 0 ? await readOn(C, 'travel-older', 'travel-a') : undefined, live: await readOn(C, GRAPH, 'travel-a') };
+      }
+    }
+    const needBeside = () => { if (noBackup) skip(noBackup); ensure(beside, 'cannot judge: no restored home to restore beside'); };
+    const besideRow = { known: 'folder-dup-absent' };
+    await t.check('restore-as-on-an-engine-without-from-folder-needs-the-id-free', {}, () => {
+      needBeside();
+      if (fromFolder) skip('this engine copies from a folder (duplicate_graph_from_folder): see restore-as-beside-the-live-graph-reads-the-older-copy');
+      // The CLI starts the engine to ask what it offers and stops it again, so the engine's own runtime files move;
+      // the claim is about the graphs: nothing placed, and the live graph's files unchanged.
+      const g = (t) => t.split('\n').filter((n) => n.startsWith('sophia/graphs/') && !/(^|\/)(LOCK|LOG|LOG\.old\..*|\.lock)$/.test(n));
+      const was = g(beside.preTree), now = g(beside.postTree);
+      const delta = [...now.filter((n) => !was.includes(n)).map((n) => `+${n}`), ...was.filter((n) => !now.includes(n)).map((n) => `-${n}`)];
+      const changed = Object.keys(beside.before).filter((k) => beside.before[k] !== beside.after[k]);
+      ensure(beside.r.code === 3 && !delta.length && !changed.length, `restore --as while ${GRAPH} is taken here, on an engine without duplicate_graph_from_folder: ${said(beside.r)}; under graphs/: ${delta.slice(0, 8).join(' ') || 'nothing added or removed'}; ${changed.length} of the live graph's files changed`);
+      return `${said(beside.r).replace(/\/tmp\/\S+/g, '<home>').slice(0, 120)}; nothing placed under graphs/, the live graph's ${Object.keys(beside.before).length} files unchanged`;
+    });
+    await t.check('restore-as-beside-the-live-graph-reads-the-older-copy', besideRow, () => {
+      needBeside();
+      if (!fromFolder) fail(noFromFolder);
+      ensure(beside.r.code === 0, `restore --as travel-older beside the live ${GRAPH}: ${said(beside.r)}`);
+      ensure(/duplicate_graph_from_folder/.test(String(beside.j?.route)), `.route is ${JSON.stringify(beside.j?.route)}`);
+      ensure(besideFacts?.copy?.includes(OLD_A) && !besideFacts.copy.includes('changed after') && besideFacts.live.includes(NEW_A), `travel-older/travel-a reads ${JSON.stringify(besideFacts?.copy?.slice(0, 60))}; ${GRAPH}/travel-a reads ${JSON.stringify(besideFacts?.live?.slice(0, 60))}`);
+      return `exit 0 via ${beside.j.route.split(' ')[0]}; the copy reads the backed-up text, the live graph its newer one (${beside.j.restorePointCount} restore point(s) carried)`;
+    });
+    await t.check('restore-as-beside-leaves-the-live-graph-files-unchanged', besideRow, () => {
+      needBeside();
+      if (!fromFolder) fail(noFromFolder);
+      ensure(beside.r.code === 0, `cannot judge: ${said(beside.r)}`);
+      const keys = [...new Set([...Object.keys(beside.before), ...Object.keys(beside.after)])];
+      const changed = keys.filter((k) => beside.before[k] !== beside.after[k]);
+      ensure(keys.length && !changed.length, `graphs/${GRAPH}: ${changed.length} of ${keys.length} files differ: ${changed.slice(0, 4).join(', ')}`);
+      return `${keys.length} files of graphs/${GRAPH} hashed before and after (LOCK and LOG left out): all the same`;
+    });
+    await t.check('restore-as-from-folder-leaves-no-temporary-folder', besideRow, () => {
+      needBeside();
+      if (!fromFolder) fail(noFromFolder);
+      ensure(beside.r.code === 0, `cannot judge: ${said(beside.r)}`);
+      const added = beside.postTree.split('\n').filter((n) => n && !beside.preTree.split('\n').includes(n) && !n.startsWith('sophia/graphs/travel-older'));
+      ensure(!beside.tmpLeft.length, `left in TMPDIR: ${beside.tmpLeft.join(', ')}`);
+      ensure(!added.some((n) => /sophia-restore-/.test(n)), `left in the home: ${added.filter((n) => /sophia-restore-/.test(n)).join(', ')}`);
+      ensure(!beside.up, 'the engine started for the copy is still running');
+      return 'TMPDIR empty afterwards, nothing staged in the home, and the engine started for it stopped again';
+    });
+    await t.check('restore-as-with-the-engine-running-leaves-it-running', {}, () => {
+      needBeside();
+      ensure(running.alive && running.pidAfter === running.pid, `the engine (pid ${running.pid}) after restore --as: ${running.alive ? 'alive' : 'gone'}, the record names pid ${running.pidAfter}`);
+      if (fromFolder) {
+        ensure(running.r.code === 0 && running.read?.includes(OLD_A), `restore --as with the engine up: ${said(running.r)}; the copy reads ${JSON.stringify(running.read?.slice(0, 60))}`);
+        return `exit 0; the same engine (pid ${running.pid}) still runs and serves travel-older-running`;
+      }
+      ensure(running.r.code === 1 && /sophia down/.test(running.r.stdout + running.r.stderr) && running.postTree === running.preTree, `restore --as with an engine too old to copy from a folder up: ${said(running.r)}; home changed: ${running.postTree !== running.preTree}`);
+      return `an engine without duplicate_graph_from_folder: exit 1, says to stop it with \`sophia down\`; the engine (pid ${running.pid}) still runs, nothing changed`;
+    });
+    await t.check('restore-as-onto-a-taken-new-id-refuses', {}, async () => {
+      needBeside();
+      if (C.key) await C.go(['down', '--json'], 30000);
+      const pre = tree(cHome);
+      const r = await cGo(['graph', 'restore', bk, '--as', 'taken-here', '--json']);
+      ensure(r.code === 1 && tree(cHome) === pre && /already has a graph taken-here/.test(r.stdout + r.stderr), `restore --as taken-here (a graph of this home): ${said(r)}; home changed: ${tree(cHome) !== pre}`);
+      return said(r).replace(/\/tmp\/\S+/g, '<home>');
+    });
+
     // The running copy, restored into a home of its own.
     let F, fF;
     if (!noBackup && offers && bjr?.r.code === 0) {
@@ -458,7 +545,6 @@ export async function runTravel(ctx) {
       } else fF = { restoreFailed: said(rr) };
     }
     const needF = () => { if (noBackup) skip(noBackup); if (!offers) fail(noRunning); ensure(fF && !fF.restoreFailed, `cannot judge: the running copy did not restore (${fF?.restoreFailed ?? 'no copy'})`); };
-    const readOn = async (h, g, d) => String((await callTool(h.mcp, 'read_document', { graphId: g, documentId: d, format: 'markdown' }, { token: h.key })).payload?.content ?? '');
     await t.check('backup-while-running-is-one-point-in-time', { known: 'backup-graph-absent' }, async () => {
       needF();
       const busy = await readOn(F, GRAPH, 'busy');
@@ -493,8 +579,6 @@ export async function runTravel(ctx) {
       const r = await E.go(['graph', 'restore', bk, '--as', 'travel-copy', '--json']);
       ej = { r, j: parse(r.stdout) };
     }
-    const graphsOf = (h) => { const g = path.join(h, 'sophia', 'graphs'); return fs.existsSync(g) ? fs.readdirSync(g) : []; };
-    const engineUp = (h) => { const rec = readJson(path.join(h, 'sophia', 'loopback.json')); try { return Boolean(rec?.pid) && process.kill(rec.pid, 0); } catch { return false; } };
     let eUp;
     const needE = async () => {
       if (noBackup) skip(noBackup);
@@ -539,19 +623,47 @@ export async function runTravel(ctx) {
       return '"before the trip" is there, and restoring to it succeeded';
     });
     if (eUp) await E.go(['down', '--json'], 30000);
+    // A step fails after something is placed. Only the older route places anything (under the archive's own id,
+    // then the engine copies it and purges the original): an engine that starts once, for the probe, and cannot
+    // start again for the copy leaves the placed original, and the CLI must say so. An engine that copies from a
+    // folder places nothing in the home, so the step that can fail is the engine's copy itself: an archive whose
+    // folder holds only graph.json (its manifest says so, so the CLI's checks pass) is refused by the engine as
+    // no_store, and nothing may be left.
     await t.check('restore-as-says-what-is-left-when-a-step-fails', {}, async () => {
       if (noBackup) skip(noBackup);
       ensure(bj, 'cannot judge: no backup');
-      // A step after the folder is placed fails: the engine named by --garden-bin cannot start.
+      if (fromFolder) skip('this engine copies from a folder and places nothing under the archive\'s id, so no step leaves anything: see restore-as-from-folder-a-refused-copy-leaves-nothing');
       const H = await fresh('home-h');
       const hHome = path.join(H.dir, 'home');
-      const broken = path.join(H.dir, 'gardend-that-exits'); fs.writeFileSync(broken, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
-      const r = await run(ctx.sophia, ['graph', 'restore', bk, '--as', 'travel-copy', '--garden-bin', broken, '--json'], { env: { ...H.env, SOPHIA_MCP_LOCAL_HEALTH_TIMEOUT: '2' }, cwd: H.dir, timeoutMs: 60000 });
+      const once = path.join(H.dir, 'gardend-that-starts-once');
+      fs.writeFileSync(once, `#!/bin/sh\nif [ "$1" = serve ]; then\n  n=$(cat "$0.starts" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$0.starts"\n  [ $n -ge 2 ] && exit 1\nfi\nexec ${JSON.stringify(ctx.engine)} "$@"\n`, { mode: 0o755 });
+      const r = await run(ctx.sophia, ['graph', 'restore', bk, '--as', 'travel-copy', '--garden-bin', once, '--json'], { env: { ...H.env, SOPHIA_MCP_LOCAL_HEALTH_TIMEOUT: '5' }, cwd: H.dir, timeoutMs: 90000 });
       const said2 = String(parse(r.stdout)?.error ?? r.stderr);
       const now = graphsOf(hHome);
-      ensure(r.code === 1, `restore --as with an engine that cannot start: ${said(r)}`);
+      const starts = fs.readFileSync(`${once}.starts`, 'utf8').trim();
+      ensure(r.code === 1, `restore --as with an engine that starts once (${starts} starts asked): ${said(r)}`);
       ensure(/What is left/.test(said2) && now.includes(GRAPH) && said2.includes(`graphs/${GRAPH}`) && !now.includes('travel-copy'), `what it said: ${said2.slice(-220)}; graphs now: ${now.join(', ')}`);
-      return said2.match(/What is left[^;]*/)?.[0]?.replace(/\/tmp\/[^ :]+/g, '<home>').slice(0, 160);
+      return `${starts} starts asked, the second refused; ` + said2.match(/What is left[^;]*/)?.[0]?.replace(/\/tmp\/[^ :]+/g, '<home>').slice(0, 160);
+    });
+    await t.check('restore-as-from-folder-a-refused-copy-leaves-nothing', { known: 'folder-dup-absent' }, async () => {
+      if (noBackup) skip(noBackup);
+      ensure(bj, 'cannot judge: no backup');
+      if (!fromFolder) fail(noFromFolder);
+      const f = await remade('storeless', (x, names) => {
+        const p = path.join(x, 'sophia-backup.json'); const m = JSON.parse(fs.readFileSync(p, 'utf8'));
+        m.files = m.files.filter((e) => e.path === 'graph.json'); fs.writeFileSync(p, JSON.stringify(m));
+        names.splice(0, names.length, 'sophia-backup.json', `${GRAPH}/graph.json`);
+      });
+      const I = await fresh('home-i');
+      const iHome = path.join(I.dir, 'home');
+      const iTmp = path.join(root, 'tmp-i'); fs.mkdirSync(iTmp, { recursive: true });
+      const pre = graphsOf(iHome).join();
+      const r = await run(ctx.sophia, ['graph', 'restore', f, '--as', 'travel-copy', '--json'], { env: { ...I.env, TMPDIR: iTmp }, cwd: I.dir, timeoutMs: 90000 });
+      const said2 = String(parse(r.stdout)?.error ?? r.stderr);
+      ensure(r.code === 1 && /duplicate_graph_from_folder/.test(said2), `restore --as of an archive without its store: ${said(r)}`);
+      ensure(/nothing restored as travel-copy/.test(said2) && /temporary copy is removed/.test(said2), `what it said: ${said2.slice(-220)}`);
+      ensure(graphsOf(iHome).join() === pre && !fs.readdirSync(iTmp).length && !engineUp(iHome), `graphs before [${pre}], after [${graphsOf(iHome)}]; TMPDIR holds [${fs.readdirSync(iTmp)}]; engine still up: ${engineUp(iHome)}`);
+      return `exit 1: ${said2.replace(/\/tmp\/\S+/g, '<tmp>').slice(0, 200)}; no graph made, TMPDIR empty, the engine stopped again`;
     });
     await t.check('restore-as-without-an-engine-places-nothing', {}, async () => {
       if (noBackup) skip(noBackup);

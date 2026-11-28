@@ -187,6 +187,11 @@
       "status": "fixed",
       "fixedIn": "engine >= 7f57b32",
       "what": "duplicate_graph dropped the source's restore points and ignored preserveCreatedAt (always stamped now)"
+    },
+    "folder-dup-absent": {
+      "status": "fixed",
+      "fixedIn": "engine >= 5126bf8",
+      "what": "no duplicate_graph_from_folder on the control plane: `sophia graph restore --as` could not restore beside the graph the archive came from (the archive's own id had to be free)"
     }
   }
 }

@@ -208,7 +208,11 @@
       "travel/backup-keeps-the-restore-point",
       "travel/backup-keeps-the-artifact",
       "travel/backup-keeps-created-at-and-block-ids",
-      "travel/restore-as-with-the-archive-id-taken-refuses-and-changes-nothing",
+      "travel/restore-as-beside-the-live-graph-reads-the-older-copy",
+      "travel/restore-as-beside-leaves-the-live-graph-files-unchanged",
+      "travel/restore-as-from-folder-leaves-no-temporary-folder",
+      "travel/restore-as-with-the-engine-running-leaves-it-running",
+      "travel/restore-as-onto-a-taken-new-id-refuses",
       "travel/restore-as-keeps-every-note",
       "travel/restore-as-leaves-no-original-and-no-engine-running"
     ],
