@@ -46,6 +46,35 @@ mkdir -p "$HOME"
 cleanup() { "$sophia" grapevine off >/dev/null 2>&1 || true; "$sophia" down >/dev/null 2>&1 || true; rm -rf "$work"; }
 trap cleanup EXIT
 step() { printf '\n$ %s\n' "$*"; }
+# What the person's settings look like on disk: each file directly under
+# services/, its mode, and its content (settings files: names only).
+settings() {
+  local d="$HOME/sophia/services"
+  for f in "$d"/* "$d"/../services.env; do
+    [ -f "$f" ] || continue
+    case "$f" in *.supervisor.json) continue ;; esac
+    local mode; mode="$(stat -c %a "$f")"
+    case "$f" in
+      *.env) printf '%s %s %s\n' "$(basename "$f")" "$mode" "$(grep -v '^#' "$f" | cut -d= -f1 | sort | tr '\n' ' ')" ;;
+      *.json) printf '%s %s %s\n' "$(basename "$f")" "$mode" "$(jq -cS . "$f")" ;;
+      *) printf '%s %s %s\n' "$(basename "$f")" "$mode" "$(tr -d '\n' < "$f")" ;;
+    esac
+  done
+}
+snapshot_to="${SOPHIA_GRAPEVINE_SETTINGS_OUT:-}"
+# What the earlier sophia (which wrote these files itself) left, so the move
+# to the engine's own service calls is invisible on disk.
+expect_on='choreograph.autostart 600 on
+grapevine.autostart 600 on
+grapevine.grant.json 600 {"grant":"grapevine","graphs":["grapevine"]}
+matrix.autostart 600 on
+matrix.env 600 MATRIX_CLIENT_PORT '
+expect_off='choreograph.autostart 600 off
+grapevine.autostart 600 off
+matrix.autostart 600 off
+matrix.env 600 MATRIX_CLIENT_PORT '
+same_as() { [ "$(settings)" = "$1" ] || fail "the settings on disk differ from before: $(settings)"; }
+record() { if [ -n "$snapshot_to" ]; then { echo "== $1"; settings; } >> "$snapshot_to"; fi; settings | sed 's/^/  /'; }
 fail() { echo "CHECK FAILED: $*" >&2; exit 1; }
 try() { set +e; out="$("$@" </dev/null)"; code=$?; set -e; }
 echo "(the profile's matrix folder path is $(printf %s "$HOME/sophia/services/matrix" | wc -c) bytes)"
@@ -58,10 +87,11 @@ port="$(free)"
 step sophia grapevine setup --allow-grapevine --client-port "<free port>"
 try "$sophia" grapevine setup --allow-grapevine --client-port "$port"; echo "$out"; [ "$code" = 0 ] || fail "exit $code"
 grep -q "fixed forever" <<<"$out" || fail "the server name was not said to be permanent"
-grep -q '"grant":"grapevine"' "$HOME/sophia/services/grapevine.grant.json" || fail "no grant"
+jq -e '.grant == "grapevine" and .graphs == ["grapevine"]' "$HOME/sophia/services/grapevine.grant.json" >/dev/null || fail "no grant"
 pw="$(jq -r .password "$HOME/sophia/services/matrix/owner.json")"
 if grep -qF -- "$pw" <<<"$out"; then fail "the owner's password was printed"; fi; unset pw
 
+echo "settings after setup:"; record "after setup"; same_as "$expect_on"
 step "python3 scripts/matrix-ask.py <profile> http://127.0.0.1:<port> 'is the fence holding?'"
 reply="$(python3 -I "$repo/scripts/matrix-ask.py" "$HOME/sophia" "http://127.0.0.1:$port" "is the fence holding?")" || fail "no reply: $reply"
 echo "$reply" | jq -c '{agent, reply}'
@@ -71,9 +101,11 @@ try "$sophia" grapevine status; echo "$out"; [ "$code" = 0 ] || fail "exit $code
 try "$sophia" grapevine status --json
 jq -e '[.services[] | select(.service != "choreograph") | .state] == ["running","running"] and .localOnly == true and (.room | startswith("!"))' <<<"$out" >/dev/null || fail "status: $out"
 
+echo "settings after status:"; record "after status"; same_as "$expect_on"
 step sophia grapevine off
 try "$sophia" grapevine off; echo "$out"; [ "$code" = 0 ] || fail "exit $code"
 [ ! -e "$HOME/sophia/services/grapevine.grant.json" ] || fail "the grant was not withdrawn"
+echo "settings after off:"; record "after off"; same_as "$expect_off"
 "$sophia" down --json | jq -c '{stopped}'
 sleep 1
 left="$(pgrep -af "$work" || true)"; [ -z "$left" ] || fail "still running: $left"
