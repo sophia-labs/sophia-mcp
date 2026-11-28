@@ -2036,12 +2036,24 @@ fn colliding_block_ids_warn_on_stderr() {
         ],
         r#"<paragraph data-block-id="block-same">c</paragraph>"#,
     );
-    assert_eq!(c, 0, "{out}{err}");
-    let v: Value = serde_json::from_str(out.trim()).unwrap();
-    if v["blocksInserted"] == 0 {
+    // Engines differ on an id the document already holds with other text.
+    // Older ones skip the block silently (the CLI then warns itself); from
+    // gardend 24701eb the engine refuses and names the id. Either way the
+    // text is not added and the person is told which id collided.
+    if c == 0 {
+        let v: Value = serde_json::from_str(out.trim()).unwrap();
+        if v["blocksInserted"] == 0 {
+            assert!(
+                err.contains("not inserted") && err.contains("block-same"),
+                "{err}"
+            );
+        }
+    } else {
+        assert_eq!(c, 1, "{out}{err}");
+        let said = format!("{out}{err}");
         assert!(
-            err.contains("not inserted") && err.contains("block-same"),
-            "{err}"
+            said.contains("block-same") && said.contains("nothing was inserted"),
+            "{said}"
         );
     }
     assert_eq!(run_json(&u, &["down", "--json"], &[]).0, 0);
