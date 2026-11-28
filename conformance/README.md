@@ -158,6 +158,20 @@ It waits with `domcontentloaded` plus explicit waits, and locators that pierce t
 
 The suite is mapped as a "browser journey" note under demonstrations 1 and 2. The note is printed but not counted.
 
+## fresh suite (`fresh/suite.mjs`, tag `local`, about 15 to 20 s)
+
+This suite walks the first-run path on a machine that has nothing:
+
+1. Build a release in the shape `release.yml` writes, from the given `sophia` and `sophia-mcp`: `sophia-mcp-v<ver>-<target>.tar.gz`, `SHA256SUMS` and `release.json`.
+2. Serve that release from a local static server at GitHub's download paths.
+3. Run `scripts/install.sh` with `SOPHIA_MCP_UPDATE_URL` pointing at the server, in a temporary HOME whose PATH is only `/usr/bin:/bin`.
+4. With only the installed binary, check in order: `install-script-installs-both-binaries`, `doctor-on-the-fresh-machine`, `up-starts-the-engine`, `first-graph-created` (with the seconds from install start), `connect-claude-entry-answers` (one call through the written `.mcp.json` entry, in a project outside HOME), `down-stops-the-engine` and `uninstall-leaves-only-the-home`.
+   - After uninstall, only the home, `~/.local/bin/{sophia,sophia-mcp}` (which uninstall tells the person to delete) and empty directories may remain.
+   - Nothing may remain in TMPDIR, and no process may be left.
+5. Check `tampered-release-refused-and-nothing-left`: the archive is changed by one byte, so install must refuse and leave nothing.
+
+By default the engine is `--engine`, placed on the minimal PATH outside HOME. With `--network`, nothing is placed and `sophia up` fetches the released engine from GitHub. The first row (`mode`) and the scoreboard notes say which mode ran.
+
 ## CI (`.github/workflows/conformance.yml`, not yet run)
 
 On every push and pull request, the workflow:
@@ -177,5 +191,6 @@ With `--allow-known-red`, a FAIL on a check that carries a known-defect label do
 | D4: the engine does not serve `/o/{owner}/g/{graph}/…`, `/control/mcp`, `/me/capabilities` | all of `door[bare]` except the skips; on `door[adapter]`, the socket checks, `me-capabilities-answers` and `another-graph-under-prefix-refused` | the engine serves the hosted shapes itself (`door[native]`) |
 | split home: `sophia` defaults to `~/sophia`, a bare `gardend serve` to `~/.local/share/sophia` | `cli/up-then-bare-serve-same-home` (resolver engine rows skip) | the engine adopts the home rule and gains `gardend home --json` |
 | ride-home: `vehicle` defaults to 127.0.0.1:7674 and `~/sophia/selfhost-key.json` and reads no discovery record | both ride checks | the ride client resolves the home and reads its record |
+| uninstall-leftovers: `sophia uninstall` leaves `~/.cache/sophia-mcp/update-check.json` | `fresh/uninstall-leaves-only-the-home` | uninstall also removes the update-check cache |
 | D5: `read-only` and `authoring` tokens get 403 `missing required scope mcp.tools.call` | `viewer-reads-document` | a read-only grant may call read tools over MCP |
 | engine predates round 1 (label `engine-round-1`) | the engine suite's checks, except `kill9-leaves-record` and `token-create-accepts--profile-dir` | round-1 engine (green) |
