@@ -213,7 +213,12 @@
         "integrity/resent-acknowledged-create-keeps-content",
         "integrity/resent-stuck-create-keeps-content",
         "integrity/resent-applied-recreate-keeps-content",
-        "integrity/resent-stuck-recreate-keeps-content"
+        "integrity/resent-stuck-recreate-keeps-content",
+        "integrity/a-pull-does-not-wipe-a-note-with-a-stuck-create",
+        "integrity/repair-adopts-the-client-identity",
+        "integrity/repair-does-not-adopt-a-named-identity",
+        "integrity/repair-keeps-history-of-a-wiped-note",
+        "integrity/offline-pull-admits-what-the-bundle-carries"
       ],
       "cf-local": [],
       "cf-real": [],

@@ -167,6 +167,108 @@ export async function runIntegrity(ctx) {
         return `damaged with the older engine; re-send receipt ${receipt(again)}; content kept`;
       } finally { await ne.eng.stop(); }
     });
+    // ---- repair and pull, on notes an older engine left stuck: one old session
+    // makes all of them, one session of the engine under test judges them.
+    {
+      const rroot = path.join(root, 'repair'), profile = path.join(rroot, 'profile');
+      const names = ['repair-adopts-the-client-identity', 'repair-does-not-adopt-a-named-identity', 'repair-keeps-history-of-a-wiped-note', 'a-pull-does-not-wipe-a-note-with-a-stuck-create'];
+      const labels = { 'a-pull-does-not-wipe-a-note-with-a-stuck-create': 'pull-rewipes' };
+      if (!ctx.oldEngine || !fs.existsSync(ctx.oldEngine)) {
+        for (const n of names) await t.skip(n, { known: labels[n] || 'stuck-create-repair' }, 'no --old-engine given: a stuck create cannot be made by racing a fixed engine');
+      } else {
+        const update = (doc, inc) => ({ kind: 'documentUpdate', operationId: `int-u-${randomUUID()}`, documentId: doc, documentIncarnation: inc, updateBase64: 'AAA=' });
+        const o = await open(ctx.oldEngine, rroot, profile, 'old');
+        await o.call('create_graph', { graph_id: GRAPH, title: 'Garden' });
+        const g = (await o.call('source_pull', { graphId: GRAPH }))?.graphIncarnation;
+        const stuck = async (label) => {
+          for (let tries = 0; tries < 20; tries++) {
+            const op = createOp(`doc-${label}-${randomUUID().slice(0, 6)}`);
+            let done = false;
+            const push = o.call('source_push', { graphId: GRAPH, graphIncarnation: g, operations: [op] }).finally(() => { done = true; });
+            while (!done) await o.blob(op.documentId);
+            const res = await push;
+            const b = await o.blob(op.documentId);
+            if (b.status === 200 && b.inc !== op.newDocumentIncarnation && !(res?.ok && receipt(res) === 'applied')) return { op, X: b.inc };
+          }
+          return undefined;
+        };
+        const S = { adopt: await stuck('adopt'), named: await stuck('named'), wiped: await stuck('wiped'), pull: await stuck('pull') };
+        // The old engine re-runs every stuck create on any later push or pull,
+        // emptying it: so the wipe and the named update come first, and the
+        // text the other notes must keep is written last.
+        const write = (s, label) => s && o.call('write_document', { graphId: GRAPH, document_id: s.op.documentId, content: `written under the foreign identity (${label})` });
+        await write(S.wiped, 'wiped');
+        if (S.wiped) await o.call('source_push', { graphId: GRAPH, graphIncarnation: g, operations: [S.wiped.op] });
+        const wipedBefore = S.wiped && await o.content(S.wiped.op.documentId);
+        if (S.named) await o.call('source_push', { graphId: GRAPH, graphIncarnation: g, operations: [update(S.named.op.documentId, S.named.X)] });
+        await write(S.named, 'named'); await write(S.adopt, 'adopt'); await write(S.pull, 'pull');
+        await o.eng.stop();
+        const ne = await open(ctx.engine, rroot, profile, 'engine');
+        try {
+          const need = (s) => { if (!s) skip('the --old-engine left no stuck create in 20 tries (it may already be fixed)'); };
+          const adopted = (r) => r?.receipts?.[0]?.outcome?.adoptedIdentity;
+          // First, before any push here: a pull alone must not empty a stuck note.
+          await t.check('a-pull-does-not-wipe-a-note-with-a-stuck-create', { known: 'pull-rewipes' }, async () => {
+            need(S.pull);
+            const doc = S.pull.op.documentId;
+            const before = await ne.content(doc);
+            ensure(String(before).includes('written under the foreign identity'), `setup: reopened, the note reads ${JSON.stringify(before)}`);
+            await ne.call('source_pull', { graphId: GRAPH });
+            const after = await ne.content(doc);
+            ensure(String(after).includes('written under the foreign identity'), `one source_pull left the note ${JSON.stringify(after)}`);
+          });
+          await t.check('repair-adopts-the-client-identity', { known: 'stuck-create-repair' }, async () => {
+            need(S.adopt);
+            const { op, X } = S.adopt;
+            const r = await ne.call('source_push', { graphId: GRAPH, graphIncarnation: g, operations: [op] });
+            ensure(receipt(r) === 'applied' && adopted(r), `the re-sent create: receipt ${receipt(r)}, adoptedIdentity ${JSON.stringify(adopted(r))}`);
+            ensure(String(await ne.content(op.documentId)).includes('written under the foreign identity'), 'the content did not survive the repair');
+            const uR = await ne.call('source_push', { graphId: GRAPH, graphIncarnation: g, operations: [update(op.documentId, op.newDocumentIncarnation)] });
+            const uX = await ne.call('source_push', { graphId: GRAPH, graphIncarnation: g, operations: [update(op.documentId, X)] });
+            ensure(receipt(uR) === 'applied', `an update under the client's identity: ${receipt(uR) ?? JSON.stringify(uR?.rpcError)}`);
+            ensure(receipt(uX) !== 'applied', `an update under the foreign identity was applied`);
+            return `adopted (replaced ${String(adopted(r).replaced).slice(0, 8)}); update under the client's identity applied; under the foreign one ${receipt(uX) ?? uX?.rpcError?.data?.code ?? 'refused'}`;
+          });
+          await t.check('repair-does-not-adopt-a-named-identity', { known: 'stuck-create-repair' }, async () => {
+            need(S.named);
+            const { op, X } = S.named;
+            const r = await ne.call('source_push', { graphId: GRAPH, graphIncarnation: g, operations: [op] });
+            const now = (await ne.blob(op.documentId)).inc;
+            ensure(!adopted(r) && now === X, `a create whose foreign identity another client named: adoptedIdentity ${JSON.stringify(adopted(r))}, identity now ${now === X ? 'the foreign one' : now === op.newDocumentIncarnation ? "the client's" : now}`);
+            return `not adopted (receipt ${receipt(r)}); the identity stays the one a client named`;
+          });
+          await t.check('repair-keeps-history-of-a-wiped-note', { known: 'stuck-create-repair' }, async () => {
+            need(S.wiped);
+            const { op } = S.wiped;
+            const r = await ne.call('source_push', { graphId: GRAPH, graphIncarnation: g, operations: [op] });
+            ensure(adopted(r), `the re-sent create of a wiped note: receipt ${receipt(r)}, not adopted`);
+            const snaps = (await ne.call('get_document_history', { graphId: GRAPH, documentId: op.documentId }))?.snapshots || [];
+            let found = null;
+            for (const s of snaps) { const x = await ne.call('read_document_at_snapshot', { graphId: GRAPH, documentId: op.documentId, snapshotId: s.snapshotId }); if (JSON.stringify(x).includes('written under the foreign identity')) { found = s.snapshotId; break; } }
+            ensure(found, `the pre-wipe text is in none of ${snaps.length} snapshots`);
+            return `wiped at the source (${JSON.stringify(wipedBefore)}); adopted; the pre-wipe text is in snapshot ${found.slice(0, 22)}…`;
+          });
+        } finally { await ne.eng.stop(); }
+      }
+    }
+    // ---- the offline pull's budget: a bundle that carries a few dozen notes.
+    await t.check('offline-pull-admits-what-the-bundle-carries', { known: 'pull-budget-counts-store' }, async () => {
+      const proot = path.join(root, 'budget');
+      const p = await open(ctx.engine, proot, path.join(proot, 'profile'), 'engine');
+      try {
+        await p.call('create_graph', { graph_id: GRAPH, title: 'Garden' });
+        const g = (await p.call('source_pull', { graphId: GRAPH }))?.graphIncarnation;
+        const N = 40; // on 0.1.4 the store passes the old 32 MiB line between 30 and 40 one-line notes
+        for (let i = 0; i < N; i++) {
+          const op = createOp(`note-${i}`);
+          await p.call('source_push', { graphId: GRAPH, graphIncarnation: g, operations: [op] });
+          await p.call('write_document', { graphId: GRAPH, document_id: op.documentId, content: `A line for note ${i}.` });
+        }
+        const pull = await p.call('source_pull', { graphId: GRAPH });
+        ensure(!pull?.rpcError, `source_pull of ${N} one-line notes: ${pull?.rpcError?.data?.code ?? pull?.rpcError?.message}`);
+        return `${N} notes; the bundle is ${(JSON.stringify(pull).length / 1024).toFixed(0)} KiB of JSON`;
+      } finally { await p.eng.stop(); }
+    });
   });
   await reap(root);
   if (ownRoot && !ctx.keep) fs.rmSync(root, { recursive: true, force: true });

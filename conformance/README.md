@@ -316,6 +316,16 @@ This suite makes a dozen `source_push` creates with a client-minted identity, re
 - `resent-acknowledged-create-keeps-content`: a re-send of an acknowledged create keeps content written since.
 - `resent-stuck-create-keeps-content`: a create left stuck by `--old-engine` keeps its content after one re-send on the engine under test. Without `--old-engine` it skips.
 
+Repair and pull, on notes that `--old-engine` left stuck. `prove.mjs` defaults the old engine to the release archive's engine, the one people have. A single old session makes all the stuck notes, and a single session of the engine under test judges them:
+- `a-pull-does-not-wipe-a-note-with-a-stuck-create` (`pull-rewipes`, fixed in engine >= e267925). It runs first, before any push.
+- `repair-adopts-the-client-identity`: adopted, content kept, an update under the client's identity applied, one under the foreign identity refused.
+- `repair-does-not-adopt-a-named-identity`
+- `repair-keeps-history-of-a-wiped-note`
+
+The three repair rows carry `stuck-create-repair`, fixed in engine >= 9a20b5e.
+
+Then `offline-pull-admits-what-the-bundle-carries`: 40 one-line notes and one `source_pull` (`pull-budget-counts-store`, fixed in engine >= 6d07207). On 0.1.4 the store passes the old 32 MiB line between 30 and 40 notes.
+
 The labels are `create-identity-window` and `create-resend-wipes`, both fixed in engine >= e267925. The rows map to demonstration 5.
 
 ## tokens suite (`tokens/suite.mjs`)

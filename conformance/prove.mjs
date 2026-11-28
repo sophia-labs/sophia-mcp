@@ -57,7 +57,9 @@ const vehicle = a.vehicle ? path.resolve(a.vehicle) : undefined;
 const archiveDir = a['engine-archive-dir'] ? path.resolve(a['engine-archive-dir']) : undefined;
 const rideSuiteDir = a['ride-suite-dir'] ? path.resolve(a['ride-suite-dir']) : undefined;
 const onboardingArchive = a['onboarding-archive'] ? path.resolve(a['onboarding-archive']) : undefined;
-const oldEngine = a['old-engine'] ? path.resolve(a['old-engine']) : undefined;
+// The older engine that builds stuck notes: --old-engine, else the release
+// archive's engine (the one people have), when --engine-archive-dir is given.
+const oldEngine = a['old-engine'] ? path.resolve(a['old-engine']) : archiveDir && fs.existsSync(path.join(archiveDir, 'gardend')) ? path.join(archiveDir, 'gardend') : undefined;
 const allowKnownRed = Boolean(a['allow-known-red']);
 const allowOpenRed = Boolean(a['allow-open-red']);
 for (const f of [engine, mcp]) if (!fs.existsSync(f)) { console.error(`not found: ${f}`); process.exit(2); }

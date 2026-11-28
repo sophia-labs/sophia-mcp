@@ -96,6 +96,21 @@
       "status": "fixed",
       "fixedIn": "engine >= 7dff886",
       "what": "a re-sent stuck recreate deleted and rewrote the live document, wiping content written since"
+    },
+    "pull-rewipes": {
+      "status": "fixed",
+      "fixedIn": "engine >= e267925",
+      "what": "the released engine re-runs a stuck create on every source_pull (and on any push), emptying the note"
+    },
+    "stuck-create-repair": {
+      "status": "fixed",
+      "fixedIn": "engine >= 9a20b5e",
+      "what": "no repair: a re-sent stuck create was not applied, so the client's identity was never adopted and the note stayed under a foreign one"
+    },
+    "pull-budget-counts-store": {
+      "status": "fixed",
+      "fixedIn": "engine >= 6d07207",
+      "what": "the offline pull refused (source_bundle_too_large) once the graph's store passed the budget, although the bundle itself is small: 40 one-line notes"
     }
   }
 }
