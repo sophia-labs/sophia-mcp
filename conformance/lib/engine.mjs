@@ -120,9 +120,13 @@ export class Engine {
     if (!this.child || !alive(this.pid)) return { already: true };
     const t0 = Date.now();
     this.child.kill('SIGTERM');
-    if (await waitGone(this.pid, graceMs)) return { ms: Date.now() - t0, forced: false };
+    // Gone means reaped: until node sees the exit, the pid is a zombie that kill(pid, 0) still finds, and an engine
+    // started next on the same profile reads it as "Sophia is already running" (and exits 0).
+    const reaped = () => Promise.race([this.exited, sleep(5000)]);
+    if (await waitGone(this.pid, graceMs)) { await reaped(); return { ms: Date.now() - t0, forced: false }; }
     this.child.kill('SIGKILL');
     await waitGone(this.pid, 3000);
+    await reaped();
     return { ms: Date.now() - t0, forced: true };
   }
 
