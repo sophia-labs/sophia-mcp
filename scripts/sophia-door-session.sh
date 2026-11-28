@@ -96,9 +96,18 @@ else
   echo "(no grammar: the call went to /mcp and named graph \"other\" itself; nothing binds it)"
 fi
 
-step "SOPHIA_TOKEN=<viewer token> sophia call read_document --door here --graph notes ... (role refusal)"
+step "SOPHIA_TOKEN=<viewer token> sophia call read_document --door here --graph notes ... (a viewer reads where the door lets viewers in)"
 viewer="$("$sophia" token new --label door-viewer --role viewer --json 2>/dev/null | jq -r .token)"
-try env SOPHIA_TOKEN="$viewer" "$sophia" call read_document --door here --graph notes '{"document_id":"d1"}' --json
+try env SOPHIA_TOKEN="$viewer" "$sophia" call read_document --door here --graph notes '{"document_id":"d1","format":"markdown"}' --json
+echo "$out"; echo "exit $code"
+case "$code" in
+  0) echo "$out" | grep -q "PELICAN-77" || { echo "CHECK FAILED: the viewer read did not return the note" >&2; exit 1; } ;;
+  4) echo "(this engine refuses viewer tokens at the MCP route; newer engines let them read)" ;;
+  *) echo "CHECK FAILED: expected exit 0 (read) or 4 (refused by a role), got $code" >&2; exit 1 ;;
+esac
+
+step "SOPHIA_TOKEN=<viewer token> sophia call write_document --door here --graph notes ... (role refusal)"
+try env SOPHIA_TOKEN="$viewer" "$sophia" call write_document --door here --graph notes '{"document_id":"d1","content":"A viewer must not write this."}' --json
 echo "$out"; echo "exit $code"
 [ "$code" = 4 ] || { echo "CHECK FAILED: expected exit 4 (refused by a role)" >&2; exit 1; }
 
