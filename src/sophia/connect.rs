@@ -247,7 +247,11 @@ pub fn run(a: &ConnectArgs) -> anyhow::Result<Outcome> {
     // Check the file can be kept before minting a token for it.
     merge(existing.as_deref(), Value::Null)?;
     let label = format!("connect {harness}");
-    let (home, secret, view) = mint(&a.token, &label, a.role, a.days)?;
+    let limits = super::token::Limits {
+        days: a.days,
+        ..Default::default()
+    };
+    let (home, secret, view) = mint(&a.token, &label, a.role, &limits)?;
     let token_id = view["tokenId"].as_str().unwrap_or_default().to_string();
     let entry = server_entry(
         &command(),

@@ -262,28 +262,28 @@ pub const COMMANDS: &[Spec] = &[
     },
     Spec {
         path: &["token", "new"],
-        summary: "Mint a token (viewer, editor or owner); shown once",
-        hosts: L,
+        summary: "Mint a token (viewer, editor or owner), shown once; --graph limits it to graphs, --expires 90s|10m|12h|30d sets its life; --door mints through a door's /me/api-keys",
+        hosts: LD,
         json: true,
-        exit_codes: C01,
+        exit_codes: C0134,
         proofs: &["cli/token-new-viewer"],
-        example: "sophia token new --label laptop --role editor --json",
+        example: "sophia token new --label agent --role editor --graph notes --expires 12h --json",
     },
     Spec {
         path: &["token", "ls"],
-        summary: "List the home's tokens, never their secrets",
-        hosts: L,
+        summary: "List the home's tokens (or a door's with --door), never their secrets",
+        hosts: LD,
         json: true,
-        exit_codes: C01,
+        exit_codes: C0134,
         proofs: &["cli/token-ls-lists-without-secrets"],
         example: "sophia token ls --json",
     },
     Spec {
         path: &["token", "revoke"],
-        summary: "Revoke a token by id",
-        hosts: L,
+        summary: "Revoke a token by id or a unique prefix (at a door with --door)",
+        hosts: LD,
         json: true,
-        exit_codes: C01,
+        exit_codes: C0134,
         proofs: &["cli/token-revoke-takes-effect"],
         example: "sophia token revoke 0dec7262 --json",
     },
@@ -404,7 +404,7 @@ pub const COMMANDS: &[Spec] = &[
     },
     Spec {
         path: &["graph", "info"],
-        summary: "One graph: owner, role, state and (grammar doors) its address",
+        summary: "One graph: owner, role, state and (grammar doors) its address; the control plane's graph_info when the door offers it",
         hosts: LD,
         json: true,
         exit_codes: C0134,
@@ -415,7 +415,7 @@ pub const COMMANDS: &[Spec] = &[
     },
     Spec {
         path: &["graph", "new"],
-        summary: "Create a graph through a door (exit 3 when the door offers no creation)",
+        summary: "Create a graph through a door's control plane (exit 4 without graphs.write; exit 3 when the door offers no creation)",
         hosts: LD,
         json: true,
         exit_codes: C0134,
@@ -650,7 +650,10 @@ mod tests {
         let mut cmd = apply(super::super::SophiaCli::command());
         let chat = cmd.find_subcommand_mut("chat").unwrap();
         assert!(
-            chat.get_about().unwrap().to_string().ends_with("(unproven)"),
+            chat.get_about()
+                .unwrap()
+                .to_string()
+                .ends_with("(unproven)"),
             "{:?}",
             chat.get_about()
         );

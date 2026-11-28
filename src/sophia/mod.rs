@@ -140,7 +140,7 @@ pub enum TokenVerb {
     /// Mint a token (shown once; the home keeps only its hash).
     New(TokenNewArgs),
     /// List the home's tokens (never their secrets).
-    Ls(TokenCommon),
+    Ls(TokenLsArgs),
     /// Revoke a token by id (or the first characters `ls` shows).
     Revoke(TokenRevokeArgs),
 }
@@ -172,8 +172,27 @@ pub struct TokenNewArgs {
     #[arg(long, value_enum, default_value_t = Role::Viewer)]
     pub role: Role,
     /// Days until it expires (1 to 365; the engine's default is 30).
-    #[arg(long)]
+    #[arg(long, conflicts_with = "expires")]
     pub days: Option<u32>,
+    /// How long until it expires: 90s, 10m, 12h or 30d (1 second to 365 days).
+    #[arg(long, value_name = "DURATION")]
+    pub expires: Option<String>,
+    /// Limit the token to this graph (repeat, or a comma list): any other
+    /// graph is refused, and graph lists show only these.
+    #[arg(long = "graph", value_name = "ID", value_delimiter = ',')]
+    pub graphs: Vec<String>,
+    /// Mint through a door's `/me/api-keys` instead of the local home.
+    #[arg(long, value_name = "NAME|URL")]
+    pub door: Option<String>,
+    #[command(flatten)]
+    pub token: TokenCommon,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct TokenLsArgs {
+    /// List a door's keys through `/me/api-keys` instead of the local home's.
+    #[arg(long, value_name = "NAME|URL")]
+    pub door: Option<String>,
     #[command(flatten)]
     pub token: TokenCommon,
 }
@@ -181,6 +200,9 @@ pub struct TokenNewArgs {
 #[derive(Debug, Clone, Args)]
 pub struct TokenRevokeArgs {
     pub id: String,
+    /// Revoke through a door's `/me/api-keys` instead of the local home.
+    #[arg(long, value_name = "NAME|URL")]
+    pub door: Option<String>,
     #[command(flatten)]
     pub token: TokenCommon,
 }
@@ -778,7 +800,7 @@ fn verb_json(verb: &Verb) -> bool {
         Verb::Up(v) => v.common.json,
         Verb::Doctor(a) => a.common.json,
         Verb::Token(TokenVerb::New(a)) => a.token.common.json,
-        Verb::Token(TokenVerb::Ls(a)) => a.common.json,
+        Verb::Token(TokenVerb::Ls(a)) => a.token.common.json,
         Verb::Token(TokenVerb::Revoke(a)) => a.token.common.json,
         Verb::Connect(a) => a.token.common.json,
         Verb::Open(v) => v.common.json,
@@ -828,7 +850,7 @@ async fn run_verb(verb: Verb) -> anyhow::Result<Outcome> {
         Verb::Status(c) => status::run(&c).await,
         Verb::Call(a) => call::run(&a).await,
         Verb::Doctor(a) => doctor::run(&a).await,
-        Verb::Token(t) => token::run(&t),
+        Verb::Token(t) => token::run(&t).await,
         Verb::Connect(a) => connect::run(&a),
         Verb::Open(v) => open::run(&v).await,
         Verb::Logs(a) => logs::run(&a),
