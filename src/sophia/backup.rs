@@ -389,23 +389,126 @@ struct Placed {
 
 /// `sophia graph restore <file> [--as <id>]`.
 pub async fn restore(a: &super::GraphRestoreArgs) -> anyhow::Result<Outcome> {
+    if let Some(new) = a.as_graph.as_deref() {
+        return restore_as(a, new).await;
+    }
     let home = local_home(&a.door, "restore")?;
-    let p = place(a, &home)?;
-    let Some(new) = a.as_graph.as_deref() else {
-        return Ok(Outcome::ok(
-            json!({"graph": p.id, "home": home.display().to_string(), "file": a.file.display().to_string(),
-                   "sha256": p.sha, "files": p.files, "storageFormat": p.format,
-                   "from": p.manifest["engine"], "backedUpAt": p.manifest["backedUpAt"]}),
-            format!(
-                "Restored the graph {} ({} files) into {}; `sophia up` serves it.\nsha256 {}",
-                p.id,
-                p.files,
-                home.display(),
-                p.sha
-            ),
-        ));
+    let p = place(a, &home, None)?;
+    Ok(Outcome::ok(
+        json!({"graph": p.id, "home": home.display().to_string(), "file": a.file.display().to_string(),
+               "sha256": p.sha, "files": p.files, "storageFormat": p.format,
+               "from": p.manifest["engine"], "backedUpAt": p.manifest["backedUpAt"]}),
+        format!(
+            "Restored the graph {} ({} files) into {}; `sophia up` serves it.\nsha256 {}",
+            p.id,
+            p.files,
+            home.display(),
+            p.sha
+        ),
+    ))
+}
+
+/// `restore --as <new>`. An engine that can copy a graph from a folder
+/// (`duplicate_graph_from_folder`, on its control plane) gets the archive
+/// extracted into a temporary folder outside the home, removed afterwards
+/// whatever happens: nothing is placed under the archive's own id, nothing
+/// has to be deleted, and it works whether or not that id is taken here.
+/// An older engine falls back to placing under the archive's own id
+/// (`rename_through_engine`), which needs that id free and the engine
+/// stopped. The engine is started for this if it was not running, and then
+/// stopped again.
+async fn restore_as(a: &super::GraphRestoreArgs, new: &str) -> anyhow::Result<Outcome> {
+    let (home, live) = local_home_live(&a.door, "restore")?;
+    if !valid_id(new) {
+        bail!("--as {new:?} is not a graph id");
+    }
+    if home.join("graphs").join(new).exists() {
+        bail!("{} already has a graph {new} (graphs/{new} exists, perhaps as a deleted tombstone): nothing restored", home.display());
+    }
+    if crate::backend::local::locate_gardend(a.door.engine.garden_bin.as_deref()).is_none()
+        && live.is_none()
+    {
+        bail!("--as {new}: the engine copies the graph to its new id, and no gardend was found (pass --garden-bin, or run `sophia up` once to fetch one); nothing restored");
+    }
+    let dir = doors::config_dir_for_process()?;
+    let mut d = doors::resolve(Some("local"), &sophia_home::process_env, &dir)?;
+    d.stored_token = None;
+    let c = doors::connect(d, &a.door.engine, &home).await?;
+    let started_here = live.is_none();
+    let from_folder = c.grammar()
+        && c.control_tools()
+            .await?
+            .iter()
+            .any(|t| t == "duplicate_graph_from_folder");
+    if !from_folder {
+        if !started_here {
+            bail!("the engine for {} is running and is too old to copy a graph from a folder: stop it with `sophia down` and restore again (or upgrade the engine)", home.display());
+        }
+        stop_engine(&home).await;
+        let p = place(a, &home, None)?;
+        return rename_through_engine(a, &home, &p, new).await;
+    }
+    let tmp_root = std::env::temp_dir().join(format!(
+        "sophia-restore-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    if tmp_root.starts_with(&home) {
+        bail!(
+            "the temporary folder {} would be inside the home; set TMPDIR elsewhere",
+            tmp_root.display()
+        );
+    }
+    fs::create_dir_all(&tmp_root)?;
+    let _tmp = TempDir(tmp_root.clone());
+    let result = async {
+        let p = place(a, &home, Some(&tmp_root))?;
+        let folder = tmp_root.join(&p.id);
+        let r = c
+            .control()?
+            .call_tool(json!({"name": "duplicate_graph_from_folder", "arguments": {
+                "folder": folder.display().to_string(), "newGraphId": new, "preserveCreatedAt": true}}))
+            .await
+            .context("the engine's copy from the folder (duplicate_graph_from_folder)")?;
+        if r["isError"] == json!(true) {
+            bail!("duplicate_graph_from_folder failed: {}", r["content"][0]["text"].as_str().unwrap_or(""));
+        }
+        let sc = if r["structuredContent"].is_object() {
+            r["structuredContent"].clone()
+        } else {
+            r["content"][0]["text"].as_str().and_then(|t| serde_json::from_str(t).ok()).unwrap_or(Value::Null)
+        };
+        anyhow::Ok((p, sc))
+    }
+    .await;
+    drop(_tmp);
+    let stopped = if started_here {
+        stop_engine(&home).await
+    } else {
+        true
     };
-    rename_through_engine(a, &home, &p, new).await
+    let (p, sc) = result.map_err(|e| {
+        e.context(format!(
+            "nothing restored as {new}; the temporary copy is removed"
+        ))
+    })?;
+    let count = |k: &str| sc.get(k).cloned().unwrap_or(Value::Null);
+    Ok(Outcome::ok(
+        json!({"graph": new, "from": p.id, "home": home.display().to_string(), "file": a.file.display().to_string(),
+               "sha256": p.sha, "files": p.files, "storageFormat": p.format,
+               "route": "duplicate_graph_from_folder (a temporary folder outside the home, removed)",
+               "documentCount": count("documentCount"), "restorePointCount": count("restorePointCount"),
+               "createdAt": count("createdAt"), "engineStoppedAgain": stopped,
+               "backedUpAt": p.manifest["backedUpAt"]}),
+        format!(
+            "Restored the graph {} as {new} into {} ({} documents, {} restore point(s)); the archive's own id was not touched.\nsha256 {}",
+            p.id,
+            home.display(),
+            count("documentCount"),
+            count("restorePointCount"),
+            p.sha
+        ),
+    ))
 }
 
 /// The route for `--as` while the archive's own id is free in this home:
@@ -527,7 +630,13 @@ enum RenameRoute {
 }
 
 /// Place the archive's folder under its own id (checked, atomic).
-fn place(a: &super::GraphRestoreArgs, home: &Path) -> anyhow::Result<Placed> {
+/// With `outside`: extract the archive (checked the same way) into
+/// `<outside>/<id>`, a folder outside the home, and place nothing.
+fn place(
+    a: &super::GraphRestoreArgs,
+    home: &Path,
+    outside: Option<&Path>,
+) -> anyhow::Result<Placed> {
     let home = home.to_path_buf();
 
     let bytes = fs::read(&a.file).with_context(|| format!("reading {}", a.file.display()))?;
@@ -592,6 +701,8 @@ fn place(a: &super::GraphRestoreArgs, home: &Path) -> anyhow::Result<Placed> {
         if graphs.join(new).exists() {
             bail!("{} already has a graph {new} (graphs/{new} exists, perhaps as a deleted tombstone): nothing restored", home.display());
         }
+    }
+    if let (Some(new), None) = (a.as_graph.as_deref(), outside) {
         let route = if target.exists() {
             RenameRoute::FromFolder
         } else {
@@ -606,13 +717,13 @@ fn place(a: &super::GraphRestoreArgs, home: &Path) -> anyhow::Result<Placed> {
             return Err(Coded::new(
                 EXIT_NOT_OFFERED,
                 format!(
-                    "--as {new}: this home already has a graph {id}, the archive's own id, and the engine cannot yet copy a graph from a folder; nothing changed. What works today: restore it as {new} in a home where {id} is free (`sophia graph restore <file> --as {new} --profile-dir <another home>`), or restore it there under its own id"
+                    "--as {new}: this home already has a graph {id}, the archive's own id, and this engine is too old to copy a graph from a folder (it has no duplicate_graph_from_folder); nothing changed. Upgrade the engine, or restore it as {new} in a home where {id} is free (`sophia graph restore <file> --as {new} --profile-dir <another home>`)"
                 ),
             )
             .into());
         }
     }
-    if target.exists() {
+    if outside.is_none() && target.exists() {
         bail!("{} already has a graph {id} (graphs/{id} exists, perhaps as a deleted tombstone): nothing restored. Restoring over a graph is not offered", home.display());
     }
     let mut expected: std::collections::BTreeMap<String, (u64, String)> =
@@ -626,9 +737,14 @@ fn place(a: &super::GraphRestoreArgs, home: &Path) -> anyhow::Result<Placed> {
             ),
         );
     }
-    let staging =
-        home.join(".graph-staging")
-            .join(format!("sophia-restore-{}-{}", id, std::process::id()));
+    let staging = match outside {
+        Some(d) => d.to_path_buf(),
+        None => home.join(".graph-staging").join(format!(
+            "sophia-restore-{}-{}",
+            id,
+            std::process::id()
+        )),
+    };
     fs::create_dir_all(&staging)?;
     let staged = staging.join(&id);
     let result = (|| -> anyhow::Result<usize> {
@@ -683,6 +799,9 @@ fn place(a: &super::GraphRestoreArgs, home: &Path) -> anyhow::Result<Placed> {
                 rec["graphId"]
             );
         }
+        if outside.is_some() {
+            return Ok(seen);
+        }
         fs::create_dir_all(&graphs)?;
         if target.exists() {
             bail!("graphs/{id} appeared while restoring: nothing restored");
@@ -691,10 +810,12 @@ fn place(a: &super::GraphRestoreArgs, home: &Path) -> anyhow::Result<Placed> {
             .with_context(|| format!("moving the graph into {}", target.display()))?;
         Ok(seen)
     })();
-    let _ = fs::remove_dir_all(&staging);
-    // Leave no empty `.graph-staging` behind (the engine's own, with its
-    // locks, is not empty and stays).
-    let _ = fs::remove_dir(home.join(".graph-staging"));
+    if outside.is_none() {
+        let _ = fs::remove_dir_all(&staging);
+        // Leave no empty `.graph-staging` behind (the engine's own, with its
+        // locks, is not empty and stays).
+        let _ = fs::remove_dir(home.join(".graph-staging"));
+    }
     let n = result?;
     Ok(Placed {
         id,

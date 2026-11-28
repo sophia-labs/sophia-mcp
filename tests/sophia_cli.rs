@@ -2373,19 +2373,87 @@ fn graph_restore_as_a_new_id() {
         all.sort();
         all
     };
-    let before = snapshot(&graphs);
+    // Lock files and the store's info logs are the engine's while it runs.
+    let live_files = |d: &Path| -> Vec<(PathBuf, Vec<u8>)> {
+        snapshot(d)
+            .into_iter()
+            .filter(|(p, _)| {
+                let n = p.file_name().unwrap().to_string_lossy();
+                !(n == "LOCK" || n == "LOG" || n.starts_with("LOG.old.") || n == ".lock")
+            })
+            .collect()
+    };
+    let before = live_files(&graphs.join("trip"));
+    let tmp_before: Vec<_> = std::fs::read_dir(std::env::temp_dir())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name())
+        .filter(|n| n.to_string_lossy().starts_with("sophia-restore-"))
+        .collect();
     let (c, v) = run_json(
         &b,
         &["graph", "restore", &out_s, "--as", "other", "--json"],
         &ga,
     );
-    assert_eq!(c, 3, "{v}");
-    assert!(
-        v["error"].as_str().unwrap().contains("nothing changed"),
-        "{v}"
-    );
-    assert_eq!(snapshot(&graphs), before);
-    assert!(!graphs.join("other").exists());
+    if c == 0 {
+        // An engine that copies from a folder: beside the graph it came
+        // from, which is unchanged; the copy reads; nothing temporary left.
+        assert!(
+            v["route"]
+                .as_str()
+                .unwrap()
+                .contains("duplicate_graph_from_folder"),
+            "{v}"
+        );
+        assert_eq!(v["restorePointCount"], 1, "{v}");
+        assert_eq!(
+            live_files(&graphs.join("trip")),
+            before,
+            "the live graph's files are unchanged"
+        );
+        assert!(
+            sophia_home::live_record(&b.sophia_home()).is_none(),
+            "the engine is stopped again"
+        );
+        let tmp_after: Vec<_> = std::fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name())
+            .filter(|n| n.to_string_lossy().starts_with("sophia-restore-"))
+            .collect();
+        assert_eq!(
+            tmp_after.len(),
+            tmp_before.len(),
+            "no temporary folder left"
+        );
+        assert_eq!(run_json(&b, &["up", "--json"], &eng()).0, 0);
+        let r = call(
+            &b,
+            "read_document",
+            json!({"graphId": "other", "documentId": "n1", "format": "markdown"}),
+        );
+        assert_eq!(r["content"].as_str().unwrap().trim(), "Note 1.");
+        let g = call(&b, "list_graphs", json!({}));
+        assert_eq!(
+            g["graphs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|g| g["graph_id"] == "other")
+                .unwrap()["created_at"],
+            created
+        );
+        assert_eq!(b.json(&["down", "--json"]).0, 0);
+    } else {
+        // An older engine: the archive's own id taken is exit 3, nothing changes.
+        assert_eq!(c, 3, "{v}");
+        assert!(
+            v["error"].as_str().unwrap().contains("nothing changed"),
+            "{v}"
+        );
+        assert_eq!(live_files(&graphs.join("trip")), before);
+        assert!(!graphs.join("other").exists());
+    }
 }
 
 /// `grapevine setup` asks for consent in words before anything starts:

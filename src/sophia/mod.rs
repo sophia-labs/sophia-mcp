@@ -403,9 +403,11 @@ pub struct GraphBackupArgs {
 pub struct GraphRestoreArgs {
     /// An archive `sophia graph backup` wrote.
     pub file: PathBuf,
-    /// Restore it under this id instead: the engine copies it (restore
-    /// points and creation time kept). Exit 3 while the archive's own id is
-    /// taken in this home.
+    /// Restore it under this id instead, beside the graph it came from if
+    /// that is here: the engine copies it from a temporary folder (restore
+    /// points and creation time kept). Not carried yet: Operations published
+    /// in the graph (an engine gap). An engine too old to copy from a folder
+    /// needs the archive's own id free here.
     #[arg(long = "as", value_name = "GRAPH")]
     pub as_graph: Option<String>,
     #[command(flatten)]
