@@ -203,6 +203,34 @@ The checks:
 
 `commands/proposed-proofs.json` lists the proof ids this harness would give each verb today.
 
+## travel suite (`travel/suite.mjs`; needs `--sophia`)
+
+The source home is started with `sophia up`, and a graph with two documents is written there.
+
+Engine-level checks, with no CLI:
+- `engine-export-job-returns-the-graph`: `POST /graphs/{graph}/export` returns a job whose result is a TriG dump holding both documents.
+- `engine-export-leaves-source-unchanged`: same documents, same RDF count, same incarnation afterwards.
+
+CLI checks, each a plain skip until `sophia commands --json` lists `graph export` and `graph import`:
+- `cli-export-file-matches-printed-sha256`
+- `cli-export-leaves-source-unchanged`
+- `cli-interrupted-export-leaves-no-partial-file`: SIGKILL 30 ms in. The reason says whether the CLI had already finished.
+- `cli-import-into-another-home-reproduces-the-graph`: a second, separate home; two documents and the RDF count must match.
+- `cli-import-onto-existing-graph-refused`: the existing graph must be unchanged.
+
+These are mapped to demonstration 7, whose `notCovered` notes list what it still lacks.
+
+## verbs suite (`verbs/suite.mjs`; needs `--sophia`)
+
+Small checks for the verbs no other suite proves:
+- `open`: prints the link and launches no browser when stdout is not a terminal. `xdg-open`, `sensible-browser`, `x-www-browser` and `$BROWSER` are recorders that leave a mark if anything launches them.
+- `logs`: no key in the output.
+- `door ls`, `door use`, `door rm`: the default marker moves, and `rm` removes the token file.
+- `graph info`: local, and through the engine's own address as a door, where the answer names its `/o/<owner>/g/` address.
+- `mcp home`: agrees with `home`.
+- `commands`: the text output names every manifest verb.
+- `skill`: SKILL.md has front matter and names every verb.
+
 ## known-defect labels (`known.json`)
 
 Every label a check carries is registered in `known.json`, as `open` or as `fixed` (with `fixedIn`).
@@ -211,14 +239,16 @@ Every label a check carries is registered in `known.json`, as `open` or as `fixe
 - An open label whose check passes is printed as an UNEXPECTED PASS, since that is news.
 - `--allow-known-red` lets labelled red through either way. A harness ERROR, or a red on an unlabelled check, still fails the run.
 
-## CI (`.github/workflows/conformance.yml`, not yet run)
+## CI (`.github/workflows/conformance.yml`)
 
-On every push and pull request, the workflow:
-1. Builds the client.
-2. Fetches one engine pinned by `GARDEND_SHA` from the engine's `main-latest` prerelease and checks it against its `.sha256`.
-3. Runs `prove.mjs --allow-known-red` and uploads the JSON lines.
+On every push and pull request the workflow runs three jobs:
+- **`build engine`** (45 min timeout). It checks out `sophia-labs/gardend` at `GARDEND_COMMIT` and builds the headless engine with the command `src-tauri/build-gardend-headless.sh` runs, plus `--locked`: `cargo build --release --locked --no-default-features --features headless --example gardend`. It installs the apt packages gardend's own `gardend-binaries.yml` installs. Two caches:
+  - the finished binary, keyed on the commit, so a second run of the same commit skips the build entirely;
+  - cargo registry plus target, keyed on the commit and `Cargo.lock`.
+- **`built engine, only open reds allowed`**: `prove.mjs --allow-open-red`. Red on an `open` label passes; red on a `fixed` label, a harness ERROR, or an unlabelled red fails the job.
+- **`released engine, known reds allowed`**: the newest prebuilt engine on `main-latest` (`GARDEND_SHA`, checked against its `.sha256`), run with `prove.mjs --allow-known-red`.
 
-With `--allow-known-red`, a FAIL on a check that carries a known-defect label does not fail the run. A harness ERROR, or a FAIL on an unlabelled check, still does.
+Both prove jobs upload their JSON lines.
 
 ## Red today, and what turns it green
 

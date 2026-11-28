@@ -1,0 +1,163 @@
+// The verbs suite: small checks for the `sophia` verbs no other suite proves:
+// open, logs, door ls / use / rm, graph info, mcp home, commands, skill.
+//
+//   node conformance/verbs/suite.mjs --sophia <sophia> --engine <gardend>
+//
+// One temporary HOME, an engine started by `sophia up`, and the engine's own
+// address used as a door. `xdg-open`, `sensible-browser`, `x-www-browser` and
+// $BROWSER are recorders on PATH: a launched browser leaves a mark.
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+import { toolEnv } from '../lib/engine.mjs';
+import { makeRoot, readJson, reap, run } from '../lib/proc.mjs';
+import { Suite, ensure, parseArgs, printMatrix, skip } from '../lib/runner.mjs';
+
+const parse = (s) => { try { return JSON.parse(s); } catch {} for (const l of String(s).trim().split('\n').reverse()) { try { return JSON.parse(l); } catch {} } return undefined; };
+const said = (r) => `exit ${r.code ?? r.signal}; ${(r.stderr || r.stdout || '').trim().split('\n').slice(-1)[0]?.slice(0, 160) || 'no output'}`;
+const stdin = (bin, args, input, opts) => new Promise((resolve) => {
+  const c = spawn(bin, args, { env: opts.env, cwd: opts.cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+  let stdout = '', stderr = '';
+  c.stdout.on('data', (d) => { stdout += d; }); c.stderr.on('data', (d) => { stderr += d; });
+  c.on('close', (code) => resolve({ code, stdout, stderr })); c.stdin.end(input);
+});
+
+export async function runVerbs(ctx) {
+  const suite = new Suite('verbs', { tags: ['local'] });
+  if (!ctx.sophia || !ctx.engine) { await suite.scenario('verbs', (t) => t.skip('verbs-suite', {}, 'needs --sophia and --engine')); return suite; }
+  const ownRoot = !ctx.root;
+  const root = ctx.root || makeRoot('sophia-verbs-');
+  const home = path.join(root, 'home'); fs.mkdirSync(home, { recursive: true });
+  const env = toolEnv(root, home, ctx.engine);
+  // Browser recorders: any launch writes a line to `launched`.
+  const marks = path.join(root, 'launched');
+  const binDir = env.PATH.split(':')[0];
+  for (const b of ['xdg-open', 'sensible-browser', 'x-www-browser', 'browser-recorder']) {
+    fs.writeFileSync(path.join(binDir, b), `#!/bin/sh\necho "${b} $*" >> "${marks}"\n`, { mode: 0o755 });
+  }
+  env.BROWSER = path.join(binDir, 'browser-recorder');
+  delete env.DISPLAY; delete env.WAYLAND_DISPLAY;
+  const go = (args, timeoutMs = 60000) => run(ctx.sophia, args, { env, cwd: root, timeoutMs });
+  const launched = () => (fs.existsSync(marks) ? fs.readFileSync(marks, 'utf8').trim() : '');
+  const man = parse((await go(['commands', '--json'])).stdout);
+  const verbs = (man?.commands || []).map((c) => c.path.join(' '));
+  const has = (v) => verbs.includes(v);
+  const lacks = (v) => `this sophia has no \`${v}\` verb (not in \`sophia commands --json\`)`;
+
+  await suite.scenario('verbs', async (t) => {
+    await t.check('open-prints-the-link-and-launches-nothing-when-not-a-terminal', {}, async () => {
+      if (!has('open')) skip(lacks('open'));
+      const r = await go(['open', '--json']);
+      const j = parse(r.stdout);
+      ensure(r.code === 0 && j?.url, `sophia open --json: ${said(r)}`);
+      ensure(!String(j.url).includes('#key='), 'the link carries the key into a pipe');
+      ensure(!launched(), `a browser was launched: ${launched()}`);
+      return `url ${String(j.url).replace(/:\d+/, ':<port>')}, keyWithheld ${j.keyWithheld}`;
+    });
+    await t.check('open-show-key-prints-the-key-and-still-launches-nothing', {}, async () => {
+      if (!has('open')) skip(lacks('open'));
+      const r = await go(['open', '--json', '--show-key']);
+      const j = parse(r.stdout);
+      ensure(r.code === 0 && String(j?.url).includes('#key='), `sophia open --show-key: ${said(r)}`);
+      ensure(!launched(), `a browser was launched: ${launched()}`);
+    });
+    const homeJ = parse((await go(['home', '--json'])).stdout);
+    const key = homeJ && readJson(path.join(homeJ.home, 'selfhost-key.json'))?.key;
+    const record = homeJ && readJson(path.join(homeJ.home, 'loopback.json'));
+    const base = record && `http://127.0.0.1:${record.port}`;
+
+    await t.check('logs-tail-without-the-key', {}, async () => {
+      if (!has('logs')) skip(lacks('logs'));
+      const r = await go(['logs', '--json', '-n', '30']);
+      ensure(r.code === 0 && parse(r.stdout), `sophia logs --json: ${said(r)}`);
+      ensure(key && !r.stdout.includes(key) && !r.stderr.includes(key), 'the engine key appears in the logs output');
+      const lines = parse(r.stdout).lines ?? parse(r.stdout).log;
+      return `${Array.isArray(lines) ? lines.length : '?'} lines, no key`;
+    });
+
+    const doorLs = async () => parse((await go(['door', 'ls', '--json'])).stdout);
+    const nameOf = (d) => d.name ?? d.door;
+    const isDefault = (ls, name) => Boolean(ls) && (ls.default === name || (ls.doors || []).some((d) => nameOf(d) === name && d.default === true)) && (ls.doors || []).filter((d) => d.default === true).every((d) => nameOf(d) === name);
+    await t.check('door-ls-lists-local-as-default', {}, async () => {
+      if (!has('door ls')) skip(lacks('door ls'));
+      const ls = await doorLs();
+      ensure(ls, 'door ls --json printed no JSON');
+      ensure((ls.doors || []).some((d) => nameOf(d) === 'local'), `no local door: ${JSON.stringify(ls).slice(0, 140)}`);
+      ensure(isDefault(ls, 'local'), `local is not marked default: ${JSON.stringify(ls).slice(0, 160)}`);
+    });
+    await t.check('door-use-moves-the-default-marker', {}, async () => {
+      if (!has('door use')) skip(lacks('door use'));
+      ensure(base, 'cannot judge: no engine address');
+      const add = await go(['door', 'add', 'here', base, '--json']);
+      ensure(add.code === 0, `door add: ${said(add)}`);
+      const use = await go(['door', 'use', 'here', '--json']);
+      ensure(use.code === 0, `door use here: ${said(use)}`);
+      const ls = await doorLs();
+      ensure(isDefault(ls, 'here') && !isDefault(ls, 'local'), `after door use here: ${JSON.stringify(ls).slice(0, 200)}`);
+      const back = await go(['door', 'use', 'local', '--json']);
+      ensure(back.code === 0 && isDefault(await doorLs(), 'local'), `door use local: ${said(back)}`);
+    });
+    await t.check('graph-info-local-and-through-the-door', {}, async () => {
+      if (!has('graph info')) skip(lacks('graph info'));
+      const g = await go(['graph', 'new', 'verbs-info', '--json']);
+      ensure(g.code === 0, `graph new (local): ${said(g)}`);
+      const li = await go(['graph', 'info', 'verbs-info', '--json']);
+      const lj = parse(li.stdout);
+      ensure(li.code === 0 && JSON.stringify(lj).includes('verbs-info'), `graph info (local): ${said(li)}`);
+      const login = await stdin(ctx.sophia, ['login', 'here', '--json'], `${key}\n`, { env, cwd: root });
+      ensure(login.code === 0, `login here: ${said(login)}`);
+      const di = await go(['graph', 'info', 'verbs-info', '--door', 'here', '--json']);
+      const dj = parse(di.stdout);
+      ensure(di.code === 0 && /\/o\/[^/]+\/g\/verbs-info/.test(JSON.stringify(dj)), `graph info --door here: ${said(di)} ${di.stdout.slice(0, 120)}`);
+      const missing = await go(['graph', 'info', 'no-such-graph-here', '--door', 'here', '--json']);
+      ensure(missing.code !== 0, `graph info on a missing graph exits ${missing.code}`);
+      return `local keys [${Object.keys(lj || {}).join(',')}]; door answer names its /o/<owner>/g/ address; a missing graph exits ${missing.code}`;
+    });
+    await t.check('door-rm-forgets-the-door-and-its-token', {}, async () => {
+      if (!has('door rm')) skip(lacks('door rm'));
+      const cred = path.join(home, '.config', 'sophia', 'credentials', 'here.token');
+      ensure(fs.existsSync(cred), 'cannot judge: no stored token for door here (login did not store a file)');
+      const rm = await go(['door', 'rm', 'here', '--json']);
+      ensure(rm.code === 0, `door rm here: ${said(rm)}`);
+      ensure(!fs.existsSync(cred), 'the token file is still there');
+      ensure(!((await doorLs())?.doors || []).some((d) => nameOf(d) === 'here'), 'door ls still lists here');
+    });
+    await t.check('mcp-home-agrees-with-home', {}, async () => {
+      if (!has('mcp home')) skip(lacks('mcp home'));
+      const m = parse((await go(['mcp', 'home', '--json'])).stdout);
+      ensure(m && homeJ && m.home === homeJ.home && m.rule === homeJ.rule, `sophia mcp home: ${JSON.stringify(m)}; sophia home: ${JSON.stringify(homeJ)}`);
+      return `${m.rule}`;
+    });
+    await t.check('commands-text-names-every-manifest-verb', {}, async () => {
+      if (!has('commands')) skip(lacks('commands'));
+      const r = await go(['commands']);
+      const missing = verbs.filter((v) => !r.stdout.includes(v));
+      ensure(r.code === 0 && !missing.length, `sophia commands (text) lacks: ${missing.join(', ')}`);
+      return `${verbs.length} verbs`;
+    });
+    await t.check('skill-writes-skill-md-naming-every-verb', {}, async () => {
+      if (!has('skill')) skip(lacks('skill'));
+      const out = path.join(root, 'skill');
+      const r = await go(['skill', '--out', out, '--json']);
+      const f = path.join(out, 'SKILL.md');
+      ensure(r.code === 0 && fs.existsSync(f), `sophia skill --out: ${said(r)}`);
+      const text = fs.readFileSync(f, 'utf8');
+      const missing = verbs.filter((v) => !text.includes(`sophia ${v}`) && !text.includes(v));
+      ensure(!missing.length, `SKILL.md does not name: ${missing.join(', ')}`);
+      ensure(/^---\n[\s\S]*?name:/.test(text), 'SKILL.md has no front matter with a name');
+      return `${text.length} bytes, ${verbs.length} verbs named`;
+    });
+    await go(['down', '--json'], 30000);
+  });
+  await reap(root);
+  if (ownRoot && !ctx.keep) fs.rmSync(root, { recursive: true, force: true });
+  return suite;
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const a = parseArgs(process.argv.slice(2));
+  const s = await runVerbs({ engine: a.engine && path.resolve(a.engine), sophia: a.sophia && path.resolve(a.sophia), keep: a.keep });
+  printMatrix(s.sorted());
+  process.exit(s.sorted().some((r) => r.result === 'fail' || r.result === 'error') ? 1 : 0);
+}

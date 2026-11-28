@@ -194,9 +194,24 @@
     {
       "id": 7,
       "title": "backup, restore, move with one writer",
-      "laptop": [],
+      "laptop": [
+        "travel/engine-export-job-returns-the-graph",
+        "travel/engine-export-leaves-source-unchanged",
+        "travel/cli-export-file-matches-printed-sha256",
+        "travel/cli-export-leaves-source-unchanged",
+        "travel/cli-interrupted-export-leaves-no-partial-file",
+        "travel/cli-import-into-another-home-reproduces-the-graph",
+        "travel/cli-import-onto-existing-graph-refused"
+      ],
       "cf-local": [],
-      "cf-real": []
+      "cf-real": [],
+      "notCovered": [
+        "move with one writer: nothing checks that the source stops accepting writes once the graph has moved",
+        "the fence: an old incarnation refused after the move",
+        "the final checkpoint format: v0 passes the engine's bytes through; the engine's export route gives a TriG dump while its /graphs/import takes a .tar.gz archive, so the two engine routes do not round-trip by themselves",
+        "any hosted target (cf-local, cf-real) as source or destination",
+        "backup and restore on a schedule; artifacts (the engine's export refuses include_artifacts)"
+      ]
     },
     {
       "id": 8,

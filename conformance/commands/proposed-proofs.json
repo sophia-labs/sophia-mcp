@@ -1,5 +1,5 @@
 {
-  "about": "The proof ids this harness would give each `sophia` verb today (sophia.commands/1 `proofs`). door/<check> means the native door. Verbs with an empty list have no check yet.",
+  "about": "The proof ids this harness would give each `sophia` verb (sophia.commands/1 `proofs`). door/<check> means the native door. `graph export` and `graph import` are for the verbs HOME is building. A verb with an empty list has no check yet; a proof id is only valid if it exists and passes in the same run, so `commands/...` ids are circular for the `commands` verb and may be dropped. A proof id is valid only if it exists and passes in the same run; the commands suite runs last and cannot prove itself.",
   "proofs": {
     "mcp": [
       "cli/mcp-over-stdio-lists-same-graph",
@@ -50,17 +50,28 @@
       "cli/connect-claude-writes-a-working-mcp-json",
       "fresh/connect-claude-entry-answers"
     ],
-    "open": [],
-    "logs": [],
+    "open": [
+      "verbs/open-prints-the-link-and-launches-nothing-when-not-a-terminal",
+      "verbs/open-show-key-prints-the-key-and-still-launches-nothing"
+    ],
+    "logs": [
+      "verbs/logs-tail-without-the-key"
+    ],
     "uninstall": [
       "fresh/uninstall-leaves-only-the-home"
     ],
     "door add": [
       "door/cli-door-add-with-url"
     ],
-    "door ls": [],
-    "door use": [],
-    "door rm": [],
+    "door ls": [
+      "verbs/door-ls-lists-local-as-default"
+    ],
+    "door use": [
+      "verbs/door-use-moves-the-default-marker"
+    ],
+    "door rm": [
+      "verbs/door-rm-forgets-the-door-and-its-token"
+    ],
     "login": [
       "door/cli-door-login-from-stdin-stores-0600",
       "door/cli-door-login-refuses-a-token-argument"
@@ -71,9 +82,31 @@
     "graph ls": [
       "door/cli-door-graph-ls-via-control-plane"
     ],
-    "graph info": [],
+    "graph info": [
+      "verbs/graph-info-local-and-through-the-door"
+    ],
     "graph new": [
-      "door/cli-door-graph-new-exits-3-control-plane-offers-no-create"
+      "door/cli-door-graph-new-exits-3-control-plane-offers-no-create",
+      "verbs/graph-info-local-and-through-the-door"
+    ],
+    "mcp home": [
+      "verbs/mcp-home-agrees-with-home"
+    ],
+    "commands": [
+      "verbs/commands-text-names-every-manifest-verb"
+    ],
+    "skill": [
+      "verbs/skill-writes-skill-md-naming-every-verb"
+    ],
+    "mcp update": [],
+    "graph export": [
+      "travel/cli-export-file-matches-printed-sha256",
+      "travel/cli-export-leaves-source-unchanged",
+      "travel/cli-interrupted-export-leaves-no-partial-file"
+    ],
+    "graph import": [
+      "travel/cli-import-into-another-home-reproduces-the-graph",
+      "travel/cli-import-onto-existing-graph-refused"
     ]
   }
 }
