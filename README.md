@@ -64,6 +64,8 @@ sophia door add work https://sophia.example.com   # a door: a name for an addres
 sophia login work < token.txt                     # its token (stdin or --token-file)
 sophia graph ls --door work ; sophia graph new notes --title Notes
 sophia call read_document --door work --graph notes '{"document_id":"d1"}'
+sophia graph export notes --out notes.trig   # v0: the engine's own export, untouched
+sophia graph import notes.tar.gz --as notes  # v0: the engine's own import routes
 sophia commands --json        # every verb: the sophia.commands/1 manifest
 sophia skill --out ./skills/sophia   # a SKILL.md for agents, from that manifest
 sophia home        # which home, and why
@@ -96,6 +98,21 @@ exercises says `(unproven)`), `sophia commands --json` prints it as
 `sophia.commands/1`, and `sophia skill` writes an agent skill from it. A test
 fails if clap's verbs and the manifest disagree, or if a proof id names a
 check that does not exist in `conformance/`.
+
+**Graphs that travel (v0).** `graph export` writes what the engine's
+`POST /graphs/{id}/export` returns (an RDF TriG dump of the graph: its own
+RDF and the engine's projections of its documents and workspace) byte for
+byte, atomically, and prints its size and sha256. `graph import` of such an
+export cannot use an engine import route (they refuse the engine's own
+projection graphs), so it gives the pieces back through the engine's own
+tools: `create_graph`, `write_document` (format `xml`, from each document's
+projected `tiptapXml`, keeping block ids and structure) and `rdf_load` for
+the graph's own RDF. A `.tar.gz` in the engine's "mnemosyne-graph-export"
+archive format goes to `/graphs/import`. An existing graph is refused. Not
+carried: document history (B starts at revision 1), restore points,
+folders and workspace order, timestamps, artifacts' files, and tokens. This
+is not the planned travelling archive (a content-addressed checkpoint, not
+written yet).
 
 **Doors.** A door is one address `sophia` talks to. `local` always exists
 and means this home's engine (attach or start); `sophia door add|ls|use|rm`

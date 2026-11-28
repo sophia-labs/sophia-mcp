@@ -516,6 +516,31 @@ impl Connected {
         self.caps.is_some()
     }
 
+    /// The bearer token this door gets.
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
+    /// A plain HTTP client for this door's REST routes (same plain-http rule).
+    pub fn http_client(&self, timeout: Duration) -> anyhow::Result<reqwest::Client> {
+        http(&self.base, timeout)
+    }
+
+    /// A cell REST route for `graph`: at the base for `local` and for a door
+    /// with no grammar, else under the graph's prefix `/o/{owner}/g/{graph}`.
+    pub fn rest_url(&self, graph: &str, rest: &str) -> anyhow::Result<String> {
+        if self.local || !self.grammar() {
+            Ok(format!("{}{rest}", self.base))
+        } else {
+            Ok(format!(
+                "{}/o/{}/g/{}{rest}",
+                self.base,
+                segment(self.owner()?),
+                segment(graph)
+            ))
+        }
+    }
+
     /// The headers every request to this door carries.
     pub fn auth(&self) -> AuthHeaders {
         AuthHeaders {

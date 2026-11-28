@@ -80,7 +80,9 @@ pub const COMMANDS: &[Spec] = &[
         hosts: L,
         json: true,
         exit_codes: C01,
-        proofs: &[],
+        proofs: &[
+            "verbs/mcp-home-agrees-with-home",
+        ],
         example: "sophia mcp home --json",
     },
     Spec {
@@ -104,7 +106,6 @@ pub const COMMANDS: &[Spec] = &[
             "cli/up-withholds-key-when-not-a-terminal",
             "cli/up-then-bare-serve-same-home",
             "fresh/up-starts-the-engine",
-            "web/app-loads-with-the-link",
         ],
         example: "sophia up --json",
     },
@@ -132,7 +133,15 @@ pub const COMMANDS: &[Spec] = &[
         hosts: LD,
         json: true,
         exit_codes: C0134,
-        proofs: &["cli/call-create-graph-then-list", "fresh/first-graph-created"],
+        proofs: &[
+            "cli/call-create-graph-then-list",
+            "fresh/first-graph-created",
+            "door/cli-door-call-graph-writes-then-reads",
+            "door/cli-door-call-naming-another-graph-exits-4",
+            "door/cli-door-viewer-reads",
+            "door/cli-door-viewer-write-exits-4",
+            "door/cli-door-closed-pipe-exits-0",
+        ],
         example: "sophia call read_document --graph notes '{\"document_id\":\"d1\"}' --json",
     },
     Spec {
@@ -189,7 +198,10 @@ pub const COMMANDS: &[Spec] = &[
         hosts: L,
         json: true,
         exit_codes: C01,
-        proofs: &[],
+        proofs: &[
+            "verbs/open-prints-the-link-and-launches-nothing-when-not-a-terminal",
+            "verbs/open-show-key-prints-the-key-and-still-launches-nothing",
+        ],
         example: "sophia open",
     },
     Spec {
@@ -198,7 +210,9 @@ pub const COMMANDS: &[Spec] = &[
         hosts: L,
         json: true,
         exit_codes: C01,
-        proofs: &[],
+        proofs: &[
+            "verbs/logs-tail-without-the-key",
+        ],
         example: "sophia logs -n 20",
     },
     Spec {
@@ -216,7 +230,7 @@ pub const COMMANDS: &[Spec] = &[
         hosts: D,
         json: true,
         exit_codes: C01,
-        proofs: &[],
+        proofs: &["door/cli-door-add-with-url"],
         example: "sophia door add work https://sophia.example.com",
     },
     Spec {
@@ -225,7 +239,9 @@ pub const COMMANDS: &[Spec] = &[
         hosts: D,
         json: true,
         exit_codes: C01,
-        proofs: &[],
+        proofs: &[
+            "verbs/door-ls-lists-local-as-default",
+        ],
         example: "sophia door ls --json",
     },
     Spec {
@@ -234,7 +250,9 @@ pub const COMMANDS: &[Spec] = &[
         hosts: D,
         json: true,
         exit_codes: C01,
-        proofs: &[],
+        proofs: &[
+            "verbs/door-use-moves-the-default-marker",
+        ],
         example: "sophia door use work",
     },
     Spec {
@@ -243,7 +261,9 @@ pub const COMMANDS: &[Spec] = &[
         hosts: D,
         json: true,
         exit_codes: C01,
-        proofs: &[],
+        proofs: &[
+            "verbs/door-rm-forgets-the-door-and-its-token",
+        ],
         example: "sophia door rm work",
     },
     Spec {
@@ -252,7 +272,7 @@ pub const COMMANDS: &[Spec] = &[
         hosts: D,
         json: true,
         exit_codes: C01,
-        proofs: &[],
+        proofs: &["door/cli-door-login-from-stdin-stores-0600", "door/cli-door-login-refuses-a-token-argument"],
         example: "sophia login work < token.txt",
     },
     Spec {
@@ -261,7 +281,7 @@ pub const COMMANDS: &[Spec] = &[
         hosts: D,
         json: true,
         exit_codes: C01,
-        proofs: &[],
+        proofs: &["door/cli-door-logout-then-graph-ls-fails-plainly"],
         example: "sophia logout work",
     },
     Spec {
@@ -270,7 +290,7 @@ pub const COMMANDS: &[Spec] = &[
         hosts: LD,
         json: true,
         exit_codes: C0134,
-        proofs: &[],
+        proofs: &["door/cli-door-graph-ls-via-control-plane"],
         example: "sophia graph ls --door work --json",
     },
     Spec {
@@ -279,7 +299,9 @@ pub const COMMANDS: &[Spec] = &[
         hosts: LD,
         json: true,
         exit_codes: C0134,
-        proofs: &[],
+        proofs: &[
+            "verbs/graph-info-local-and-through-the-door",
+        ],
         example: "sophia graph info notes --json",
     },
     Spec {
@@ -288,8 +310,36 @@ pub const COMMANDS: &[Spec] = &[
         hosts: LD,
         json: true,
         exit_codes: C0134,
-        proofs: &[],
+        proofs: &[
+            "door/cli-door-graph-new-exits-3-control-plane-offers-no-create",
+            "verbs/graph-info-local-and-through-the-door",
+        ],
         example: "sophia graph new notes --title Notes --json",
+    },
+    Spec {
+        path: &["graph", "export"],
+        summary: "Write a graph to a file, with its sha256. v0: the engine's own export (an RDF dump), untouched; not the planned checkpoint archive",
+        hosts: LD,
+        json: true,
+        exit_codes: C0134,
+        proofs: &[
+            "travel/cli-export-file-matches-printed-sha256",
+            "travel/cli-export-leaves-source-unchanged",
+            "travel/cli-interrupted-export-leaves-no-partial-file",
+        ],
+        example: "sophia graph export notes --out notes.trig --json",
+    },
+    Spec {
+        path: &["graph", "import"],
+        summary: "Create a graph from an export (rebuilt through the engine's tools) or an archive; refuses an existing graph. v0: no history, restore points or folders; not the planned checkpoint archive",
+        hosts: LD,
+        json: true,
+        exit_codes: C0134,
+        proofs: &[
+            "travel/cli-import-into-another-home-reproduces-the-graph",
+            "travel/cli-import-onto-existing-graph-refused",
+        ],
+        example: "sophia graph import notes.tar.gz --as notes --json",
     },
     Spec {
         path: &["commands"],
@@ -297,7 +347,9 @@ pub const COMMANDS: &[Spec] = &[
         hosts: NONE,
         json: true,
         exit_codes: C01,
-        proofs: &[],
+        proofs: &[
+            "verbs/commands-text-names-every-manifest-verb",
+        ],
         example: "sophia commands --json",
     },
     Spec {
@@ -306,7 +358,9 @@ pub const COMMANDS: &[Spec] = &[
         hosts: NONE,
         json: true,
         exit_codes: C01,
-        proofs: &[],
+        proofs: &[
+            "verbs/skill-writes-skill-md-naming-every-verb",
+        ],
         example: "sophia skill --out ./skills/sophia",
     },
 ];
@@ -462,11 +516,16 @@ mod tests {
     #[test]
     fn help_comes_from_the_manifest() {
         let mut cmd = apply(super::super::SophiaCli::command());
-        let graph = cmd.find_subcommand_mut("graph").unwrap();
-        let ls = graph.find_subcommand_mut("ls").unwrap();
-        assert_eq!(
-            ls.get_about().unwrap().to_string(),
-            "The graphs a door shows you (unproven)"
+        let mcp = cmd.find_subcommand_mut("mcp").unwrap();
+        let update = mcp.find_subcommand_mut("update").unwrap();
+        assert!(
+            update
+                .get_about()
+                .unwrap()
+                .to_string()
+                .ends_with("(unproven)"),
+            "{:?}",
+            update.get_about()
         );
         let up = cmd.find_subcommand_mut("up").unwrap();
         assert!(!up.get_about().unwrap().to_string().contains("unproven"));
@@ -506,6 +565,31 @@ mod tests {
                 assert!(found, "{p}: no such check in conformance/{dir}");
             }
         }
+    }
+
+    /// HOME_PROOFS is every case of conformance/home/resolver-cases.json,
+    /// no more and no fewer, plus the coverage row.
+    #[test]
+    fn home_proofs_match_the_resolver_cases() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("conformance/home/resolver-cases.json");
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return;
+        };
+        let v: Value = serde_json::from_str(&text).unwrap();
+        let cases: BTreeSet<String> = v["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| format!("home/resolver-client-{}", c["name"].as_str().unwrap()))
+            .chain(["home/resolver-cases-cover-every-client-rule".to_string()])
+            .collect();
+        let ours: BTreeSet<String> = HOME_PROOFS.iter().map(|s| s.to_string()).collect();
+        assert_eq!(ours.len(), HOME_PROOFS.len(), "a duplicate in HOME_PROOFS");
+        let missing: Vec<_> = cases.difference(&ours).collect();
+        let extra: Vec<_> = ours.difference(&cases).collect();
+        assert!(missing.is_empty(), "cases HOME_PROOFS lacks: {missing:?}");
+        assert!(extra.is_empty(), "HOME_PROOFS ids with no case: {extra:?}");
     }
 
     #[test]

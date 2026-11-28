@@ -62,6 +62,13 @@
   `/mcp`. New exit codes: 3 not offered by this door, 4 refused by a role or
   a binding.
 - `sophia call ... | head` no longer panics on a closed pipe.
+- **`sophia graph export` / `graph import`, v0**: export writes the engine's
+  own export (a TriG dump) untouched, atomically, with a sha256; import
+  rebuilds a graph from it through the engine's tools (documents from their
+  projected XML, the graph's own RDF), or sends an archive to
+  `/graphs/import`; an existing graph is refused. History, restore points,
+  folders, timestamps and artifact files do not travel. Not the planned
+  checkpoint archive.
 - **`sophia commands [--json]`** and **`sophia skill [--out <dir>]`**, from
   one built-in manifest that also supplies `--help`.
 - Exit codes 3 and 4 come from a typed `UpstreamError` (HTTP status and
