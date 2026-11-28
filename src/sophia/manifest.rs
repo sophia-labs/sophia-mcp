@@ -80,7 +80,9 @@ pub const COMMANDS: &[Spec] = &[
         hosts: L,
         json: true,
         exit_codes: C01,
-        proofs: &[],
+        proofs: &[
+            "verbs/mcp-home-agrees-with-home",
+        ],
         example: "sophia mcp home --json",
     },
     Spec {
@@ -104,7 +106,6 @@ pub const COMMANDS: &[Spec] = &[
             "cli/up-withholds-key-when-not-a-terminal",
             "cli/up-then-bare-serve-same-home",
             "fresh/up-starts-the-engine",
-            "web/app-loads-with-the-link",
         ],
         example: "sophia up --json",
     },
@@ -197,7 +198,10 @@ pub const COMMANDS: &[Spec] = &[
         hosts: L,
         json: true,
         exit_codes: C01,
-        proofs: &[],
+        proofs: &[
+            "verbs/open-prints-the-link-and-launches-nothing-when-not-a-terminal",
+            "verbs/open-show-key-prints-the-key-and-still-launches-nothing",
+        ],
         example: "sophia open",
     },
     Spec {
@@ -206,7 +210,9 @@ pub const COMMANDS: &[Spec] = &[
         hosts: L,
         json: true,
         exit_codes: C01,
-        proofs: &[],
+        proofs: &[
+            "verbs/logs-tail-without-the-key",
+        ],
         example: "sophia logs -n 20",
     },
     Spec {
@@ -233,7 +239,9 @@ pub const COMMANDS: &[Spec] = &[
         hosts: D,
         json: true,
         exit_codes: C01,
-        proofs: &[],
+        proofs: &[
+            "verbs/door-ls-lists-local-as-default",
+        ],
         example: "sophia door ls --json",
     },
     Spec {
@@ -242,7 +250,9 @@ pub const COMMANDS: &[Spec] = &[
         hosts: D,
         json: true,
         exit_codes: C01,
-        proofs: &[],
+        proofs: &[
+            "verbs/door-use-moves-the-default-marker",
+        ],
         example: "sophia door use work",
     },
     Spec {
@@ -251,7 +261,9 @@ pub const COMMANDS: &[Spec] = &[
         hosts: D,
         json: true,
         exit_codes: C01,
-        proofs: &[],
+        proofs: &[
+            "verbs/door-rm-forgets-the-door-and-its-token",
+        ],
         example: "sophia door rm work",
     },
     Spec {
@@ -287,7 +299,9 @@ pub const COMMANDS: &[Spec] = &[
         hosts: LD,
         json: true,
         exit_codes: C0134,
-        proofs: &[],
+        proofs: &[
+            "verbs/graph-info-local-and-through-the-door",
+        ],
         example: "sophia graph info notes --json",
     },
     Spec {
@@ -296,7 +310,10 @@ pub const COMMANDS: &[Spec] = &[
         hosts: LD,
         json: true,
         exit_codes: C0134,
-        proofs: &["door/cli-door-graph-new-exits-3-control-plane-offers-no-create"],
+        proofs: &[
+            "door/cli-door-graph-new-exits-3-control-plane-offers-no-create",
+            "verbs/graph-info-local-and-through-the-door",
+        ],
         example: "sophia graph new notes --title Notes --json",
     },
     Spec {
@@ -305,16 +322,23 @@ pub const COMMANDS: &[Spec] = &[
         hosts: LD,
         json: true,
         exit_codes: C0134,
-        proofs: &[],
+        proofs: &[
+            "travel/cli-export-file-matches-printed-sha256",
+            "travel/cli-export-leaves-source-unchanged",
+            "travel/cli-interrupted-export-leaves-no-partial-file",
+        ],
         example: "sophia graph export notes --out notes.trig --json",
     },
     Spec {
         path: &["graph", "import"],
-        summary: "Create a graph from a file; refuses an existing graph. v0: the engine's own import routes; not the planned checkpoint archive",
+        summary: "Create a graph from an export (rebuilt through the engine's tools) or an archive; refuses an existing graph. v0: no history, restore points or folders; not the planned checkpoint archive",
         hosts: LD,
         json: true,
         exit_codes: C0134,
-        proofs: &[],
+        proofs: &[
+            "travel/cli-import-into-another-home-reproduces-the-graph",
+            "travel/cli-import-onto-existing-graph-refused",
+        ],
         example: "sophia graph import notes.tar.gz --as notes --json",
     },
     Spec {
@@ -323,7 +347,9 @@ pub const COMMANDS: &[Spec] = &[
         hosts: NONE,
         json: true,
         exit_codes: C01,
-        proofs: &[],
+        proofs: &[
+            "verbs/commands-text-names-every-manifest-verb",
+        ],
         example: "sophia commands --json",
     },
     Spec {
@@ -332,7 +358,9 @@ pub const COMMANDS: &[Spec] = &[
         hosts: NONE,
         json: true,
         exit_codes: C01,
-        proofs: &[],
+        proofs: &[
+            "verbs/skill-writes-skill-md-naming-every-verb",
+        ],
         example: "sophia skill --out ./skills/sophia",
     },
 ];
@@ -488,11 +516,16 @@ mod tests {
     #[test]
     fn help_comes_from_the_manifest() {
         let mut cmd = apply(super::super::SophiaCli::command());
-        let graph = cmd.find_subcommand_mut("graph").unwrap();
-        let info = graph.find_subcommand_mut("info").unwrap();
-        assert_eq!(
-            info.get_about().unwrap().to_string(),
-            "One graph: owner, role, state and (grammar doors) its address (unproven)"
+        let mcp = cmd.find_subcommand_mut("mcp").unwrap();
+        let update = mcp.find_subcommand_mut("update").unwrap();
+        assert!(
+            update
+                .get_about()
+                .unwrap()
+                .to_string()
+                .ends_with("(unproven)"),
+            "{:?}",
+            update.get_about()
         );
         let up = cmd.find_subcommand_mut("up").unwrap();
         assert!(!up.get_about().unwrap().to_string().contains("unproven"));

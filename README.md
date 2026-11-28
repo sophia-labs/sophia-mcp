@@ -102,12 +102,17 @@ check that does not exist in `conformance/`.
 **Graphs that travel (v0).** `graph export` writes what the engine's
 `POST /graphs/{id}/export` returns (an RDF TriG dump of the graph: its own
 RDF and the engine's projections of its documents and workspace) byte for
-byte, atomically, and prints its size and sha256. `graph import` sends a
-file to the engine's import route for its kind: a `.tar.gz` in the engine's
-"mnemosyne-graph-export" archive format to `/graphs/import`, any other file
-to a new graph's `/graphs/{id}/imports/rdf`; an existing graph is refused.
-This is not the planned travelling archive (a content-addressed checkpoint,
-not written yet), and today's engine does not import its own export.
+byte, atomically, and prints its size and sha256. `graph import` of such an
+export cannot use an engine import route (they refuse the engine's own
+projection graphs), so it gives the pieces back through the engine's own
+tools: `create_graph`, `write_document` (format `xml`, from each document's
+projected `tiptapXml`, keeping block ids and structure) and `rdf_load` for
+the graph's own RDF. A `.tar.gz` in the engine's "mnemosyne-graph-export"
+archive format goes to `/graphs/import`. An existing graph is refused. Not
+carried: document history (B starts at revision 1), restore points,
+folders and workspace order, timestamps, artifacts' files, and tokens. This
+is not the planned travelling archive (a content-addressed checkpoint, not
+written yet).
 
 **Doors.** A door is one address `sophia` talks to. `local` always exists
 and means this home's engine (attach or start); `sophia door add|ls|use|rm`
