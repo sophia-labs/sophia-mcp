@@ -222,7 +222,7 @@
         "integrity/repair-adopts-after-the-editor-leaves-and-fences-it",
         "integrity/repair-waits-while-an-editor-is-connected",
         "integrity/offline-pull-admits-what-the-bundle-carries",
-        "integrity/creates-stay-fast-and-small-as-the-graph-grows",
+        "integrity/creates-stay-small-as-the-graph-grows",
         "recovery/doctor-wiped-lists-the-note-with-the-restore-command",
         "recovery/doc-history-marks-the-wipe",
         "recovery/doc-read-at-prints-exactly-the-lost-text",

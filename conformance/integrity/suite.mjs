@@ -346,7 +346,7 @@ export async function runIntegrity(ctx) {
     // At 40 notes, judged on the store only (a loaded machine moves the clock: the ratio of late to early creates
     // reached 3.4 on a fixed engine): each create adds at most 200 KiB and the store stays under 64 * 40 / 200 MiB.
     // An engine that replays every projection adds about 1.5 MiB a create. The times are reported, not judged.
-    await t.check('creates-stay-fast-and-small-as-the-graph-grows', { known: 'push-replays-every-projection' }, () => {
+    await t.check('creates-stay-small-as-the-graph-grows', { known: 'push-replays-every-projection' }, () => {
       ensure(growth, 'cannot judge: the 40-note graph was not built');
       const { pushMs, grew, store, N } = growth;
       const med = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
