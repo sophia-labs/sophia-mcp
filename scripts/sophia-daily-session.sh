@@ -104,12 +104,13 @@ echo "It dived twice." | "$sophia" doc append d3 --door here
 out="$("$sophia" query 'SELECT (COUNT(DISTINCT ?d) AS ?n) WHERE { GRAPH ?g { ?d a <http://mnemosyne.dev/doc#TipTapDocument> } }' --door here --json)"
 echo "documents by SPARQL: $(jq -r '.rows[0].n' <<<"$out")"
 
-step "viewer through the door: reads work"
+step "viewer through the door: reads (exit 0 where the engine lets viewers into MCP; exit 4 on an engine that does not)"
+viewer_reads() { [ "$code" = 0 ] || { [ "$code" = 4 ] && grep -q "mcp.tools.call" <<<"$err"; } || fail "viewer read: exit $code: $err"; }
 for v in "doc ls" "doc read d3" "find kingfisher" ; do
-  try env SOPHIA_TOKEN="$viewer" "$sophia" $v --door here; echo "[$v] exit $code"; [ "$code" = 0 ] || fail "viewer $v: $err"
+  try env SOPHIA_TOKEN="$viewer" "$sophia" $v --door here; echo "[$v] exit $code${err:+: $err}"; viewer_reads
 done
 try env SOPHIA_TOKEN="$viewer" "$sophia" query 'SELECT (COUNT(*) AS ?n) WHERE { GRAPH ?g { ?s ?p ?o } }' --door here
-echo "[query] exit $code"; [ "$code" = 0 ] || fail "viewer query: $err"
+echo "[query] exit $code${err:+: $err}"; viewer_reads
 
 step "viewer through the door: writes exit 4"
 try sh -c "echo no | SOPHIA_TOKEN='$viewer' '$sophia' doc write d4 --door here"; echo "[doc write] exit $code: $err"; [ "$code" = 4 ] || fail "viewer write"
