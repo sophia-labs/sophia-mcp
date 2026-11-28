@@ -149,7 +149,7 @@ const tasks = [
   ['engine', async () => [await runEngine({ engine, root: path.join(root, 'engine') })]],
   ['cli', async () => [await runCli({ engine, sophia, root: path.join(root, 'cli') })]],
   ['ride', async () => [await runRide({ engine, sophia, vehicle, root: path.join(root, 'ride') })]],
-  ['ride-host', async () => [await runRideHost({ dir: rideSuiteDir, root: path.join(root, 'ride-host') })]],
+  ['ride-host', async () => runRideHost({ dir: rideSuiteDir, root: path.join(root, 'ride-host') })],
   ['web', async () => [await runWeb({ archiveDir, sophia, root: path.join(root, 'web') })]],
   ['travel', async () => [await runTravel({ engine, sophia, onboardingArchive, root: path.join(root, 'travel') })]],
   ['verbs', async () => [await runVerbs({ engine, sophia, mcp, root: path.join(root, 'verbs') })]],
@@ -220,13 +220,16 @@ const demoRows = demos.demonstrations.map((d) => {
   for (const t of demos.targets) {
     const refs = d[t] || [];
     if (!refs.length) { cells[t] = 'no check yet'; continue; }
-    if (t !== target) { cells[t] = 'not run'; continue; }
-    const recs = refs.map(resolve);
+    // `<suite>/*` stands for every row of that suite in this run.
+    const recs = refs.flatMap((ref) => (ref.endsWith('/*') ? (records.filter((r) => r.suite === ref.slice(0, -2)).length ? records.filter((r) => r.suite === ref.slice(0, -2)) : [undefined]) : [resolve(ref)]));
+    // Another target's column is judged only from rows that ran for it here
+    // (the worker ride host is the first cf-local host that runs on a laptop).
+    if (t !== target && !recs.some((r) => r && r.result !== 'skip')) { cells[t] = 'not run'; continue; }
     const missing = recs.filter((r) => !r).length;
     const red = recs.filter((r) => r && isRed(r)).length;
     const skipped = recs.filter((r) => r?.result === 'skip').length;
     const pass = recs.filter((r) => r?.result === 'pass').length;
-    cells[t] = red ? `red (${red}/${refs.length} red)` : missing || skipped ? `incomplete (${pass}/${refs.length} pass, ${skipped} skipped, ${missing} not run)` : `green (${pass}/${refs.length})`;
+    cells[t] = red ? `red (${red}/${recs.length} red)` : missing || skipped ? `incomplete (${pass}/${recs.length} pass, ${skipped} skipped, ${missing} not run)` : `green (${pass}/${recs.length})`;
   }
   const notes = (d.notes || []).map((n) => {
     const recs = n.checks.map(resolve);

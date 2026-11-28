@@ -372,46 +372,19 @@
       "id": 10,
       "title": "one ride suite on both chat hosts",
       "laptop": [
-        "ride-host/a-bad-token-is-refused",
-        "ride-host/an-overlong-client-id-is-refused",
-        "ride-host/create-returns-session-and-id",
-        "ride-host/create-replays-the-same-request-id",
-        "ride-host/request-id-reused-with-another-body-conflicts",
-        "ride-host/create-without-a-graph-is-graph-required",
-        "ride-host/list-shows-the-created-session",
-        "ride-host/another-principal-does-not-list-it",
-        "ride-host/another-principal-cannot-read-it",
-        "ride-host/another-graphs-path-does-not-find-it",
-        "ride-host/a-command-without-the-lease-is-lease-required",
-        "ride-host/claim-then-command-is-accepted",
-        "ride-host/a-command-from-another-client-is-lease-held",
-        "ride-host/a-second-client-of-the-same-principal-takes-over",
-        "ride-host/the-replay-flag-is-where-documented-and-only-there",
-        "ride-host/a-short-lease-expires-and-a-command-then-needs-one",
-        "ride-host/lease-events-carry-the-documented-payloads",
-        "ride-host/events-from-zero-arrive-in-order-with-no-gaps",
-        "ride-host/since-n-replays-nothing-before-n-and-misses-nothing-after",
-        "ride-host/long-poll-returns-at-wait-ms-when-idle",
-        "ride-host/a-long-poll-without-wait-ms-returns-at-once",
-        "ride-host/rename-answers-the-summary",
-        "ride-host/long-poll-returns-early-when-an-event-lands",
-        "ride-host/event-stream-delivers-an-event-sent-after-it-opened",
-        "ride-host/event-stream-resumes-after-last-event-id",
-        "ride-host/a-chime-lands-pending-under-suggest",
-        "ride-host/the-driver-resolves-a-pending-chime",
-        "ride-host/a-chime-is-refused-while-the-room-observes",
-        "ride-host/a-no-model-host-refuses-text-as-model-unavailable",
-        "ride-host/release-frees-the-lease",
-        "ride-host/release-by-a-non-holder-is-lease-not-held",
-        "ride-host/an-unknown-session-is-not-found",
-        "ride-host/delete-removes-the-session"
+        "ride-host/*",
+        "ride-host[sqlite]/*",
+        "ride-durability[sqlite]/*"
       ],
-      "cf-local": [],
+      "cf-local": [
+        "ride-host[worker]/*",
+        "ride-durability[worker]/*"
+      ],
       "cf-real": [],
       "notCovered": [
-        "the real hosted conversation host is not exercised: the rows run the vehicle repo's ride-host suite against its reference host (built from the protocol document), not the engine's own chat service nor the hosted one",
-        "a model call: the suite sends no text turns (the reference host has no model)",
-        "both hosts in one run: one host at a time; cf-local and cf-real would name the hosted one"
+        "the real hosted conversation host is not exercised: the rows run the vehicle repo's ride-host suite against its reference host (memory, SQLite) and its Durable Object host under the local Workers runtime, not the engine's own chat service nor the deployed one",
+        "a model call: the suite sends no text turns",
+        "cf-real: the Durable Object host deployed on Cloudflare"
       ]
     },
     {
