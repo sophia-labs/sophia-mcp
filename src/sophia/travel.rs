@@ -67,7 +67,12 @@ pub(super) async fn check(resp: reqwest::Response, what: &str) -> anyhow::Result
         EXIT_REFUSED => format!("{what} refused by this token's role"),
         _ => format!("{what} failed"),
     };
-    Err(Coded::new(code, format!("{lead} (HTTP {status}): {msg}")).into())
+    let tail = if msg.trim().is_empty() {
+        String::new()
+    } else {
+        format!(": {msg}")
+    };
+    Err(Coded::new(code, format!("{lead} (HTTP {status}){tail}")).into())
 }
 
 /// Wait for an engine job (`{job_id, status, links: {status, result}}`).

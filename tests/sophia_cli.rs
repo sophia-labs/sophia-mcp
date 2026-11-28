@@ -1367,3 +1367,169 @@ fn connect_skill_and_tools_and_remove() {
     let (_, d) = go(&["doctor", "--json"]);
     assert_eq!(d["setup"]["mcpEntry"], false);
 }
+
+/// Tokens limited to graphs and a lifetime, and the token verbs through a
+/// door's /me/api-keys, on whatever engine SOPHIA_TEST_GARDEND names: an
+/// engine whose `token create` shows --graph and --expires takes them (else
+/// exit 3), and a door that answers /me/api-keys mints, lists without
+/// secrets and revokes there (else exit 3). graph new through the door goes
+/// through the control plane when it offers create_graph (owner 0, editor 4)
+/// and is exit 3 at a grammar door whose control plane does not.
+#[test]
+fn token_limits_and_door_api_keys_and_graph_new_through_the_door() {
+    let Some(bin) = gardend("token_limits_and_door_api_keys_and_graph_new_through_the_door") else {
+        return;
+    };
+    let bin_s = bin.display().to_string();
+    let u = UserHome::new("token-door");
+    let port = free_port();
+    assert_eq!(
+        run_json(&u, &["up", "--json"], &engine_args(&bin_s, port)).0,
+        0
+    );
+    let go = |token: Option<&str>, args: &[&str]| -> (i32, Value, String) {
+        let mut c = u.cmd(env!("CARGO_BIN_EXE_sophia"));
+        c.args(args).stdin(Stdio::null());
+        if matches!(args[0], "token" | "graph") {
+            c.args(["--garden-bin", &bin_s]);
+        }
+        if let Some(t) = token {
+            c.env("SOPHIA_TOKEN", t);
+        }
+        let out = c.output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        (
+            out.status.code().unwrap_or(-1),
+            serde_json::from_str(text.trim()).unwrap_or(Value::Null),
+            text,
+        )
+    };
+    let url = format!("http://127.0.0.1:{port}");
+    assert_eq!(go(None, &["door", "add", "here", &url, "--json"]).0, 0);
+    let (_, v, _) = go(
+        None,
+        &["token", "new", "--label", "ow", "--role", "owner", "--json"],
+    );
+    let owner = v["token"].as_str().unwrap().to_string();
+    let (_, v, _) = go(
+        None,
+        &[
+            "token", "new", "--label", "ed", "--role", "editor", "--json",
+        ],
+    );
+    let editor = v["token"].as_str().unwrap().to_string();
+    assert_eq!(go(None, &["graph", "new", "notes", "--json"]).0, 0);
+
+    let help = Command::new(&bin)
+        .args(["token", "create", "--help"])
+        .output()
+        .unwrap();
+    let help = format!(
+        "{}{}",
+        String::from_utf8_lossy(&help.stdout),
+        String::from_utf8_lossy(&help.stderr)
+    );
+    let limits = help.contains("[--graph <id>]") && help.contains("--expires <");
+    let (c, v, _) = go(
+        None,
+        &[
+            "token",
+            "new",
+            "--label",
+            "lim",
+            "--role",
+            "editor",
+            "--graph",
+            "notes",
+            "--expires",
+            "10m",
+            "--json",
+        ],
+    );
+    if limits {
+        assert_eq!(c, 0, "{v}");
+        assert_eq!(v["record"]["graphs"], json!(["notes"]));
+        let created: u64 = v["record"]["createdAt"].as_str().unwrap().parse().unwrap();
+        let expires: u64 = v["record"]["expiresAt"].as_str().unwrap().parse().unwrap();
+        assert_eq!(expires - created, 600_000, "10m is 600 s");
+        let lim = v["token"].as_str().unwrap();
+        let (_, g, _) = go(Some(lim), &["graph", "ls", "--door", "here", "--json"]);
+        let ids: Vec<&str> = g["graphs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r["graphId"].as_str())
+            .collect();
+        assert_eq!(ids, ["notes"], "{g}");
+    } else {
+        assert_eq!(c, 3, "an engine that cannot limit a token: {v}");
+    }
+
+    let (c, v, text) = go(Some(&owner), &["token", "ls", "--door", "here", "--json"]);
+    let api_keys = c == 0;
+    if api_keys {
+        assert!(!text.contains("\"secret\""), "{text}");
+        assert!(v["tokens"].as_array().unwrap().len() >= 2, "{v}");
+        let (c, v, _) = go(
+            Some(&owner),
+            &[
+                "token",
+                "new",
+                "--door",
+                "here",
+                "--label",
+                "via-door",
+                "--role",
+                "editor",
+                "--graph",
+                "notes",
+                "--expires",
+                "12h",
+                "--json",
+            ],
+        );
+        assert_eq!(c, 0, "{v}");
+        assert!(v["token"].as_str().is_some_and(|t| !t.is_empty()));
+        assert_eq!(v["record"]["graphs"], json!(["notes"]));
+        let id = v["record"]["tokenId"].as_str().unwrap().to_string();
+        let (c, v, _) = go(
+            Some(&owner),
+            &["token", "revoke", &id[..8], "--door", "here", "--json"],
+        );
+        assert_eq!(c, 0, "{v}");
+        assert_eq!(v["revoked"], json!(id));
+        assert_eq!(v["record"]["active"], false);
+        let (c, _, _) = go(Some(&editor), &["token", "ls", "--door", "here", "--json"]);
+        assert_eq!(c, 4, "an editor token may not list the owner's keys");
+    } else {
+        assert_eq!(c, 3, "a door with no /me/api-keys: {v}");
+    }
+    // Local still works whatever the door offers.
+    let (c, v, _) = go(None, &["token", "ls", "--json"]);
+    assert_eq!(c, 0, "{v}");
+
+    let (_, g, _) = go(Some(&owner), &["graph", "ls", "--door", "here", "--json"]);
+    let grammar = g["grammar"] == json!(true);
+    let (c, v, _) = go(
+        Some(&owner),
+        &["graph", "new", "owg", "--door", "here", "--json"],
+    );
+    let (ce, ve, _) = go(
+        Some(&editor),
+        &["graph", "new", "edg", "--door", "here", "--json"],
+    );
+    if !grammar || v["via"] == json!("control plane") {
+        assert_eq!(c, 0, "{v}");
+        assert_eq!(ce, 4, "an editor holds no graphs.write: {ve}");
+    } else {
+        assert_eq!((c, ce), (3, 3), "no create in this control plane: {v} {ve}");
+    }
+    let (c, v, _) = go(
+        Some(&owner),
+        &["graph", "info", "notes", "--door", "here", "--json"],
+    );
+    assert_eq!(c, 0, "{v}");
+    assert_eq!(v["graph"]["graphId"], "notes");
+    assert_eq!(v["graph"]["state"], "active");
+    assert_eq!(go(None, &["down", "--json"]).0, 0);
+}
