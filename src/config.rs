@@ -31,8 +31,9 @@ pub struct Cli {
 
     /// Bearer token for a REMOTE backend. For a platform-next gateway this is a
     /// Cognito JWT, a dev token, or the shared service token (`PN_SERVICE_TOKEN`
-    /// / `MNEMOSYNE_SERVICE_TOKEN`). Ignored for `--backend local` (the local
-    /// engine's owner key is read from the home).
+    /// / `MNEMOSYNE_SERVICE_TOKEN`). For `--backend local` it is the client
+    /// token to attach with (e.g. from `sophia token new`); without one the
+    /// home's owner key is used.
     ///
     /// Env `SOPHIA_TOKEN` (or the older `SOPHIA_MCP_TOKEN`; `SOPHIA_TOKEN`
     /// wins). Prefer an env var over this flag: a token passed on the command

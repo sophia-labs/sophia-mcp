@@ -5,7 +5,7 @@
 #![cfg(target_os = "linux")]
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -60,9 +60,17 @@ impl UserHome {
     }
 
     fn sophia(&self, args: &[&str]) -> Output {
-        let out = Command::new(env!("CARGO_BIN_EXE_sophia"))
+        self.cmd(env!("CARGO_BIN_EXE_sophia"))
             .args(args)
-            .env("HOME", &self.0)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    }
+
+    /// `program` with this HOME and every Sophia variable cleared.
+    fn cmd(&self, program: &str) -> Command {
+        let mut c = Command::new(program);
+        c.env("HOME", &self.0)
             .env("SOPHIA_MCP_NO_UPDATE_CHECK", "1")
             .env("NO_COLOR", "1")
             .env_remove("XDG_DATA_HOME")
@@ -75,11 +83,8 @@ impl UserHome {
             .env_remove("SOPHIA_MCP_GARDEN_BIN")
             .env_remove("SOPHIA_MCP_LOCAL_PORT")
             .env_remove("GARDEN_PROFILE_DIR")
-            .env_remove("GARDEN_LOOPBACK_TOKEN")
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
-        out
+            .env_remove("GARDEN_LOOPBACK_TOKEN");
+        c
     }
 
     fn json(&self, args: &[&str]) -> (i32, Value) {
@@ -224,10 +229,9 @@ fn up_status_call_up_down_against_a_real_engine() {
     assert_eq!(up["started"], true);
     assert_eq!(up["engine"]["port"], port);
     let pid = up["engine"]["pid"].as_u64().unwrap();
-    assert!(up["url"]
-        .as_str()
-        .unwrap()
-        .starts_with(&format!("http://127.0.0.1:{port}/#key=")));
+    // Not a terminal: the link comes without its key.
+    assert_eq!(up["url"], json!(format!("http://127.0.0.1:{port}/")));
+    assert_eq!(up["keyWithheld"], true);
 
     let (code, st) = u.json(&["status", "--json"]);
     assert_eq!(code, 0);
@@ -280,4 +284,273 @@ fn up_status_call_up_down_against_a_real_engine() {
     let (code, st) = u.json(&["status", "--json"]);
     assert_eq!(code, 0);
     assert_eq!(st["live"], false);
+}
+
+fn engine_args(bin: &str, port: u16) -> Vec<String> {
+    vec![
+        "--garden-bin".into(),
+        bin.into(),
+        "--local-port".into(),
+        port.to_string(),
+    ]
+}
+
+fn run_json(u: &UserHome, verb: &[&str], extra: &[String]) -> (i32, Value) {
+    let mut args: Vec<&str> = verb.to_vec();
+    args.extend(extra.iter().map(String::as_str));
+    u.json(&args)
+}
+
+#[test]
+fn take_home_archive_round_trip_through_a_real_engine() {
+    let Some(bin) = gardend("take_home_archive_round_trip_through_a_real_engine") else {
+        return;
+    };
+    let bin = bin.display().to_string();
+    // 1. A real profile: a graph with one document, then a clean stop.
+    let src = UserHome::new("takehome-src");
+    let e = engine_args(&bin, free_port());
+    assert_eq!(run_json(&src, &["up", "--json"], &e).0, 0);
+    let (code, v) = run_json(
+        &src,
+        &[
+            "call",
+            "create_graph",
+            r#"{"graph_id":"takehome","title":"Take home"}"#,
+            "--json",
+        ],
+        &e,
+    );
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = run_json(
+        &src,
+        &[
+            "call",
+            "write_document",
+            r#"{"graph_id":"takehome","document_id":"note-1","title":"Note","content":"The marker is PELICAN-42.","format":"markdown","await_durable":true}"#,
+            "--json",
+        ],
+        &e,
+    );
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = src.json(&["down", "--json"]);
+    assert_eq!((code, &v["stopped"]), (0, &json!(true)), "{v}");
+
+    // 2. The take-home archive: README.md and graphs/, nothing else.
+    let tar_path = src.0.join("garden.tar");
+    {
+        let mut b = tar::Builder::new(std::fs::File::create(&tar_path).unwrap());
+        let readme = b"A garden to take home.\n";
+        let mut h = tar::Header::new_gnu();
+        h.set_size(readme.len() as u64);
+        h.set_mode(0o644);
+        h.set_cksum();
+        b.append_data(&mut h, "README.md", &readme[..]).unwrap();
+        b.append_dir_all("graphs", src.sophia_home().join("graphs"))
+            .unwrap();
+        b.finish().unwrap();
+    }
+
+    // 3. A fresh home filled from it, then the document read back.
+    let dst = UserHome::new("takehome-dst");
+    assert!(!dst.sophia_home().exists());
+    let tar_s = tar_path.display().to_string();
+    let e2 = engine_args(&bin, free_port());
+    let (code, up) = run_json(&dst, &["up", "--json", "--from", &tar_s], &e2);
+    assert_eq!(code, 0, "{up}");
+    assert_eq!(up["unpacked"]["graphs"], json!(["takehome"]));
+    assert_eq!(up["started"], true);
+    let (code, doc) = run_json(
+        &dst,
+        &[
+            "call",
+            "read_document",
+            r#"{"graph_id":"takehome","document_id":"note-1","format":"markdown"}"#,
+            "--json",
+        ],
+        &e2,
+    );
+    assert_eq!(code, 0, "{doc}");
+    assert_eq!(
+        doc["structuredContent"]["content"],
+        "The marker is PELICAN-42."
+    );
+
+    // 4. Never over an existing garden.
+    let (code, v) = run_json(&dst, &["up", "--json", "--from", &tar_s], &e2);
+    assert_eq!(code, 1, "{v}");
+    let (code, _) = dst.json(&["down", "--json"]);
+    assert_eq!(code, 0);
+    let (code, v) = run_json(&dst, &["up", "--json", "--from", &tar_s], &e2);
+    assert_eq!(code, 1);
+    assert!(
+        v["error"].as_str().unwrap().contains("already has graphs/"),
+        "{v}"
+    );
+}
+
+/// Run the `sophia` server entry of a `.mcp.json` exactly as written, ask
+/// for `list_graphs`, and return the JSON-RPC response to it.
+fn list_graphs_via(u: &UserHome, mcp_json: &Path) -> Value {
+    let doc: Value = serde_json::from_slice(&std::fs::read(mcp_json).unwrap()).unwrap();
+    let entry = &doc["mcpServers"]["sophia"];
+    let mut c = u.cmd(entry["command"].as_str().unwrap());
+    for a in entry["args"].as_array().unwrap() {
+        c.arg(a.as_str().unwrap());
+    }
+    for (k, v) in entry["env"].as_object().unwrap() {
+        c.env(k, v.as_str().unwrap());
+    }
+    let mut child = c
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        for msg in [
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_graphs","arguments":{}}}),
+        ] {
+            writeln!(stdin, "{msg}").unwrap();
+        }
+    }
+    let out = child.wait_with_output().unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|v| v["id"] == 2)
+        .unwrap_or(Value::Null)
+}
+
+#[test]
+fn tokens_and_connect_claude_survive_an_engine_restart_on_another_port() {
+    let Some(bin) = gardend("tokens_and_connect_claude_survive_an_engine_restart_on_another_port")
+    else {
+        return;
+    };
+    let bin = bin.display().to_string();
+    let u = UserHome::new("connect");
+    let e = engine_args(&bin, free_port());
+    assert_eq!(run_json(&u, &["up", "--json"], &e).0, 0);
+    let g = vec!["--garden-bin".to_string(), bin.clone()];
+
+    // token new / ls / revoke, and the viewer warning.
+    let out = u.sophia(&[
+        "token",
+        "new",
+        "--label",
+        "look",
+        "--json",
+        "--garden-bin",
+        &bin,
+    ]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("mcp.tools.call"));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        (&v["role"], &v["grant"]),
+        (&json!("viewer"), &json!("read-only"))
+    );
+    let viewer_id = v["record"]["tokenId"].as_str().unwrap().to_string();
+    let (code, ls) = run_json(&u, &["token", "ls", "--json"], &g);
+    assert_eq!(code, 0);
+    assert!(!ls.to_string().contains("sophia-lb-"), "ls shows no secret");
+    assert_eq!(ls["tokens"][0]["tokenId"], json!(viewer_id));
+    let (code, _) = run_json(&u, &["token", "revoke", &viewer_id, "--json"], &g);
+    assert_eq!(code, 0);
+    let (_, ls) = run_json(&u, &["token", "ls", "--json"], &g);
+    assert_eq!(ls["tokens"][0]["active"], false);
+
+    // connect claude: writes .mcp.json, keeps other servers, owner-only.
+    let proj = u.0.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    let mcp = proj.join(".mcp.json");
+    std::fs::write(&mcp, r#"{"mcpServers":{"other":{"command":"x"}}}"#).unwrap();
+    let out = u
+        .cmd(env!("CARGO_BIN_EXE_sophia"))
+        .args(["connect", "claude", "--json", "--garden-bin", &bin])
+        .current_dir(&proj)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !stdout.contains("sophia-lb-"),
+        "--json never repeats the token: {stdout}"
+    );
+    let report: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(report["written"], json!(mcp.display().to_string()));
+    assert_eq!(
+        (&report["role"], &report["grant"]),
+        (&json!("editor"), &json!("member"))
+    );
+    let token_id = report["tokenId"].as_str().unwrap().to_string();
+    let doc: Value = serde_json::from_slice(&std::fs::read(&mcp).unwrap()).unwrap();
+    assert_eq!(doc["mcpServers"]["other"], json!({"command": "x"}));
+    assert_eq!(doc["mcpServers"]["sophia"]["args"], json!(["mcp"]));
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&mcp).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    // The entry works, through the agent's own token (not the owner key)...
+    let r = list_graphs_via(&u, &mcp);
+    assert_eq!(r["result"]["structuredContent"]["count"], 0, "{r}");
+    // ...still after the engine restarts on another port...
+    assert_eq!(u.json(&["down", "--json"]).0, 0);
+    let e2 = engine_args(&bin, free_port());
+    let (code, up2) = run_json(&u, &["up", "--json"], &e2);
+    assert_eq!(code, 0);
+    assert_ne!(up2["engine"]["port"], json!(e[3].parse::<u16>().unwrap()));
+    let r = list_graphs_via(&u, &mcp);
+    assert_eq!(r["result"]["structuredContent"]["count"], 0, "{r}");
+    // ...and stops working once its token is revoked: it was that token.
+    assert_eq!(
+        run_json(&u, &["token", "revoke", &token_id, "--json"], &g).0,
+        0
+    );
+    let r = list_graphs_via(&u, &mcp);
+    assert!(r["result"].is_null() && r["error"].is_object(), "{r}");
+
+    // --print writes nothing and prints the same shape.
+    let before = std::fs::read(&mcp).unwrap();
+    let out = u
+        .cmd(env!("CARGO_BIN_EXE_sophia"))
+        .args(["connect", "cursor", "--print", "--garden-bin", &bin])
+        .current_dir(&proj)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let printed: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(printed["mcpServers"]["sophia"]["args"], json!(["mcp"]));
+    assert_eq!(std::fs::read(&mcp).unwrap(), before);
+    // A harness other than claude without --print is refused.
+    let out = u
+        .cmd(env!("CARGO_BIN_EXE_sophia"))
+        .args(["connect", "cursor", "--garden-bin", &bin])
+        .current_dir(&proj)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+
+    // up without a terminal withholds the key; --show-key prints it.
+    let (_, v) = run_json(&u, &["up", "--json"], &e2);
+    assert_eq!(v["keyWithheld"], true);
+    assert!(!v["url"].as_str().unwrap().contains("#key="));
+    let (_, v) = run_json(&u, &["up", "--json", "--show-key"], &e2);
+    assert_eq!(v["keyWithheld"], false);
+    assert!(v["url"].as_str().unwrap().contains("#key=sophia-key-"));
+    let out = u.sophia(&["status"]);
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("#key="));
 }

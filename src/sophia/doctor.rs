@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::json;
 
+use super::identity::Identity;
 use super::{home_json, DoctorArgs, Outcome};
 use crate::backend::local::locate_gardend;
 
@@ -42,6 +43,9 @@ pub struct Inputs<'a> {
     pub node_version: Option<String>,
     /// Does this pid hold the home's lock? (`sophia_home::holds_lock`.)
     pub holds_lock: &'a dyn Fn(u32, &Path) -> Option<bool>,
+    /// For a record whose pid is alive and whose port accepts connections:
+    /// what [`super::identity::verify`] found. `None` otherwise.
+    pub identity: Option<Identity>,
 }
 
 /// Legacy env names and what replaces them.
@@ -106,7 +110,22 @@ pub fn check(i: &Inputs) -> Vec<Finding> {
                     ),
                     fix: "harmless: the next `sophia up` replaces it".into(),
                 });
-            } else if !port_open {
+            } else if port_open {
+                if let Some(Identity::NotEngine(why)) = &i.identity {
+                    out.push(Finding {
+                        severity: Severity::Warning,
+                        code: "record-not-this-engine",
+                        message: format!(
+                            "{} names pid {} on port {}, but that is not this home's engine: {why}",
+                            record_path.display(),
+                            r.pid.unwrap_or_default(),
+                            r.port
+                        ),
+                        fix: "harmless to Sophia: `sophia up` starts this home's engine on a free port"
+                            .into(),
+                    });
+                }
+            } else {
                 let pid = r.pid.unwrap_or_default();
                 if (i.holds_lock)(pid, home) == Some(true) {
                     out.push(Finding {
@@ -203,8 +222,12 @@ fn node_version() -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-pub fn run(a: &DoctorArgs) -> anyhow::Result<Outcome> {
+pub async fn run(a: &DoctorArgs) -> anyhow::Result<Outcome> {
     let resolved = a.common.resolved()?;
+    let identity = match sophia_home::read_record(&resolved.dir) {
+        Ok(Some(r)) if r.is_live() => Some(super::identity::verify(&resolved.dir, &r).await),
+        _ => None,
+    };
     let os = std::env::consts::OS;
     let user_home = sophia_home::home_dir_from(os, &sophia_home::process_env);
     let inputs = Inputs {
@@ -215,6 +238,7 @@ pub fn run(a: &DoctorArgs) -> anyhow::Result<Outcome> {
         gardend: locate_gardend(a.garden_bin.as_deref()),
         node_version: node_version(),
         holds_lock: &sophia_home::holds_lock,
+        identity,
     };
     let findings = check(&inputs);
     let errors = findings
@@ -298,6 +322,7 @@ mod tests {
             gardend: gardend.then(|| PathBuf::from("/bin/gardend")),
             node_version: node.map(str::to_string),
             holds_lock: &holds_lock,
+            identity: None,
         };
         check(&i)
             .into_iter()
@@ -371,6 +396,34 @@ mod tests {
             codes(&s.0, &env, true, Some("v22.19.0"), Some(true)),
             vec![("engine-not-answering", Severity::Error)]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_live_record_that_is_not_this_homes_engine() {
+        let s = Scratch::new("not-engine");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let pid = std::os::unix::process::parent_id();
+        write_record(&s.0.join("sophia"), pid, port);
+        let env = env_of(&[]);
+        let resolved = sophia_home::resolve(None, &env, Some(&s.0), "linux").unwrap();
+        let holds_lock = |_: u32, _: &Path| None;
+        let mut i = Inputs {
+            os: "linux",
+            env: &env,
+            user_home: Some(&s.0),
+            resolved: &resolved,
+            gardend: Some(PathBuf::from("/bin/gardend")),
+            node_version: Some("v22.19.0".into()),
+            holds_lock: &holds_lock,
+            identity: Some(Identity::NotEngine("port does not answer /health".into())),
+        };
+        let codes: Vec<_> = check(&i).into_iter().map(|f| f.code).collect();
+        assert_eq!(codes, vec!["record-not-this-engine"]);
+        i.identity = Some(Identity::Confirmed("ok".into()));
+        assert!(check(&i).is_empty());
+        drop(listener);
     }
 
     #[test]

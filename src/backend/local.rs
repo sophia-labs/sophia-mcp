@@ -64,6 +64,10 @@ pub struct LocalGardenOptions {
     pub request_timeout: Duration,
     /// Run a private engine owned by this client (the pre-0.7 behaviour).
     pub ephemeral: bool,
+    /// A client token to attach with (`--token` / `SOPHIA_TOKEN`), e.g. one
+    /// minted by `sophia token new` for an agent. `None`: the home's owner
+    /// key. Ignored by `--ephemeral`, which mints its own.
+    pub token: Option<String>,
 }
 
 /// How this client reached its engine.
@@ -206,11 +210,18 @@ impl LocalGarden {
         record: Record,
         attachment: Attachment,
     ) -> anyhow::Result<Self> {
-        let owner_key = sophia_home::read_owner_key(&opts.home).unwrap_or_else(|e| {
-            tracing::warn!("cannot read {}: {e}", sophia_home::KEY_FILE);
-            None
-        });
-        let token = choose_token(owner_key, record.token.clone()).ok_or_else(|| {
+        let owner_key = match &opts.token {
+            Some(_) => None,
+            None => sophia_home::read_owner_key(&opts.home).unwrap_or_else(|e| {
+                tracing::warn!("cannot read {}: {e}", sophia_home::KEY_FILE);
+                None
+            }),
+        };
+        let chosen = match &opts.token {
+            Some(token) => Some(token.clone()),
+            None => choose_token(owner_key, record.token.clone()),
+        };
+        let token = chosen.ok_or_else(|| {
             anyhow!(
                 "the engine serving {} left no credential: no {} and no token in {}",
                 opts.home.display(),
@@ -442,7 +453,20 @@ pub fn resolve_gardend_bin(explicit: Option<&Path>) -> anyhow::Result<PathBuf> {
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf));
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    resolve_gardend_bin_from(explicit, exe_dir.as_deref(), &cwd)
+    let bin = resolve_gardend_bin_from(explicit, exe_dir.as_deref(), &cwd)?;
+    // The bare `gardend` fallback means "on PATH". When it is not there, an
+    // engine `sophia up` fetched earlier is used instead.
+    if bin == Path::new("gardend")
+        && find_on_path("gardend", &std::env::var_os("PATH").unwrap_or_default()).is_none()
+    {
+        if let Some(fetched) = crate::engines::engines_dir_for_process()
+            .as_deref()
+            .and_then(crate::engines::newest_installed)
+        {
+            return Ok(fetched);
+        }
+    }
+    Ok(bin)
 }
 
 /// Search `path_var` (a `PATH` value) for an executable file named `name`
@@ -473,8 +497,8 @@ fn is_executable(path: &Path) -> bool {
 }
 
 /// Where `gardend` would come from, as a real file: the result of
-/// [`resolve_gardend_bin`], with its bare `gardend` fallback searched on
-/// `PATH`. `None` when there is none.
+/// [`resolve_gardend_bin`] (which includes a fetched engine), with its bare
+/// `gardend` fallback searched on `PATH`. `None` when there is none.
 pub fn locate_gardend(explicit: Option<&Path>) -> Option<PathBuf> {
     let bin = resolve_gardend_bin(explicit).ok()?;
     if bin.components().count() > 1 || bin.is_file() {

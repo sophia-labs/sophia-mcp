@@ -47,11 +47,16 @@ same flags; `sophia-mcp` keeps working unchanged.
 
 ```bash
 sophia up          # attach to (or start) the home's engine; print the browser link
+sophia up --from garden.tar   # fill a NEW home from a take-home archive first
 sophia status      # home, engine pid/port/version, number of graphs
 sophia call list_graphs '{}'                         # one MCP tool call
 sophia call create_graph '{"graph_id":"notes","title":"Notes"}'
 sophia down        # stop the engine serving this home (SIGTERM, up to 20 s)
 sophia doctor      # problems, each with a one-line fix
+sophia token new --label laptop --role editor   # viewer | editor | owner
+sophia token ls ; sophia token revoke <id>
+sophia connect claude         # token + ./.mcp.json for Claude Code
+sophia connect <other> --print   # the same JSON for any other harness
 sophia home        # which home, and why
 sophia mcp         # serve MCP over stdio for an agent
 ```
@@ -62,6 +67,45 @@ engine that would not stop), 2 usage. `down` only signals the pid in a live
 discovery record, and on Linux only when that process holds the home's
 `.lock`. `scripts/sophia-session.sh` runs a whole session against a real
 engine (`SOPHIA_TEST_GARDEND=/path/to/gardend`).
+
+**The key.** The browser link carries the home's owner key, so `sophia up`
+prints it whole only to a terminal or with `--show-key`; otherwise the link
+comes without it (`--json`: `"keyWithheld": true`). `status` and `call`
+never print a key.
+
+**No engine installed?** `sophia up` then fetches the newest engine release
+(`SOPHIA_ENGINE_URL`, default the engine repo's GitHub releases): it reads
+`release.json`, checks the archive against `SHA256SUMS` before unpacking
+(a mismatch is refused), and installs it with its `ui/` and `services/` under
+`~/.local/share/sophia-cli/engines/<version>/` (macOS: `~/Library/Application
+Support/sophia-cli/engines`), outside every home. Later runs use it.
+
+**Tokens and roles.** `sophia token` runs the engine's own `gardend token`
+verbs. Roles are today's engine grants: viewer = `read-only`, editor =
+`member`, owner = `session-all`. Known gap: a viewer token cannot call MCP
+tools on today's engine (HTTP 403, missing scope `mcp.tools.call`), and
+`token new --role viewer` says so.
+
+**`sophia connect claude`** mints an editor token (`--role` to change) and
+writes the `sophia` server into `./.mcp.json`, keeping the other servers
+there, owner-only (the file holds the token: keep it out of version
+control):
+
+```json
+{"mcpServers": {"sophia": {"command": "sophia", "args": ["mcp"],
+  "env": {"SOPHIA_HOME": "/home/you/sophia", "SOPHIA_TOKEN": "sophia-lb-…"}}}}
+```
+
+`sophia mcp` attaches to whatever port the engine has, so the entry survives
+an engine restart on another port; with `SOPHIA_TOKEN` it sends that token
+instead of the owner key, so the harness has only its role. (`command` is
+the absolute path of `sophia` when that name on `PATH` is not this program.)
+
+**Take-home archives.** `sophia up --from garden.tar` unpacks a tar (or
+tar.gz) of `README.md` and `graphs/<graph-id>/...` into the home, then
+starts the engine on it. It refuses a home that already has `graphs/`, any
+other top-level entry, links, and names that are absolute or climb with
+`..`.
 
 ---
 
@@ -597,7 +641,9 @@ src/
   main.rs              the sophia-mcp binary (thin: parse, then app::run)
   app.rs               build backend → serve stdio (shared with `sophia mcp`)
   bin/sophia.rs        the sophia binary (thin)
-  sophia/              its verbs: up, down, status, call, doctor (one module each)
+  sophia/              its verbs, one module each (up, down, status, call, doctor,
+                       token, connect), plus identity.rs and takehome.rs
+  engines.rs           fetching and installing an engine release
   config.rs            clap CLI + env config
   mcp.rs               JSON-RPC 2.0 wire types + MCP method/error constants
   server.rs            stdio MCP loop (agent-facing): initialize/tools/list/tools/call
@@ -617,7 +663,11 @@ tests/
                        refusals against real HTTP listeners on 127.0.0.1
   local_home.rs        attach-or-start against a REAL gardend (set SOPHIA_TEST_GARDEND;
                        skipped without it)
-  sophia_cli.rs        the sophia binary; its lifecycle test needs SOPHIA_TEST_GARDEND
+  sophia_cli.rs        the sophia binary; lifecycle, take-home and connect tests need
+                       SOPHIA_TEST_GARDEND
+  engine_fetch.rs      engine fetch against a local release server (fake gardend,
+                       tampered checksum, traversal); one end-to-end test needs
+                       SOPHIA_TEST_GARDEND
 scripts/
   sophia-session.sh    one scripted sophia session against a real engine
 crates/sophia-home/    the home resolver, discovery record, liveness test, owner key

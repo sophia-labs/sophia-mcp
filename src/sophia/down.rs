@@ -1,7 +1,9 @@
 //! `sophia down`: SIGTERM the engine serving this home, wait up to 20 s.
 //!
-//! Only the pid in a LIVE record is signalled, and on Linux only when that
-//! process holds the home's `.lock`: a pid from a record can belong to an
+//! Only the pid in a LIVE record is signalled, and only once
+//! [`super::identity::verify`] confirms it is this home's engine (it answers
+//! `/health`, accepts the home's key and reports the record's start time; on
+//! Linux it must also hold `.lock`). A pid from a record can belong to an
 //! unrelated process by now. Nothing else is ever signalled.
 
 use std::time::{Duration, Instant};
@@ -32,28 +34,21 @@ pub async fn run(c: &Common) -> anyhow::Result<Outcome> {
     let pid = record
         .pid
         .ok_or_else(|| anyhow::anyhow!("the record names no pid"))?;
-    match sophia_home::holds_lock(pid, &home.dir) {
-        Some(true) => {}
-        Some(false) => {
+    match super::identity::verify(&home.dir, &record).await {
+        super::identity::Identity::Confirmed(how) => {
+            out["identity"] = json!(how);
+        }
+        other => {
             out["stopped"] = json!(false);
+            out["identity"] = json!(other.reason());
             return Ok(Outcome::failed(
                 out,
                 format!(
-                    "pid {pid} answers on port {} but does not hold {}; not stopping it.",
-                    record.port,
-                    home.dir.join(sophia_home::LOCK_FILE).display()
+                    "not stopping pid {pid}: {}. Only this home's engine is ever signalled.",
+                    other.reason()
                 ),
             ));
         }
-        None if cfg!(target_os = "linux") => {
-            out["stopped"] = json!(false);
-            return Ok(Outcome::failed(
-                out,
-                format!("cannot tell whether pid {pid} is this home's engine; not stopping it."),
-            ));
-        }
-        // Elsewhere the live record (pid alive + port answering) is the test.
-        None => {}
     }
     terminate(pid)?;
     let deadline = Instant::now() + STOP_WAIT;
@@ -80,7 +75,7 @@ pub async fn run(c: &Common) -> anyhow::Result<Outcome> {
 
 #[cfg(unix)]
 fn terminate(pid: u32) -> anyhow::Result<()> {
-    // SAFETY: kill(2) with a pid checked above to be this home's engine.
+    // SAFETY: kill(2) on a pid confirmed above to be this home's engine.
     let rc = unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
     if rc != 0 {
         return Err(std::io::Error::last_os_error().into());
