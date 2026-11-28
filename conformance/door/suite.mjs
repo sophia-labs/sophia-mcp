@@ -28,6 +28,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { brief, callTool, graphIds, rpc } from '../lib/mcp-http.mjs';
 import { StdioClient } from '../lib/mcp-stdio.mjs';
+import { cliDoorGroup } from './cli-door.mjs';
 import { cleanEnv } from '../lib/proc.mjs';
 import { Fail, Suite, ensure, fail, parseArgs, printMatrix, skip } from '../lib/runner.mjs';
 
@@ -301,6 +302,8 @@ export async function runDoor(o) {
       ensure(status === 200 && j && typeof j === 'object', `GET /me/capabilities: HTTP ${status} ${body.slice(0, 100)}`);
     });
 
+    await cliDoorGroup(t, o, { base, ctl, graph });
+
     const hostedOnly = 'hosted-only: needs a deployment that idles cells; not faked against a local engine, and not yet implemented';
     await t.skip('cell-sleeps-when-idle', { tags: ['hosted'] }, `${hostedOnly} (sleep)`);
     await t.skip('cell-wakes-on-next-request', { tags: ['hosted'] }, `${hostedOnly} (wake)`);
@@ -320,12 +323,12 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   if (!a.base || !a.owner || !roles.owner || !roles.viewer) {
     console.error('usage: node conformance/door/suite.mjs --base <url> --owner <owner> [--graph <id>] [--other-graph <id>]\n' +
       '       --owner-token <t> [--editor-token <t>] --viewer-token <t> [--roles-as owner=...,editor=...,viewer=...]\n' +
-      '       [--hooks <module.mjs>] [--mcp <sophia-mcp>]');
+      '       [--hooks <module.mjs>] [--mcp <sophia-mcp>] [--sophia <sophia>]');
     process.exit(2);
   }
   const hooks = a.hooks ? await import(pathToFileURL(path.resolve(a.hooks)).href) : undefined;
   const t0 = Date.now();
-  const s = await runDoor({ base: a.base, owner: a.owner, graph: a.graph, otherGraph: a['other-graph'], roles, hooks, mcp: a.mcp && path.resolve(a.mcp) });
+  const s = await runDoor({ base: a.base, owner: a.owner, graph: a.graph, otherGraph: a['other-graph'], roles, hooks, mcp: a.mcp && path.resolve(a.mcp), sophia: a.sophia && path.resolve(a.sophia) });
   printMatrix(s.sorted());
   console.log(`door suite wall-clock ${((Date.now() - t0) / 1000).toFixed(1)} s`);
   process.exit(s.sorted().some((r) => r.result === 'fail' || r.result === 'error') ? 1 : 0);

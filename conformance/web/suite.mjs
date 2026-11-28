@@ -60,45 +60,76 @@ export async function runWeb(ctx) {
     let url = j?.url;
     if (url && !url.includes('#key=')) { const key = readJson(path.join(j.home, 'selfhost-key.json'))?.key; if (key) url = `${url.replace(/#.*$/, '')}#key=${key}`; }
     let page;
+    // A timeline for diagnosis: sockets, console, page errors and the app's own
+    // connection banners, in ms since the page was opened.
+    const trace = [];
+    let t0 = Date.now();
+    const mark = (kind, detail = '') => trace.push({ ms: Date.now() - t0, kind, detail: String(detail).slice(0, 300) });
     await t.check('app-loads-with-the-link', {}, async () => {
       ensure(up.code === 0 && url, `sophia up: exit ${up.code} ${up.stderr.trim().split('\n')[0]}`);
       browser = await pw.chromium.launch({ env });  // HOME under the run root, so the no-leftover check sees the browser too
       page = await browser.newPage();
+      page.on('console', (m) => { if (['error', 'warning'].includes(m.type())) mark(`console.${m.type()}`, m.text()); });
+      page.on('pageerror', (e) => mark('pageerror', e.message));
+      const short = (u) => u.replace(/^https?:\/\/[^/]+/, '').replace(/[?#].*$/, '');
+      page.on('request', (q) => { if (q.method() !== 'GET' && !/\/mcp$/.test(q.url())) mark('http.send', `${q.method()} ${short(q.url())}`); });
+      page.on('response', (r) => { if (r.status() >= 400 || r.request().method() !== 'GET') mark(`http.${r.status()}`, `${r.request().method()} ${short(r.url())}`); });
+      page.on('websocket', (ws) => {
+        const u = ws.url().replace(/[?#].*$/, '').replace(/^ws:\/\/[^/]+/, '');
+        mark('ws.open', u);
+        ws.on('close', () => mark('ws.close', u));
+        ws.on('socketerror', (e) => mark('ws.error', `${u} ${e}`));
+      });
+      t0 = Date.now();
       await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20000 });
       await page.getByRole('button', { name: 'New document' }).first().waitFor({ timeout: 20000 });
+      mark('app.ready');
       return `engine ${j.engine?.engineVersion ?? 'release'} on port ${j.engine?.port}; title "${await page.title()}"`;
     });
     const editor = () => page.locator('.ProseMirror:not([aria-label="Message Sophia"])').first();
-    await t.check('note-created-and-line-typed', {}, async () => {
+    const banner = async () => {
+      const seen = [];
+      for (const text of ['Deleted remotely', 'Disconnected', 'Connected', 'Reconnecting', 'Read-only']) {
+        if (await page.getByText(text, { exact: text !== 'Deleted remotely' }).first().isVisible().catch(() => false)) seen.push(text);
+      }
+      return seen.join('+') || 'none';
+    };
+    let watching = true, lastBanner = '';
+    const watchBanners = (async () => {
+      while (watching && page) { const b = await banner(); if (b !== lastBanner) { mark('banner', b); lastBanner = b; } await new Promise((r) => setTimeout(r, 200)); }
+    })();
+    await t.check('note-created-and-line-typed', { known: 'new-note-race' }, async () => {
       ensure(page, 'cannot judge: the app did not load');
       await page.getByRole('button', { name: 'New document' }).first().click();
       await page.getByPlaceholder('Untitled document').fill(title);
+      mark('create.click');
       await page.getByRole('button', { name: 'Create', exact: true }).click();
       await editor().waitFor({ timeout: 15000 });
-      // A fresh note's editor can attach before its document has synced, and
-      // keystrokes that land then are lost; type, confirm, and retry once more.
+      mark('editor.visible');
+      // Type when the app itself says the document is live: its status bar
+      // shows "Connected" (the user's signal too). One attempt, no retry.
       // Locators pierce the app's shadow roots; document.querySelectorAll does not.
-      let attempts = 0;
-      for (; attempts < 3; attempts++) {
-        await page.waitForTimeout(1000);
-        await editor().click();
-        await page.keyboard.type(line);
-        try { await editor().filter({ hasText: line }).waitFor({ timeout: 3000 }); break; } catch {}
-      }
-      if (attempts >= 3) {
+      try { await page.getByText('Connected', { exact: true }).first().waitFor({ timeout: 10000 }); mark('status.connected'); }
+      catch { mark('status.never-connected'); }
+      await editor().click();
+      await page.keyboard.type(line);
+      mark('typed');
+      try { await editor().filter({ hasText: line }).waitFor({ timeout: 5000 }); mark('line.visible'); }
+      catch {
+        mark('line.missing');
         const shot = path.join(root, 'web-typing-failed.png');
         try { await page.screenshot({ path: shot }); } catch {}
+        fs.writeFileSync(path.join(root, 'web-trace.json'), JSON.stringify(trace, null, 1));
+        const logs = await sophia(['logs'], 15000);
+        fs.writeFileSync(path.join(root, 'engine-log-tail.txt'), logs.stdout + logs.stderr);
+        suite.failedRoot = root;
         const seen = await editor().innerText().catch(() => '?');
-        const banners = [];
-        for (const text of ['Deleted remotely', 'Disconnected', 'Read-only', 'Reconnecting']) {
-          if (await page.getByText(text).first().isVisible().catch(() => false)) banners.push(text);
-        }
-        fail(`the editor took no input in 3 attempts (it holds ${JSON.stringify(seen.slice(0, 40))}` +
-          (banners.length ? `; the app shows: ${banners.join(', ')}` : '') + `; screenshot ${path.basename(shot)} in the run root)`);
+        const brief = trace.filter((e) => /banner|status|ws\.close|ws\.error|pageerror/.test(e.kind)).map((e) => `${e.ms}ms ${e.kind}${e.detail ? ` ${e.detail}` : ''}`).slice(-6).join('; ');
+        fail(`the editor did not take the line (it holds ${JSON.stringify(seen.slice(0, 40))}); now: ${await banner()}; timeline: ${brief}`);
       }
-      return attempts ? `the line took ${attempts + 1} attempts to stick` : 'typed on the first attempt';
+      return `typed once; ${trace.find((e) => e.kind === 'status.connected') ? 'status Connected' : 'status never Connected'} at ${trace.find((e) => e.kind.startsWith('status'))?.ms} ms`;
     });
-    await t.check('line-survives-reload', {}, async () => {
+    await t.check('line-survives-reload', { known: 'new-note-race' }, async () => {
       ensure(page, 'cannot judge: the app did not load');
       await page.waitForTimeout(1500); // let the edit flush before the reload
       await page.reload({ waitUntil: 'domcontentloaded' });
@@ -107,7 +138,7 @@ export async function runWeb(ctx) {
         await page.locator('.ProseMirror:not([aria-label="Message Sophia"])').filter({ hasText: line }).first().waitFor({ timeout: 15000 });
       } catch { fail(`after reload the note "${title}" does not show the typed line`); }
     });
-    await t.check('line-readable-over-mcp', {}, async () => {
+    await t.check('line-readable-over-mcp', { known: 'new-note-race' }, async () => {
       const lg = await sophia(['call', 'list_graphs', '{}', '--json']);
       const graphs = (callPayload(lg.stdout)?.graphs || []).map((g) => g.graph_id ?? g.graphId);
       ensure(graphs.length, `list_graphs: ${lg.stdout.trim().slice(0, 120)}`);
@@ -121,19 +152,23 @@ export async function runWeb(ctx) {
       }
       fail(`no document titled "${title}" in graphs [${graphs}]`);
     });
+    watching = false; await watchBanners.catch(() => {});
+    suite.trace = trace;
   });
   try { await browser?.close(); } catch {}
   await sophia(['down', '--json'], 30000);
   await reap(root);
-  if (ownRoot && !ctx.keep) fs.rmSync(root, { recursive: true, force: true });
+  if (ownRoot && !ctx.keep && !(ctx.keepFailed && suite.failedRoot)) fs.rmSync(root, { recursive: true, force: true });
   return suite;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const a = parseArgs(process.argv.slice(2));
   const t0 = Date.now();
-  const s = await runWeb({ archiveDir: a['engine-archive-dir'] && path.resolve(a['engine-archive-dir']), sophia: a.sophia && path.resolve(a.sophia), keep: a.keep });
+  const s = await runWeb({ archiveDir: a['engine-archive-dir'] && path.resolve(a['engine-archive-dir']), sophia: a.sophia && path.resolve(a.sophia), keep: a.keep, keepFailed: a['keep-failed'] });
   printMatrix(s.sorted());
+  if (s.failedRoot) console.log(`kept the failed run: ${s.failedRoot}`);
+  if (a.trace && s.trace) console.log(JSON.stringify(s.trace));
   console.log(`web suite wall-clock ${((Date.now() - t0) / 1000).toFixed(1)} s`);
   process.exit(s.sorted().some((r) => r.result === 'fail' || r.result === 'error') ? 1 : 0);
 }

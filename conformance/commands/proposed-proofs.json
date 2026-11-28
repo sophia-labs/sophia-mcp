@@ -1,0 +1,79 @@
+{
+  "about": "The proof ids this harness would give each `sophia` verb today (sophia.commands/1 `proofs`). door/<check> means the native door. Verbs with an empty list have no check yet.",
+  "proofs": {
+    "mcp": [
+      "cli/mcp-over-stdio-lists-same-graph",
+      "home/both-clients-list-same-graphs",
+      "door/unmodified-client-through-door"
+    ],
+    "home": [
+      "home/resolver-client-empty-home-is-default",
+      "home/resolver-cases-cover-every-client-rule"
+    ],
+    "up": [
+      "cli/up-starts-one-engine",
+      "cli/second-up-attaches-same-pid",
+      "cli/up-withholds-key-when-not-a-terminal",
+      "fresh/up-starts-the-engine"
+    ],
+    "down": [
+      "cli/down-stops-engine",
+      "fresh/down-stops-the-engine"
+    ],
+    "status": [
+      "cli/status-shows-engine",
+      "cli/status-after-down-shows-no-engine"
+    ],
+    "call": [
+      "cli/call-create-graph-then-list",
+      "fresh/first-graph-created",
+      "door/cli-door-call-graph-writes-then-reads",
+      "door/cli-door-call-naming-another-graph-exits-4",
+      "door/cli-door-viewer-reads",
+      "door/cli-door-viewer-write-exits-4",
+      "door/cli-door-closed-pipe-exits-0"
+    ],
+    "doctor": [
+      "cli/doctor-on-clean-home",
+      "fresh/doctor-on-the-fresh-machine"
+    ],
+    "token new": [
+      "cli/token-new-viewer"
+    ],
+    "token ls": [
+      "cli/token-ls-lists-without-secrets"
+    ],
+    "token revoke": [
+      "cli/token-revoke-takes-effect"
+    ],
+    "connect": [
+      "cli/connect-claude-writes-a-working-mcp-json",
+      "fresh/connect-claude-entry-answers"
+    ],
+    "open": [],
+    "logs": [],
+    "uninstall": [
+      "fresh/uninstall-leaves-only-the-home"
+    ],
+    "door add": [
+      "door/cli-door-add-with-url"
+    ],
+    "door ls": [],
+    "door use": [],
+    "door rm": [],
+    "login": [
+      "door/cli-door-login-from-stdin-stores-0600",
+      "door/cli-door-login-refuses-a-token-argument"
+    ],
+    "logout": [
+      "door/cli-door-logout-then-graph-ls-fails-plainly"
+    ],
+    "graph ls": [
+      "door/cli-door-graph-ls-via-control-plane"
+    ],
+    "graph info": [],
+    "graph new": [
+      "door/cli-door-graph-new-exits-3-control-plane-offers-no-create"
+    ]
+  }
+}

@@ -110,16 +110,54 @@
       "laptop": [
         "door/unmodified-client-through-door",
         "home/no-flags-client-sees-engine-graph",
-        "cli/connect-claude-writes-a-working-mcp-json"
+        "cli/connect-claude-writes-a-working-mcp-json",
+        "door/cli-door-add-with-url",
+        "door/cli-door-login-from-stdin-stores-0600",
+        "door/cli-door-login-refuses-a-token-argument",
+        "door/cli-door-graph-ls-via-control-plane",
+        "door/cli-door-call-graph-writes-then-reads",
+        "door/cli-door-call-naming-another-graph-exits-4",
+        "door/cli-door-viewer-reads",
+        "door/cli-door-viewer-write-exits-4",
+        "door/cli-door-graph-new-exits-3-control-plane-offers-no-create",
+        "door/cli-door-closed-pipe-exits-0",
+        "door/cli-door-logout-then-graph-ls-fails-plainly",
+        "ride/ride-through-the-door-address"
       ],
       "cf-local": [
-        "door/unmodified-client-through-door"
+        "door/unmodified-client-through-door",
+        "door/cli-door-add-with-url",
+        "door/cli-door-login-from-stdin-stores-0600",
+        "door/cli-door-login-refuses-a-token-argument",
+        "door/cli-door-graph-ls-via-control-plane",
+        "door/cli-door-call-graph-writes-then-reads",
+        "door/cli-door-call-naming-another-graph-exits-4",
+        "door/cli-door-viewer-reads",
+        "door/cli-door-viewer-write-exits-4",
+        "door/cli-door-graph-new-exits-3-control-plane-offers-no-create",
+        "door/cli-door-closed-pipe-exits-0",
+        "door/cli-door-logout-then-graph-ls-fails-plainly"
       ],
       "cf-real": [
-        "door/unmodified-client-through-door"
+        "door/unmodified-client-through-door",
+        "door/cli-door-add-with-url",
+        "door/cli-door-login-from-stdin-stores-0600",
+        "door/cli-door-login-refuses-a-token-argument",
+        "door/cli-door-graph-ls-via-control-plane",
+        "door/cli-door-call-graph-writes-then-reads",
+        "door/cli-door-call-naming-another-graph-exits-4",
+        "door/cli-door-viewer-reads",
+        "door/cli-door-viewer-write-exits-4",
+        "door/cli-door-graph-new-exits-3-control-plane-offers-no-create",
+        "door/cli-door-closed-pipe-exits-0",
+        "door/cli-door-logout-then-graph-ls-fails-plainly"
       ],
       "notCovered": [
-        "the hosted door (cf-local, cf-real): green on the laptop proves one door of the two"
+        "the hosted door (cf-local, cf-real): green on the laptop is one door of the two; the same checks are mapped there but cannot run here",
+        "the CLI against a door without the door grammar (an older engine, or the adapter fixture, which has no /me/capabilities): its fallback is not held to a contract",
+        "`sophia door use`, `door ls`, `door rm`, SOPHIA_DOOR, and keychain storage (this machine stores the token in a file)",
+        "a person's sign-in flow: the editor and viewer tokens are minted by the harness",
+        "a real chat through the door: the engine under test has no ride service, so the ride check compares the answers of the two addresses (a session list or a 503), not a conversation"
       ]
     },
     {
@@ -176,7 +214,8 @@
         "door/workspace-socket-syncs",
         "door/me-capabilities-answers",
         "door/another-graph-under-prefix-refused",
-        "door/wrong-owner-gives-404"
+        "door/wrong-owner-gives-404",
+        "ride/ride-through-the-door-address"
       ],
       "cf-local": [
         "door/catalogue-lists-graphs",
@@ -209,7 +248,8 @@
         "door/wrong-owner-gives-404"
       ],
       "notCovered": [
-        "reaching it from another machine (that is demonstration 14)"
+        "reaching it from another machine (that is demonstration 14)",
+        "a real chat through the door: the engine under test has no ride service, so the ride check compares the answers of the two addresses (a session list or a 503), not a conversation"
       ]
     },
     {

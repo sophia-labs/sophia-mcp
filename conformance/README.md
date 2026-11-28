@@ -110,6 +110,24 @@ A check whose owner path does not work reports "cannot judge" instead of passing
 
 `prove.mjs --door-target auto` runs `door[native]` when the engine answers `/me/capabilities`. Otherwise it runs `door[bare]` (the engine at the hosted shapes) and `door[adapter]` (the engine behind `door/fixtures/door-adapter.mjs`). The adapter is a prototype: it carries no WebSocket upgrades and no `/me/capabilities`, and it lets a `graphId` argument override the path.
 
+### cli-door group (inside the door suite; needs `--sophia`)
+
+This group runs the claims of `scripts/sophia-door-session.sh` as checks, against the door under test. It uses a fresh HOME with no engine of its own. The door is added by URL, and the editor and viewer credentials are the role tokens.
+
+The checks:
+- `cli-door-add-with-url`
+- `cli-door-login-from-stdin-stores-0600`: the token is not in `doors.toml`.
+- `cli-door-login-refuses-a-token-argument`: exit 2, and the stored token is unchanged.
+- `cli-door-graph-ls-via-control-plane`: needs `grammar: true`.
+- `cli-door-call-graph-writes-then-reads`
+- `cli-door-call-naming-another-graph-exits-4`
+- `cli-door-viewer-reads` and `cli-door-viewer-write-exits-4`: the viewer token is passed in `SOPHIA_TOKEN`.
+- `cli-door-graph-new-exits-3-control-plane-offers-no-create`
+- `cli-door-closed-pipe-exits-0`: stdout is closed before the program writes.
+- `cli-door-logout-then-graph-ls-fails-plainly`: exit 1, with no panic or backtrace.
+
+They are mapped into demonstration 4.
+
 ## cli suite (`cli/suite.mjs`, tag `local`, about 1 s)
 
 Run it as `--sophia <path>` (in `prove.mjs`, `--sophia`). Without it, the whole suite is one skip with its reason.
@@ -171,6 +189,27 @@ This suite walks the first-run path on a machine that has nothing:
 5. Check `tampered-release-refused-and-nothing-left`: the archive is changed by one byte, so install must refuse and leave nothing.
 
 By default the engine is `--engine`, placed on the minimal PATH outside HOME. With `--network`, nothing is placed and `sophia up` fetches the released engine from GitHub. The first row (`mode`) and the scoreboard notes say which mode ran.
+
+## commands suite (`commands/suite.mjs`; needs `--sophia`)
+
+This suite reads `sophia commands --json` (schema `sophia.commands/1`). Without that verb it is one skip with a plain note. It runs last in `prove.mjs` so that each proof id can be checked against the run's own rows; `door/` means `door[native]`.
+
+The checks:
+- `manifest-parses-with-schema`
+- `every-proof-names-a-passing-check`
+- `every-verb-has-a-proof`: carries the open label `unproven-verb`, with the count.
+- `help-names-exactly-the-manifest-verbs`: `sophia --help` and each group's `--help`.
+- `json-verbs-print-json`: runs only the verbs in `SAFE_JSON_VERBS`, which neither start nor change anything in an empty HOME: `home`, `status`, `doctor`, `door ls`, `logs`.
+
+`commands/proposed-proofs.json` lists the proof ids this harness would give each verb today.
+
+## known-defect labels (`known.json`)
+
+Every label a check carries is registered in `known.json`, as `open` or as `fixed` (with `fixedIn`).
+- A red on an open label is expected.
+- A red on a fixed label means the tools under test are older than the fix, and the scoreboard says so.
+- An open label whose check passes is printed as an UNEXPECTED PASS, since that is news.
+- `--allow-known-red` lets labelled red through either way. A harness ERROR, or a red on an unlabelled check, still fails the run.
 
 ## CI (`.github/workflows/conformance.yml`, not yet run)
 
