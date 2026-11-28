@@ -49,6 +49,14 @@ step sophia status --json
 out="$("$sophia" status --json)"; echo "$out"
 check ".live == true and .engine.pid == $pid and .graphs == 0" "$out"
 
+step sophia logs -n 3 --json
+out="$("$sophia" logs -n 3 --json)"; echo "$out" | jq -c '.lines'
+check '(.lines | length) > 0 and (.log | contains("/sophia-cli/logs/"))' "$out"
+
+step sophia open --json "(no display: prints the link, key withheld)"
+out="$(env -u DISPLAY -u WAYLAND_DISPLAY "$sophia" open --json)"; echo "$out"
+check '.opened == false and .keyWithheld == true and (.url | contains("#key=") | not)' "$out"
+
 step sophia call create_graph '{"graph_id":"session-demo","title":"Session demo"}'
 out="$("$sophia" call create_graph '{"graph_id":"session-demo","title":"Session demo"}')"; echo "$out"
 check '.graph_id == "session-demo"' "$out"

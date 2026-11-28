@@ -554,3 +554,234 @@ fn tokens_and_connect_claude_survive_an_engine_restart_on_another_port() {
     let out = u.sophia(&["status"]);
     assert!(!String::from_utf8_lossy(&out.stdout).contains("#key="));
 }
+
+fn write_script(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, format!("#!/bin/sh\n{body}")).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// An engine whose storage format differs from the home's is never started.
+#[test]
+fn an_engine_with_another_storage_format_is_refused() {
+    let u = UserHome::new("storage-guard");
+    let home = u.sophia_home();
+    std::fs::create_dir_all(&home).unwrap();
+    let mark = u.0.join("serve-was-called");
+    let fake = u.0.join("gardend");
+    write_script(
+        &fake,
+        &format!(
+            "if [ \"$1\" = --version ]; then echo '{{\"name\":\"gardend\",\"version\":\"9.0.0\",\"storageFormat\":2}}'; exit 0; fi\n\
+             if [ \"$1\" = serve ]; then touch '{}'; exit 1; fi\nexit 1\n",
+            mark.display()
+        ),
+    );
+    let mut child = Command::new("true").spawn().unwrap();
+    let dead = child.id();
+    child.wait().unwrap();
+    let record = |fmt: u32| {
+        std::fs::write(
+            home.join(sophia_home::RECORD_FILE),
+            format!(r#"{{"port":1,"pid":{dead},"storageFormat":{fmt}}}"#),
+        )
+        .unwrap();
+    };
+    let fake_s = fake.display().to_string();
+    let port = free_port().to_string();
+    let args = [
+        "up",
+        "--json",
+        "--garden-bin",
+        &fake_s,
+        "--local-port",
+        &port,
+        "--local-health-timeout",
+        "3",
+    ];
+
+    record(1);
+    let (code, v) = u.json(&args);
+    assert_eq!(code, 1);
+    let err = v["error"].as_str().unwrap();
+    assert!(
+        err.contains("storage format 2")
+            && err.contains("format 1")
+            && err.contains("discovery record"),
+        "{err}"
+    );
+    assert!(!mark.exists(), "the engine must not have been started");
+
+    // Same format: it is started (this fake then exits, so `up` fails later).
+    record(2);
+    let (code, _) = u.json(&args);
+    assert_eq!(code, 1);
+    assert!(mark.exists(), "a matching format is started");
+}
+
+#[test]
+fn logs_open_connect_replace_and_uninstall_against_a_real_engine() {
+    let Some(bin) = gardend("logs_open_connect_replace_and_uninstall_against_a_real_engine") else {
+        return;
+    };
+    let bin_s = bin.display().to_string();
+    let u = UserHome::new("lifecycle-2");
+    let e = engine_args(&bin_s, free_port());
+    let g = vec!["--garden-bin".to_string(), bin_s.clone()];
+    let (code, up) = run_json(&u, &["up", "--json"], &e);
+    assert_eq!(code, 0, "{up}");
+    let pid = up["engine"]["pid"].as_u64().unwrap() as u32;
+
+    // logs: the detached engine's output, outside the home, keys masked.
+    let (code, logs) = u.json(&["logs", "--json"]);
+    assert_eq!(code, 0);
+    let log = logs["log"].as_str().unwrap();
+    assert!(
+        log.starts_with(
+            &u.0.join(".local/share/sophia-cli/logs")
+                .display()
+                .to_string()
+        ),
+        "{log}"
+    );
+    let lines = logs["lines"].to_string();
+    assert!(lines.contains("Sophia is ready"), "{lines}");
+    assert!(
+        !lines.contains("sophia-key-") || lines.contains("sophia-key-…"),
+        "{lines}"
+    );
+
+    // open, no display: prints the link without the key.
+    let out = u
+        .cmd(env!("CARGO_BIN_EXE_sophia"))
+        .args(["open", "--json"])
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        (&v["opened"], &v["keyWithheld"]),
+        (&json!(false), &json!(true)),
+        "{v}"
+    );
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("#key="));
+
+    // open with a display: the browser (a stand-in xdg-open) gets the whole
+    // link; stdout still does not.
+    let fakebin = u.0.join("fakebin");
+    std::fs::create_dir_all(&fakebin).unwrap();
+    let got = u.0.join("xdg-open-got");
+    write_script(
+        &fakebin.join("xdg-open"),
+        &format!("echo \"$1\" > '{}'\n", got.display()),
+    );
+    let out = u
+        .cmd(env!("CARGO_BIN_EXE_sophia"))
+        .args(["open", "--json"])
+        .env("DISPLAY", ":99")
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                fakebin.display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        )
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["opened"], true, "{v}");
+    assert!(std::fs::read_to_string(&got)
+        .unwrap()
+        .contains("#key=sophia-key-"));
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("#key="));
+
+    // connect twice in a git checkout: .gitignore once, old token revoked.
+    let proj = u.0.join("proj");
+    std::fs::create_dir_all(proj.join(".git")).unwrap();
+    let connect = || {
+        let out = u
+            .cmd(env!("CARGO_BIN_EXE_sophia"))
+            .args(["connect", "claude", "--json", "--garden-bin", &bin_s])
+            .current_dir(&proj)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let first = connect();
+    assert_eq!(
+        first["gitignore"],
+        json!(proj.join(".gitignore").display().to_string())
+    );
+    let second = connect();
+    assert_eq!(second["replaced"], true);
+    assert_eq!(second["revokedOld"], first["tokenId"], "{second}");
+    let (_, ls) = run_json(&u, &["token", "ls", "--json"], &g);
+    let active = |id: &Value| {
+        ls["tokens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| &t["tokenId"] == id)
+            .map(|t| t["active"].clone())
+    };
+    assert_eq!(active(&first["tokenId"]), Some(json!(false)));
+    assert_eq!(active(&second["tokenId"]), Some(json!(true)));
+    let gi = std::fs::read_to_string(proj.join(".gitignore")).unwrap();
+    assert_eq!(gi.lines().filter(|l| *l == ".mcp.json").count(), 1, "{gi}");
+
+    // uninstall: stops the engine sophia started, removes its data, keeps the home.
+    let data = u.0.join(".local/share/sophia-cli");
+    assert!(data.is_dir());
+    let (code, v) = u.json(&["uninstall", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["stoppedEngine"], pid);
+    assert!(!sophia_home::pid_alive(pid));
+    assert!(!data.exists());
+    assert!(u.sophia_home().join("graphs").is_dir() || u.sophia_home().is_dir());
+    assert_eq!(v["purgedHome"], Value::Null);
+
+    // --purge with an engine sophia did not start: refused, nothing removed.
+    let home = u.sophia_home();
+    let mut foreign = Command::new(&bin)
+        .args(["serve", "--profile"])
+        .arg(&home)
+        .args(["--port", &free_port().to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    for _ in 0..300 {
+        if sophia_home::live_record(&home).is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let (code, v) = u.json(&["uninstall", "--purge", "--yes", "--json"]);
+    assert_eq!(code, 1, "{v}");
+    assert!(
+        v["error"].as_str().unwrap().contains("did not start"),
+        "{v}"
+    );
+    assert!(home.is_dir());
+    assert!(foreign.try_wait().unwrap().is_none(), "left running");
+    unsafe { libc::kill(foreign.id() as libc::pid_t, libc::SIGTERM) };
+    foreign.wait().unwrap();
+
+    // --purge --yes with nothing running: the home goes.
+    let (code, v) = u.json(&["uninstall", "--purge", "--yes", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["purgedHome"], json!(home.display().to_string()));
+    assert!(!home.exists());
+}

@@ -57,6 +57,9 @@ sophia token new --label laptop --role editor   # viewer | editor | owner
 sophia token ls ; sophia token revoke <id>
 sophia connect claude         # token + ./.mcp.json for Claude Code
 sophia connect <other> --print   # the same JSON for any other harness
+sophia open        # open the link in a browser (prints it when there is no display)
+sophia logs        # the tail of the engine's log
+sophia uninstall   # remove fetched engines and logs; --purge --yes also the home
 sophia home        # which home, and why
 sophia mcp         # serve MCP over stdio for an agent
 ```
@@ -80,6 +83,26 @@ never print a key.
 `~/.local/share/sophia-cli/engines/<version>/` (macOS: `~/Library/Application
 Support/sophia-cli/engines`), outside every home. Later runs use it.
 
+**Install.** `scripts/install.sh` installs `sophia` and `sophia-mcp` from
+this repository's latest GitHub release for this OS and CPU into
+`~/.local/bin` (`SOPHIA_INSTALL_DIR` to change), checking the archive's
+SHA-256 against the release's `SHA256SUMS` (with `sha256sum` or `shasum`)
+before unpacking. No sudo; running it again changes nothing; it prints the
+`export PATH=...` line to add when the directory is not on `PATH`.
+
+**Behind a TLS-inspecting proxy.** Every HTTPS client sophia builds (self
+update, engine fetch, remote backends) trusts the compiled-in roots AND the
+system's store, or `SSL_CERT_FILE` / `SSL_CERT_DIR` when set.
+
+**Storage format.** Before starting an engine on an existing home, sophia
+compares the engine's `--version --json` `storageFormat` with the one the
+home was written by, where that is known (the discovery record's, or what
+sophia noted the last time it ran an engine there), and refuses a mismatch.
+
+**Logs.** A detached engine sophia starts writes to
+`~/.local/share/sophia-cli/logs/engine-<id>.log` (never into the home);
+`sophia logs` prints its tail with keys masked.
+
 **Tokens and roles.** `sophia token` runs the engine's own `gardend token`
 verbs. Roles are today's engine grants: viewer = `read-only`, editor =
 `member`, owner = `session-all`. Known gap: a viewer token cannot call MCP
@@ -88,8 +111,9 @@ tools on today's engine (HTTP 403, missing scope `mcp.tools.call`), and
 
 **`sophia connect claude`** mints an editor token (`--role` to change) and
 writes the `sophia` server into `./.mcp.json`, keeping the other servers
-there, owner-only (the file holds the token: keep it out of version
-control):
+there, owner-only. The file holds the token: in a git checkout `connect`
+adds `.mcp.json` to `.gitignore` and says so. Replacing an earlier `sophia`
+entry revokes that entry's token (named by `SOPHIA_TOKEN_ID` in its env):
 
 ```json
 {"mcpServers": {"sophia": {"command": "sophia", "args": ["mcp"],
@@ -644,6 +668,7 @@ src/
   sophia/              its verbs, one module each (up, down, status, call, doctor,
                        token, connect), plus identity.rs and takehome.rs
   engines.rs           fetching and installing an engine release
+  cli_state.rs         sophia's data directory: engines, logs, per-home notes
   config.rs            clap CLI + env config
   mcp.rs               JSON-RPC 2.0 wire types + MCP method/error constants
   server.rs            stdio MCP loop (agent-facing): initialize/tools/list/tools/call
@@ -666,10 +691,13 @@ tests/
   sophia_cli.rs        the sophia binary; lifecycle, take-home and connect tests need
                        SOPHIA_TEST_GARDEND
   engine_fetch.rs      engine fetch against a local release server (fake gardend,
-                       tampered checksum, traversal); one end-to-end test needs
-                       SOPHIA_TEST_GARDEND
+                       tampered checksum, traversal), HTTPS trust via SSL_CERT_FILE;
+                       one end-to-end test needs SOPHIA_TEST_GARDEND
+  install_script.rs    scripts/install.sh against a local fake release
 scripts/
   sophia-session.sh    one scripted sophia session against a real engine
+  install.sh           installs sophia from the latest release (checksum-verified)
+  real-fetch-check.sh  the real engine fetch from GitHub, end to end, with timing
 crates/sophia-home/    the home resolver, discovery record, liveness test, owner key
 ```
 

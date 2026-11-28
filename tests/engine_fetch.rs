@@ -309,3 +309,172 @@ fn up_with_no_engine_fetches_one_and_runs_it() {
     assert_eq!(d["stopped"], true, "{d}");
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// Trust roots. A release served over HTTPS by a server whose certificate
+/// comes from a private CA (as a TLS-inspecting proxy's does): with
+/// SSL_CERT_FILE naming that CA, both the engine fetch and `sophia-mcp
+/// update --check` reach it; without, the TLS handshake is refused (the CA
+/// is in neither the compiled-in roots nor the system store). Needs the
+/// `openssl` command (certificates and `s_server -WWW`); skipped without it.
+#[test]
+fn https_releases_are_trusted_through_ssl_cert_file() {
+    if Command::new("openssl").arg("version").output().is_err() {
+        let _ = writeln!(std::io::stderr(), "SKIPPED: no openssl command");
+        return;
+    }
+    let pki = tempdir("pki");
+    let _cleanup_pki = Cleanup(pki.clone());
+    let run = |args: &[&str]| {
+        let out = Command::new("openssl")
+            .args(args)
+            .current_dir(&pki)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "openssl {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run(&[
+        "req",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-keyout",
+        "ca.key",
+        "-out",
+        "ca.pem",
+        "-days",
+        "2",
+        "-subj",
+        "/CN=sophia test CA",
+        "-addext",
+        "basicConstraints=critical,CA:TRUE",
+        "-addext",
+        "keyUsage=critical,keyCertSign",
+    ]);
+    run(&[
+        "req",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-keyout",
+        "srv.key",
+        "-out",
+        "srv.csr",
+        "-subj",
+        "/CN=localhost",
+    ]);
+    std::fs::write(
+        pki.join("ext"),
+        "subjectAltName=DNS:localhost,IP:127.0.0.1\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n",
+    )
+    .unwrap();
+    run(&[
+        "x509",
+        "-req",
+        "-in",
+        "srv.csr",
+        "-CA",
+        "ca.pem",
+        "-CAkey",
+        "ca.key",
+        "-CAcreateserial",
+        "-out",
+        "srv.pem",
+        "-days",
+        "2",
+        "-extfile",
+        "ext",
+    ]);
+    // A tampered release, so a fetch that gets through TLS stops at the
+    // checksum: proof the HTTPS request itself succeeded.
+    let www = pki.join("www");
+    publish(&www, "0.9.6", FAKE, Tamper::Checksum);
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut server = Command::new("openssl")
+        .args(["s_server", "-quiet", "-WWW", "-accept", &port.to_string()])
+        .args(["-cert", "../srv.pem", "-key", "../srv.key"])
+        .current_dir(&www)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    for _ in 0..100 {
+        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let base = format!("https://localhost:{port}");
+    let home = tempdir("tls-home");
+    let _cleanup_home = Cleanup(home.clone());
+    let ca = pki.join("ca.pem");
+
+    let up = |cert: Option<&Path>| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_sophia"));
+        c.args(["up", "--json"])
+            .current_dir(&home)
+            .env("HOME", &home)
+            .env("PATH", "/usr/bin:/bin")
+            .env("SOPHIA_ENGINE_URL", &base)
+            .env("NO_PROXY", "localhost,127.0.0.1")
+            .env("no_proxy", "localhost,127.0.0.1")
+            .env_remove("SSL_CERT_DIR")
+            .env_remove("XDG_DATA_HOME")
+            .env_remove("SOPHIA_MCP_GARDEN_BIN")
+            .stdin(Stdio::null());
+        match cert {
+            Some(p) => c.env("SSL_CERT_FILE", p),
+            None => c.env_remove("SSL_CERT_FILE"),
+        };
+        let out = c.output().unwrap();
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()["error"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    let trusted = up(Some(&ca));
+    let untrusted = up(None);
+    let update = |cert: Option<&Path>| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_sophia-mcp"));
+        c.args(["update", "--check"])
+            .env("SOPHIA_MCP_UPDATE_URL", &base)
+            .env("NO_PROXY", "localhost,127.0.0.1")
+            .env("no_proxy", "localhost,127.0.0.1")
+            .env_remove("SSL_CERT_DIR")
+            .stdin(Stdio::null());
+        match cert {
+            Some(p) => c.env("SSL_CERT_FILE", p),
+            None => c.env_remove("SSL_CERT_FILE"),
+        };
+        c.output().unwrap()
+    };
+    let update_trusted = update(Some(&ca));
+    let update_untrusted = update(None);
+    let _ = server.kill();
+    let _ = server.wait();
+
+    assert!(
+        trusted.contains("checksum mismatch"),
+        "with the CA: {trusted}"
+    );
+    assert!(
+        !untrusted.contains("checksum mismatch") && untrusted.contains("error sending request"),
+        "without the CA: {untrusted}"
+    );
+    assert!(
+        update_trusted.status.success(),
+        "update with the CA: {}",
+        String::from_utf8_lossy(&update_trusted.stderr)
+    );
+    assert!(String::from_utf8_lossy(&update_trusted.stdout).contains("0.9.6"));
+    assert!(!update_untrusted.status.success());
+}

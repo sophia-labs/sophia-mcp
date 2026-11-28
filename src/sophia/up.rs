@@ -17,48 +17,31 @@ use serde_json::json;
 use super::{home_json, record_json, takehome, Outcome, UpArgs};
 use crate::backend::local::{locate_gardend, resolve_gardend_bin, Attachment, LocalGarden};
 
+/// The engine, up: what `up` and `open` both need.
+pub struct Up {
+    pub home: sophia_home::Resolved,
+    /// The JSON report so far (home, fetch, unpack, engine, started).
+    pub out: serde_json::Value,
+    pub record: sophia_home::Record,
+    /// The full link, key included. Never print it unless asked.
+    pub full_link: String,
+    pub started: bool,
+}
+
 pub async fn run(v: &UpArgs) -> anyhow::Result<Outcome> {
-    let home = v.common.resolved()?;
-    let mut out = home_json(&home);
-
-    if let Some(archive) = &v.from {
-        if sophia_home::live_record(&home.dir).is_some() {
-            return Err(anyhow!(
-                "an engine is serving {}; --from only fills a new home",
-                home.dir.display()
-            ));
-        }
-        let unpacked = takehome::unpack(archive, &home.dir)?;
-        out["unpacked"] = json!({"graphs": unpacked.graphs, "files": unpacked.files});
-    }
-
-    let mut engine = v.engine.clone();
-    if engine.garden_bin.is_none() && locate_gardend(None).is_none() {
-        let installed = fetch_engine().await?;
-        out["fetchedEngine"] = json!({
-            "version": installed.version,
-            "path": installed.bin.display().to_string(),
-            "downloaded": installed.fetched,
-        });
-        engine.garden_bin = Some(installed.bin);
-    }
-
-    let local = LocalGarden::start(engine.options(home.dir.clone()))
-        .await
-        .context("reaching the engine")?;
-    let started = matches!(local.attachment(), Attachment::Started { .. });
-    let record = sophia_home::live_record(&home.dir)
-        .ok_or_else(|| anyhow!("the engine stopped right after it was reached"))?;
-    let full = browser_link(engine.garden_bin.as_deref(), &home.dir)?;
+    let Up {
+        home,
+        mut out,
+        record,
+        full_link: full,
+        started,
+    } = bring_up(v).await?;
     let show = v.show_key || (!v.common.json && std::io::stdout().is_terminal());
     let (url, withheld) = if show {
         (full, false)
     } else {
         (without_key(&full), true)
     };
-
-    out["engine"] = record_json(&record);
-    out["started"] = json!(started);
     out["url"] = json!(url);
     out["keyWithheld"] = json!(withheld);
     let mut text = format!(
@@ -81,6 +64,54 @@ pub async fn run(v: &UpArgs) -> anyhow::Result<Outcome> {
         );
     }
     Ok(Outcome::ok(out, text))
+}
+
+/// Fill the home from `--from`, fetch an engine if none is installed,
+/// attach or start, and read the link.
+pub async fn bring_up(v: &UpArgs) -> anyhow::Result<Up> {
+    let home = v.common.resolved()?;
+    let mut out = home_json(&home);
+
+    if let Some(archive) = &v.from {
+        if sophia_home::live_record(&home.dir).is_some() {
+            return Err(anyhow!(
+                "an engine is serving {}; --from only fills a new home",
+                home.dir.display()
+            ));
+        }
+        let unpacked = takehome::unpack(archive, &home.dir)?;
+        out["unpacked"] = json!({"graphs": unpacked.graphs, "files": unpacked.files});
+    }
+
+    let mut engine = v.engine.clone();
+    if engine.garden_bin.is_none() && locate_gardend(None).is_none() {
+        let installed = fetch_engine().await?;
+        out["fetchedEngine"] = json!({
+            "version": installed.version,
+            "path": installed.bin.display().to_string(),
+            "downloaded": installed.fetched,
+            "asset": installed.asset,
+            "sha256": installed.sha256,
+        });
+        engine.garden_bin = Some(installed.bin);
+    }
+
+    let local = LocalGarden::start(engine.options(home.dir.clone()))
+        .await
+        .context("reaching the engine")?;
+    let started = matches!(local.attachment(), Attachment::Started { .. });
+    let record = sophia_home::live_record(&home.dir)
+        .ok_or_else(|| anyhow!("the engine stopped right after it was reached"))?;
+    let full_link = browser_link(engine.garden_bin.as_deref(), &home.dir)?;
+    out["engine"] = record_json(&record);
+    out["started"] = json!(started);
+    Ok(Up {
+        home,
+        out,
+        record,
+        full_link,
+        started,
+    })
 }
 
 /// The newest engine release, installed under the engines directory.
