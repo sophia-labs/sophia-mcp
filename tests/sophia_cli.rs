@@ -1079,3 +1079,83 @@ fn graph_verbs_and_calls_through_a_door() {
     );
     assert_ne!(out.status.code(), Some(101));
 }
+
+/// `graph export` / `graph import`, v0, against a real engine: the file is
+/// the engine's export byte for byte with a correct sha256; an existing
+/// graph is refused; whatever the engine does with its own export, nothing
+/// half-made is left behind.
+#[test]
+fn graph_export_and_import_v0() {
+    let Some(bin) = gardend("graph_export_and_import_v0") else {
+        return;
+    };
+    let bin_s = bin.display().to_string();
+    let u = UserHome::new("travel");
+    let e = engine_args(&bin_s, free_port());
+    assert_eq!(run_json(&u, &["up", "--json"], &e).0, 0);
+    assert_eq!(run_json(&u, &["graph", "new", "trip", "--json"], &e).0, 0);
+    let (code, _) = run_json(
+        &u,
+        &[
+            "call",
+            "write_document",
+            "--graph",
+            "trip",
+            r#"{"document_id":"d1","title":"One","content":"ALPHA-1","format":"markdown"}"#,
+            "--json",
+        ],
+        &e,
+    );
+    assert_eq!(code, 0);
+    let out = u.0.join("trip.trig");
+    let out_s = out.display().to_string();
+    let (code, v) = run_json(
+        &u,
+        &["graph", "export", "trip", "--out", &out_s, "--json"],
+        &e,
+    );
+    assert_eq!(code, 0, "{v}");
+    let bytes = std::fs::read(&out).unwrap();
+    use sha2::Digest;
+    let sha: String = sha2::Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(v["sha256"], json!(sha));
+    assert_eq!(v["bytes"], json!(bytes.len()));
+    assert!(String::from_utf8_lossy(&bytes).contains("ALPHA-1"));
+    // No temporary file left beside it.
+    let partial = std::fs::read_dir(&u.0)
+        .unwrap()
+        .flatten()
+        .any(|e| e.file_name().to_string_lossy().contains(".partial-"));
+    assert!(!partial);
+
+    // The existing id is refused, plainly, before anything is sent.
+    let (code, v) = run_json(&u, &["graph", "import", &out_s, "--json"], &e);
+    assert_eq!(code, 1, "{v}");
+    assert!(
+        v["error"].as_str().unwrap().contains("already exists"),
+        "{v}"
+    );
+
+    // Under a new id: the engine imports it or refuses it; either way no
+    // empty graph is left when it refuses.
+    let (code, v) = run_json(
+        &u,
+        &["graph", "import", &out_s, "--as", "copy", "--json"],
+        &e,
+    );
+    let (_, ls) = run_json(&u, &["graph", "ls", "--json"], &e);
+    let has_copy = ls["graphs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|g| g["graphId"] == "copy");
+    if code == 0 {
+        assert!(has_copy, "{v}");
+    } else {
+        assert_eq!(code, 1, "{v}");
+        assert!(!has_copy, "a refused import left the graph behind: {ls}");
+    }
+}

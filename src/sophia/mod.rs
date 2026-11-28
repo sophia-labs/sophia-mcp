@@ -26,6 +26,7 @@ mod open;
 mod status;
 mod takehome;
 mod token;
+mod travel;
 mod uninstall;
 mod up;
 
@@ -307,8 +308,33 @@ pub enum GraphVerb {
     Ls(DoorArgs),
     /// One graph: owner, role, state and (grammar doors) its address.
     Info(GraphIdArgs),
-    /// Create a graph through the door (exit 3 if the door offers none).
+    /// Create a graph through a door (exit 3 if the door offers none).
     New(GraphNewArgs),
+    /// Write a graph to a file: v0, the engine's own export, untouched.
+    Export(GraphExportArgs),
+    /// Create a graph from a file: v0, the engine's own import routes.
+    Import(GraphImportArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct GraphExportArgs {
+    pub graph: String,
+    /// The file to write (atomically: a temporary file, then a rename).
+    #[arg(long, value_name = "FILE")]
+    pub out: PathBuf,
+    #[command(flatten)]
+    pub door: DoorArgs,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct GraphImportArgs {
+    /// An export (RDF) or a "mnemosyne-graph-export" archive (.tar.gz).
+    pub file: PathBuf,
+    /// The new graph's id (default: the one the file names).
+    #[arg(long = "as", value_name = "GRAPH")]
+    pub as_graph: Option<String>,
+    #[command(flatten)]
+    pub door: DoorArgs,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -572,6 +598,8 @@ fn verb_json(verb: &Verb) -> bool {
         Verb::Graph(GraphVerb::Ls(a)) => a.common.json,
         Verb::Graph(GraphVerb::Info(a)) => a.door.common.json,
         Verb::Graph(GraphVerb::New(a)) => a.door.common.json,
+        Verb::Graph(GraphVerb::Export(a)) => a.door.common.json,
+        Verb::Graph(GraphVerb::Import(a)) => a.door.common.json,
         Verb::Call(a) => a.door.common.json,
         Verb::Commands(c) => c.json,
         Verb::Skill(a) => a.common.json,
@@ -605,6 +633,8 @@ async fn run_verb(verb: Verb) -> anyhow::Result<Outcome> {
         Verb::Door(d) => door_cmd::run(&d),
         Verb::Login(a) => door_cmd::login(&a),
         Verb::Logout(a) => door_cmd::logout(&a),
+        Verb::Graph(GraphVerb::Export(a)) => travel::export(&a).await,
+        Verb::Graph(GraphVerb::Import(a)) => travel::import(&a).await,
         Verb::Graph(g) => graph::run(&g).await,
         Verb::Commands(_) => {
             let m = manifest::manifest();

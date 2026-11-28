@@ -78,6 +78,7 @@ pub async fn run(v: &GraphVerb) -> anyhow::Result<Outcome> {
             );
             Ok(Outcome::ok(out, text))
         }
+        GraphVerb::Export(_) | GraphVerb::Import(_) => unreachable!("handled in travel.rs"),
         GraphVerb::New(a) => {
             let c = reach(&a.door).await?;
             let title = a.title.clone().unwrap_or_else(|| a.id.clone());
