@@ -42,7 +42,8 @@
       "what": "vehicle defaulted to 127.0.0.1:7674 and ~/sophia/selfhost-key.json"
     },
     "uninstall-leftovers": {
-      "status": "open",
+      "status": "fixed",
+      "fixedIn": "sophia >= 9ffdd2e",
       "what": "`sophia uninstall` leaves ~/.cache/sophia-mcp/update-check.json"
     },
     "unproven-verb": {
