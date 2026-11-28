@@ -160,6 +160,7 @@ pub async fn build_backend(cli: &Cli) -> anyhow::Result<Arc<dyn Backend>> {
             health_timeout: Duration::from_secs(cli.local_health_timeout),
             request_timeout: Duration::from_secs(cli.request_timeout.max(1)),
             ephemeral: cli.ephemeral,
+            token: cli.token.clone(),
         };
         tracing::info!(
             home = %home.dir.display(),

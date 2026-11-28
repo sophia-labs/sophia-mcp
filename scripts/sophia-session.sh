@@ -72,6 +72,46 @@ grep -q "attaching to the engine serving this home" "$work/mcp.stderr" \
   || { echo "CHECK FAILED: sophia mcp did not attach" >&2; cat "$work/mcp.stderr" >&2; exit 1; }
 echo "(sophia mcp attached to the running engine, pid $pid)"
 
+step sophia token new --label session-bot --role editor --json "(secret masked here)"
+out="$("$sophia" token new --label session-bot --role editor --json)"
+echo "$out" | jq -c '.token |= (.[0:10] + "…")'
+check '.role == "editor" and .grant == "member" and (.token | startswith("sophia-"))' "$out"
+bot="$(jq -r .record.tokenId <<<"$out")"
+
+step sophia token ls --json
+out="$("$sophia" token ls --json)"; echo "$out" | jq -c '.tokens'
+check "[.tokens[] | select(.tokenId == \"$bot\" and .active == true)] | length == 1" "$out"
+if grep -q 'sophia-lb-' <<<"$out"; then echo "CHECK FAILED: token ls printed a secret" >&2; exit 1; fi
+
+step sophia token revoke "$bot" --json
+out="$("$sophia" token revoke "$bot" --json)"; echo "$out"
+check ".revoked == \"$bot\"" "$out"
+out="$("$sophia" token ls --json)"
+check "[.tokens[] | select(.tokenId == \"$bot\")][0].active == false" "$out"
+
+step "cd <temp project> && sophia connect claude --json"
+proj="$work/proj"; mkdir -p "$proj"
+echo '{"mcpServers":{"other":{"command":"other-server"}}}' >"$proj/.mcp.json"
+out="$(cd "$proj" && "$sophia" connect claude --json)"; echo "$out"
+check '.role == "editor" and .grant == "member" and .server == "sophia"' "$out"
+if grep -q 'sophia-lb-' <<<"$out"; then echo "CHECK FAILED: connect --json repeated the token" >&2; exit 1; fi
+echo "(.mcp.json, token masked:)"
+jq -c '.mcpServers.sophia.env.SOPHIA_TOKEN |= (.[0:10] + "…")' "$proj/.mcp.json"
+check '.mcpServers.other.command == "other-server" and .mcpServers.sophia.args == ["mcp"]' "$(cat "$proj/.mcp.json")"
+
+step "start the sophia server exactly as .mcp.json says; tools/call list_graphs"
+entry="$(jq -c .mcpServers.sophia "$proj/.mcp.json")"
+cmd="$(jq -r .command <<<"$entry")"
+mapfile -t args < <(jq -r '.args[]' <<<"$entry")
+mapfile -t envs < <(jq -r '.env | to_entries[] | "\(.key)=\(.value)"' <<<"$entry")
+out="$(printf '%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"claude-like","version":"0"}}}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_graphs","arguments":{}}}' \
+  | (cd "$proj" && env -u SOPHIA_MCP_GARDEN_BIN -u SOPHIA_MCP_LOCAL_PORT "${envs[@]}" "$cmd" "${args[@]}" 2>"$work/connect.stderr") \
+  | jq -c 'select(.id == 2) | {graphs: [.result.structuredContent.graphs[].graph_id], error}')"
+echo "$out"
+check '.graphs == ["session-demo"] and .error == null' "$out"
+
 step sophia down --json
 out="$("$sophia" down --json)"; echo "$out"
 check ".stopped == true and .engine.pid == $pid" "$out"

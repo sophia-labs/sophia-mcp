@@ -13,9 +13,13 @@ use crate::backend::local::LocalGardenOptions;
 use crate::config::Cli;
 
 mod call;
+mod connect;
 pub mod doctor;
 mod down;
+pub mod identity;
 mod status;
+mod takehome;
+mod token;
 mod up;
 
 /// Your Sophia, from the command line.
@@ -37,7 +41,8 @@ pub enum Verb {
     /// Print the Sophia home and the rule that chose it.
     Home(Common),
     /// Attach to the home's engine or start it, then print the browser link.
-    Up(EngineVerb),
+    /// With no gardend anywhere, fetch the newest engine release first.
+    Up(UpArgs),
     /// Stop the engine serving this home (SIGTERM, up to 20 s).
     Down(Common),
     /// Home, engine, versions and number of graphs.
@@ -46,6 +51,94 @@ pub enum Verb {
     Call(CallArgs),
     /// Look for problems; each finding comes with a one-line fix.
     Doctor(DoctorArgs),
+    /// Tokens for agents, people and devices (roles: viewer -> read-only,
+    /// editor -> member, owner -> session-all).
+    #[command(subcommand)]
+    Token(TokenVerb),
+    /// Mint a token for a harness and give it its MCP configuration:
+    /// `claude` writes ./.mcp.json; `--print` prints it for any harness.
+    Connect(ConnectArgs),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TokenVerb {
+    /// Mint a token (shown once; the home keeps only its hash).
+    New(TokenNewArgs),
+    /// List the home's tokens (never their secrets).
+    Ls(TokenCommon),
+    /// Revoke a token by id (or the first characters `ls` shows).
+    Revoke(TokenRevokeArgs),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum Role {
+    /// The engine's `read-only` grant. Cannot call MCP tools on today's engine.
+    Viewer,
+    /// The engine's `member` grant: reads, authoring writes, MCP tools.
+    Editor,
+    /// The engine's `session-all` grant: everything, like the master key.
+    Owner,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct TokenCommon {
+    #[command(flatten)]
+    pub common: Common,
+    /// The `gardend` binary whose `token` verbs do the work.
+    #[arg(long, env = "SOPHIA_MCP_GARDEN_BIN", value_name = "PATH")]
+    pub garden_bin: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct TokenNewArgs {
+    /// Who or what the token is for.
+    #[arg(long)]
+    pub label: String,
+    #[arg(long, value_enum, default_value_t = Role::Viewer)]
+    pub role: Role,
+    /// Days until it expires (1 to 365; the engine's default is 30).
+    #[arg(long)]
+    pub days: Option<u32>,
+    #[command(flatten)]
+    pub token: TokenCommon,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct TokenRevokeArgs {
+    pub id: String,
+    #[command(flatten)]
+    pub token: TokenCommon,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct ConnectArgs {
+    /// The harness: `claude` (writes ./.mcp.json), or any name with --print.
+    pub harness: String,
+    #[arg(long, value_enum, default_value_t = Role::Editor)]
+    pub role: Role,
+    /// Days until the token expires (default: the engine's 30).
+    #[arg(long)]
+    pub days: Option<u32>,
+    /// Print the configuration (it holds the token) and write nothing.
+    #[arg(long)]
+    pub print: bool,
+    #[command(flatten)]
+    pub token: TokenCommon,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct UpArgs {
+    #[command(flatten)]
+    pub common: Common,
+    #[command(flatten)]
+    pub engine: Engine,
+    /// Print the link with its key even when stdout is not a terminal.
+    #[arg(long)]
+    pub show_key: bool,
+    /// Unpack this take-home archive (README.md + graphs/) into the home
+    /// first. The home must not have graphs/ yet.
+    #[arg(long, value_name = "GARDEN.TAR")]
+    pub from: Option<PathBuf>,
 }
 
 /// Options every verb takes.
@@ -72,14 +165,6 @@ pub struct Engine {
     /// Seconds to wait for an engine to come up.
     #[arg(long, default_value_t = 30, env = "SOPHIA_MCP_LOCAL_HEALTH_TIMEOUT")]
     pub local_health_timeout: u64,
-}
-
-#[derive(Debug, Clone, Args)]
-pub struct EngineVerb {
-    #[command(flatten)]
-    pub common: Common,
-    #[command(flatten)]
-    pub engine: Engine,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -144,6 +229,7 @@ impl Engine {
             health_timeout: Duration::from_secs(self.local_health_timeout.max(1)),
             request_timeout: Duration::from_secs(120),
             ephemeral: false,
+            token: None,
         }
     }
 }
@@ -221,6 +307,10 @@ fn verb_json(verb: &Verb) -> bool {
         Verb::Up(v) => v.common.json,
         Verb::Call(a) => a.common.json,
         Verb::Doctor(a) => a.common.json,
+        Verb::Token(TokenVerb::New(a)) => a.token.common.json,
+        Verb::Token(TokenVerb::Ls(a)) => a.common.json,
+        Verb::Token(TokenVerb::Revoke(a)) => a.token.common.json,
+        Verb::Connect(a) => a.token.common.json,
     }
 }
 
@@ -242,7 +332,9 @@ async fn run_verb(verb: Verb) -> anyhow::Result<Outcome> {
         Verb::Down(c) => down::run(&c).await,
         Verb::Status(c) => status::run(&c).await,
         Verb::Call(a) => call::run(&a).await,
-        Verb::Doctor(a) => doctor::run(&a),
+        Verb::Doctor(a) => doctor::run(&a).await,
+        Verb::Token(t) => token::run(&t),
+        Verb::Connect(a) => connect::run(&a),
     }
 }
 
@@ -282,6 +374,15 @@ mod tests {
         for verb in ["home", "up", "down", "status", "doctor"] {
             let cli = SophiaCli::try_parse_from(["sophia", verb, "--json"]).unwrap();
             assert!(verb_json(&cli.verb), "{verb}");
+        }
+        for args in [
+            vec!["sophia", "token", "new", "--label", "x", "--json"],
+            vec!["sophia", "token", "ls", "--json"],
+            vec!["sophia", "token", "revoke", "abc", "--json"],
+            vec!["sophia", "connect", "claude", "--json"],
+        ] {
+            let cli = SophiaCli::try_parse_from(args.clone()).unwrap();
+            assert!(verb_json(&cli.verb), "{args:?}");
         }
         let cli =
             SophiaCli::try_parse_from(["sophia", "call", "list_graphs", "{}", "--json"]).unwrap();

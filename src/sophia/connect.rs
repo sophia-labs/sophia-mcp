@@ -1,0 +1,177 @@
+//! `sophia connect <harness>`: mint a token for a harness (role editor by
+//! default) and give the harness its MCP configuration.
+//!
+//! The server entry is `sophia mcp` with the home and the token in its
+//! environment, not a fixed URL: `sophia mcp` attaches to whatever port the
+//! home's engine has now (or starts it), so the entry keeps working when the
+//! engine restarts on another port. With a token, `sophia mcp` sends that
+//! token instead of the owner key, so the harness gets only its role.
+//!
+//! `claude`: writes (or updates) `./.mcp.json`, keeping every other server
+//! in it, owner-only because it holds a token. `--print`: prints the same
+//! JSON for any harness and writes nothing.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{anyhow, bail, Context};
+use serde_json::{json, Map, Value};
+
+use super::token::mint;
+use super::{home_json, ConnectArgs, Outcome};
+use crate::backend::local::find_on_path;
+
+/// The name the server gets in `mcpServers`.
+pub const SERVER_NAME: &str = "sophia";
+
+/// The command a harness should run: `sophia` when that name on PATH is
+/// this very program, else this program's absolute path.
+fn command() -> String {
+    let me = std::env::current_exe()
+        .ok()
+        .and_then(|p| std::fs::canonicalize(p).ok());
+    let on_path = find_on_path("sophia", &std::env::var_os("PATH").unwrap_or_default())
+        .and_then(|p| std::fs::canonicalize(p).ok());
+    match (me, on_path) {
+        (Some(me), Some(p)) if me == p => "sophia".to_string(),
+        (Some(me), _) => me.display().to_string(),
+        (None, _) => "sophia".to_string(),
+    }
+}
+
+/// The `mcpServers.sophia` entry.
+pub fn server_entry(command: &str, home: &Path, token: &str, garden_bin: Option<&Path>) -> Value {
+    let mut env = Map::new();
+    env.insert("SOPHIA_HOME".into(), json!(home.display().to_string()));
+    env.insert("SOPHIA_TOKEN".into(), json!(token));
+    if let Some(bin) = garden_bin {
+        env.insert(
+            "SOPHIA_MCP_GARDEN_BIN".into(),
+            json!(bin.display().to_string()),
+        );
+    }
+    json!({"command": command, "args": ["mcp"], "env": env})
+}
+
+/// Put `entry` under `mcpServers.sophia` in `existing` (a `.mcp.json`),
+/// keeping everything else. Returns the new document and whether a `sophia`
+/// entry was replaced.
+pub fn merge(existing: Option<&str>, entry: Value) -> anyhow::Result<(Value, bool)> {
+    let mut doc = match existing.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(text) => serde_json::from_str::<Value>(text)
+            .context(".mcp.json is not valid JSON; fix or move it, nothing was written")?,
+        None => json!({}),
+    };
+    let obj = doc
+        .as_object_mut()
+        .ok_or_else(|| anyhow!(".mcp.json is not a JSON object; nothing was written"))?;
+    let servers = obj
+        .entry("mcpServers")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or_else(|| anyhow!(".mcp.json's mcpServers is not an object; nothing was written"))?;
+    let replaced = servers.insert(SERVER_NAME.into(), entry).is_some();
+    Ok((doc, replaced))
+}
+
+fn write_owner_only(path: &Path, text: &str) -> anyhow::Result<()> {
+    let tmp = path.with_extension(format!("json.tmp-{}", std::process::id()));
+    {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts
+            .open(&tmp)
+            .with_context(|| format!("writing {}", tmp.display()))?;
+        std::io::Write::write_all(&mut f, text.as_bytes())?;
+    }
+    std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))
+}
+
+pub fn run(a: &ConnectArgs) -> anyhow::Result<Outcome> {
+    let harness = a.harness.trim().to_ascii_lowercase();
+    if harness != "claude" && !a.print {
+        bail!("`sophia connect` writes configuration only for `claude` today; use `sophia connect {harness} --print` and paste it where {harness} reads MCP servers");
+    }
+    let label = format!("connect {harness}");
+    let (home, secret, view) = mint(&a.token, &label, a.role, a.days)?;
+    let entry = server_entry(
+        &command(),
+        &home.dir,
+        &secret,
+        a.token.garden_bin.as_deref(),
+    );
+    let mut out = home_json(&home);
+    out["tokenId"] = view["tokenId"].clone();
+    out["role"] = json!(a.role.name());
+    out["grant"] = json!(a.role.grant());
+    out["server"] = json!(SERVER_NAME);
+    let config = json!({"mcpServers": {SERVER_NAME: entry.clone()}});
+
+    if a.print {
+        // The one place the token is shown: inside the configuration.
+        out["config"] = config.clone();
+        out["written"] = Value::Null;
+        let text = serde_json::to_string_pretty(&config)?;
+        return Ok(Outcome::ok(out, text));
+    }
+
+    let path: PathBuf = std::env::current_dir()?.join(".mcp.json");
+    let existing = match std::fs::read_to_string(&path) {
+        Ok(t) => Some(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+    };
+    let (doc, replaced) = merge(existing.as_deref(), entry)?;
+    write_owner_only(&path, &(serde_json::to_string_pretty(&doc)? + "\n"))?;
+    out["written"] = json!(path.display().to_string());
+    out["replaced"] = json!(replaced);
+    let text = format!(
+        "Wrote the `{SERVER_NAME}` server into {} ({}a token for role {} = engine grant {}, id {}).\n  The file holds that token: keep it out of version control. Revoke with `sophia token revoke {}`.",
+        path.display(),
+        if replaced { "replacing the earlier entry; " } else { "" },
+        a.role.name(),
+        a.role.grant(),
+        view["tokenId"].as_str().unwrap_or("?"),
+        view["tokenId"].as_str().unwrap_or("?"),
+    );
+    Ok(Outcome::ok(out, text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merge_keeps_other_servers_and_replaces_ours() {
+        let before = r#"{"mcpServers": {"other": {"command": "x"}, "sophia": {"command": "old"}}, "extra": 1}"#;
+        let (doc, replaced) = merge(Some(before), json!({"command": "new"})).unwrap();
+        assert!(replaced);
+        assert_eq!(doc["mcpServers"]["other"], json!({"command": "x"}));
+        assert_eq!(doc["mcpServers"]["sophia"], json!({"command": "new"}));
+        assert_eq!(doc["extra"], 1);
+        let (doc, replaced) = merge(None, json!({"command": "new"})).unwrap();
+        assert!(!replaced);
+        assert_eq!(doc, json!({"mcpServers": {"sophia": {"command": "new"}}}));
+    }
+
+    #[test]
+    fn merge_refuses_what_it_cannot_keep() {
+        assert!(merge(Some("{not json"), json!({})).is_err());
+        assert!(merge(Some("[1]"), json!({})).is_err());
+        assert!(merge(Some(r#"{"mcpServers": 3}"#), json!({})).is_err());
+    }
+
+    #[test]
+    fn the_entry_is_sophia_mcp_with_home_and_token_in_env() {
+        let e = server_entry("sophia", Path::new("/h"), "tok", None);
+        assert_eq!(
+            e,
+            json!({"command": "sophia", "args": ["mcp"],
+                   "env": {"SOPHIA_HOME": "/h", "SOPHIA_TOKEN": "tok"}})
+        );
+    }
+}

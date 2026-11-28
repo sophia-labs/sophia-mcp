@@ -76,6 +76,7 @@ async fn count_graphs(home: &std::path::Path) -> anyhow::Result<u64> {
         health_timeout: Duration::from_secs(10),
         request_timeout: Duration::from_secs(30),
         ephemeral: false,
+        token: None,
     };
     let local = LocalGarden::attach_only(&opts)
         .await?

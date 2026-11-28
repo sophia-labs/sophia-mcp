@@ -137,6 +137,19 @@ pub async fn download_verified(
     target: &str,
     timeout: Duration,
 ) -> anyhow::Result<Vec<u8>> {
+    let tarball = download_verified_archive(base, manifest, target, timeout).await?;
+    extract_binary(&tarball, BIN_NAME)
+}
+
+/// Download the release's tarball for `target` and verify it against the
+/// release's SHA256SUMS before returning it: a mismatch is an error and the
+/// bytes are never handed back. Shared with the engine fetch (`crate::engines`).
+pub async fn download_verified_archive(
+    base: &str,
+    manifest: &ReleaseManifest,
+    target: &str,
+    timeout: Duration,
+) -> anyhow::Result<Vec<u8>> {
     let asset = manifest
         .assets
         .get(target)
@@ -156,7 +169,7 @@ pub async fn download_verified(
     if actual != expected {
         bail!("checksum mismatch for {asset}: expected {expected}, got {actual}");
     }
-    extract_binary(&tarball, BIN_NAME)
+    Ok(tarball)
 }
 
 /// Pull the file named `bin_name` (at any depth) out of a `.tar.gz`.

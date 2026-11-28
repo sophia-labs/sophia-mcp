@@ -6,6 +6,7 @@
 pub mod app;
 pub mod backend;
 pub mod config;
+pub mod engines;
 pub mod mcp;
 pub mod server;
 pub mod sophia;

@@ -30,6 +30,19 @@
   `status`, `call <tool> '<json>'`, `doctor`, `home`, and `sophia mcp` (which
   is exactly `sophia-mcp`). Every verb takes `--json`; exit codes are 0 done,
   1 failed, 2 usage. Release tarballs carry both binaries.
+- **`sophia token new|ls|revoke`** (roles viewer/editor/owner = engine grants
+  read-only/member/session-all; a viewer token cannot call MCP tools on
+  today's engine, and `new` says so) and **`sophia connect claude`** (writes
+  `./.mcp.json` with `sophia mcp`, `SOPHIA_HOME` and an editor token;
+  `--print` for any harness). `--backend local` now attaches with
+  `--token` / `SOPHIA_TOKEN` when one is given, instead of the owner key.
+- **`sophia up`** fetches a verified engine release when no `gardend` is
+  installed (`SOPHIA_ENGINE_URL`), withholds the key from the link unless
+  stdout is a terminal or `--show-key` is given, and `--from garden.tar`
+  fills a new home from a take-home archive.
+- **`sophia down` checks the engine's identity** before signalling it: the
+  port must answer `/health`, accept the home's key and report the record's
+  start time (and, on Linux, the pid must hold `.lock`).
 - The resolver, the record reader and the liveness test live in a small new
   crate in this repository, `sophia-home` (serde and serde_json only). The
   record reader also reads `engineVersion`, `storageFormat` and
