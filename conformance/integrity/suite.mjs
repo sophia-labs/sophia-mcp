@@ -343,15 +343,14 @@ export async function runIntegrity(ctx) {
       } finally { await p.eng.stop(); }
     });
     // The engine seat's line: at 200 notes a create takes at most 300 ms and adds at most 200 KiB, the store under 64 MiB.
-    // At 40 notes, judged so that a loaded machine does not turn it red: the median of the last ten creates is at most
-    // three times the median of the first ten (an engine that replays every projection slows as the graph grows),
-    // each create adds at most 200 KiB, and the store stays under 64 * 40 / 200 MiB. The 300 ms line is reported, not judged.
+    // At 40 notes, judged on the store only (a loaded machine moves the clock: the ratio of late to early creates
+    // reached 3.4 on a fixed engine): each create adds at most 200 KiB and the store stays under 64 * 40 / 200 MiB.
+    // An engine that replays every projection adds about 1.5 MiB a create. The times are reported, not judged.
     await t.check('creates-stay-fast-and-small-as-the-graph-grows', { known: 'push-replays-every-projection' }, () => {
       ensure(growth, 'cannot judge: the 40-note graph was not built');
       const { pushMs, grew, store, N } = growth;
       const med = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
       const early = med(pushMs.slice(0, 10)), late = med(pushMs.slice(-10)), big = Math.max(...grew), cap = 64 * 1024 * 1024 * N / 200;
-      ensure(late <= 3 * Math.max(early, 20), `creates slow as the graph grows: median ${early} ms for the first ten, ${late} ms for the last ten`);
       ensure(big <= 200 * 1024, `a create added ${(big / 1024).toFixed(0)} KiB to the store`);
       ensure(store <= cap, `the store is ${(store / 1048576).toFixed(1)} MiB at ${N} notes (cap ${(cap / 1048576).toFixed(1)} MiB)`);
       return `median create ${early} ms (first ten) and ${late} ms (last ten)${late > 300 ? ', over the 300 ms line on this machine' : ''}; at most ${(big / 1024).toFixed(0)} KiB each; store ${(store / 1048576).toFixed(1)} MiB at ${N} notes`;

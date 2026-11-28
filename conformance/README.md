@@ -340,7 +340,7 @@ Two room rows use an editor: a websocket client on the document's room, holding 
 - `repair-adopts-after-the-editor-leaves-and-fences-it`: adopted once the editor leaves, and the adoption record has `atMs` and `ledgerRevision`. A reconnect with the old identity is refused, and the client's identity opens.
 - `repair-waits-while-an-editor-is-connected`: not adopted while the editor is connected, with `effectRetryable` true. Adopted after it leaves.
 
-`creates-stay-fast-and-small-as-the-graph-grows` (label `push-replays-every-projection`, fixed in engine >= a714d11) reuses the 40-note graph of the budget row. It scales the engine seat's line for 200 notes (a create at most 300 ms and 200 KiB, the store under 64 MiB). At 40 notes the median of the last ten creates must be at most three times the median of the first ten, each create under 200 KiB, and the store under 12.8 MiB. The 300 ms line is reported, not judged: with four suites sharing a loaded machine, one create on 6e71e7e took 2 s.
+`creates-stay-fast-and-small-as-the-graph-grows` (label `push-replays-every-projection`, fixed in engine >= a714d11) reuses the 40-note graph of the budget row. It scales the engine seat's line for 200 notes (a create at most 300 ms and 200 KiB, the store under 64 MiB). At 40 notes the row judges the store only: each create under 200 KiB (older engines add about 1.5 MiB) and the store under 12.8 MiB. Create times are reported, not judged. On a loaded machine one create on 6e71e7e took 2 s, and the late-to-early ratio reached 3.4.
 
 Then `offline-pull-admits-what-the-bundle-carries`: 40 one-line notes and one `source_pull` (`pull-budget-counts-store`, fixed in engine >= 6d07207). On 0.1.4 the store passes the old 32 MiB line between 30 and 40 notes.
 
