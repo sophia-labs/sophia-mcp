@@ -145,10 +145,14 @@ export async function runVerbs(ctx) {
     const goV = (args) => run(ctx.sophia, args, { env: withV, cwd: root, timeoutMs: 30000 });
     const owner = parse((await run(ctx.sophia, ['graph', 'info', 'verbs-info', '--door', 'here', '--json'], { env, cwd: root })).stdout)?.owner;
     // A door logged in with a minted member token, beside `here` (the owner key).
-    const minted = parse((await run(ctx.engine, ['token', 'create', '--label', 'verbs-vehicle', '--grant', 'member', '--json'], { env, cwd: root })).stdout)?.token;
+    const minted = parse((await run(ctx.engine, ['token', 'create', '--label', 'verbs-vehicle', '--grant', 'member', '--json'], { env, cwd: root })).stdout)?.token
+      || parse((await go(['token', 'new', '--label', 'verbs-vehicle', '--role', 'editor', '--json'])).stdout)?.token; // an engine without --grant
     const there = minted && (await go(['door', 'add', 'there', base, '--json'])).code === 0
       && (await stdin(ctx.sophia, ['login', 'there', '--json'], `${minted}\n`, { env, cwd: root })).code === 0;
-    const bound = `${base}/o/${owner}/g/verbs-info`;
+    // vehicle.rs: the bound address <base>/o/<owner>/g/<graph> for a door that speaks the grammar (answers
+    // /me/capabilities), else the door's base.
+    const grammar = await fetch(`${base}/me/capabilities`, { headers: { authorization: `Bearer ${key}` } }).then((r) => r.ok).catch(() => false);
+    const bound = grammar ? `${base}/o/${owner}/g/verbs-info` : base;
     await t.check('chat-dispatches-to-vehicle-bound-to-door-and-graph', {}, async () => {
       if (!has('chat')) skip(lacks('chat'));
       ensure(there, 'could not mint a member token and log a second door in with it');
@@ -156,11 +160,11 @@ export async function runVerbs(ctx) {
       const j = parse(r.stdout);
       ensure(j, `the stand-in printed nothing: ${said(r)}`);
       ensure(JSON.stringify(j.argv) === JSON.stringify(['sessions', '--json', '--graph', 'verbs-info']), `vehicle got ${JSON.stringify(j.argv)}`);
-      ensure(owner && decodeURIComponent(String(j.door)) === bound, `SOPHIA_DOOR ${j.door}, expected ${bound}`);
+      ensure((!grammar || owner) && decodeURIComponent(String(j.door)) === bound, `SOPHIA_DOOR ${j.door}, expected ${bound}`);
       ensure(j.token === minted, `SOPHIA_TOKEN is ${j.token ? 'another value' : 'unset'}, not the door's token`);
       ensure(j.vehicleGardend === null, `VEHICLE_GARDEND left in the child: ${j.vehicleGardend}`);
       ensure(r.code === 7, `the child's exit code 7 came back as ${r.code}`);
-      return `vehicle ${j.argv.join(' ')}; SOPHIA_DOOR <base>/o/<owner>/g/verbs-info; SOPHIA_TOKEN the door's; exit 7 passed through`;
+      return `vehicle ${j.argv.join(' ')}; SOPHIA_DOOR ${grammar ? '<base>/o/<owner>/g/verbs-info' : "the door's base (this engine does not speak the grammar)"}; SOPHIA_TOKEN the door's; exit 7 passed through`;
     });
     await t.check('chat-on-the-owner-key-door-passes-the-home-not-the-key', {}, async () => {
       if (!has('chat')) skip(lacks('chat'));
@@ -177,7 +181,7 @@ export async function runVerbs(ctx) {
       const r = await goV(['ride', '--door', 'there', '--graph', 'verbs-info']);
       const j = parse(r.stdout);
       ensure(j && j.argv[0] === 'ride', `vehicle got ${JSON.stringify(j?.argv)} (${said(r)})`);
-      ensure(owner && decodeURIComponent(String(j.door)) === bound && j.token === minted, `SOPHIA_DOOR ${j.door}, token ${j.token ? 'set' : 'unset'}`);
+      ensure((!grammar || owner) && decodeURIComponent(String(j.door)) === bound && j.token === minted, `SOPHIA_DOOR ${j.door}, token ${j.token ? 'set' : 'unset'}`);
       ensure(r.code === 7, `the child's exit code 7 came back as ${r.code}`);
       return `vehicle ${j.argv.join(' ')}; exit 7 passed through`;
     });

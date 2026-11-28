@@ -125,15 +125,16 @@ export async function cliDoorGroup(t, o, { base, ctl, graph }) {
   await t.check('cli-door-graph-new-with-graphs-write-creates', { known: 'control-create' }, async () => {
     const owner = 'conf-owner';
     ensure((await go(['door', 'add', owner, base, '--json'])).code === 0, 'door add conf-owner failed');
-    const li = await runIn(o.sophia, ['login', owner, '--json'], `${o.roles.owner.token}\n`, { env, cwd: root });
-    ensure(li.code === 0, `login with the owner key: ${said(li)}`);
-    const id = `cli-door-new-${Date.now().toString(36)}`;
-    const r = await go(['graph', 'new', id, '--door', owner, '--json']);
-    ensure(r.code === 0, `sophia graph new --door (owner key): ${said(r)}`);
-    const w = await go(['call', 'write_document', '--door', owner, '--graph', id, JSON.stringify({ document_id: 'first', content: 'made through the door', format: 'markdown' }), '--json']);
-    ensure(w.code === 0, `a call at the new graph's address: ${said(w)}`);
-    await go(['door', 'rm', owner, '--json']);
-    return `created ${id} ${parse(r.stdout)?.via ? `via ${parse(r.stdout).via}` : ''}; a write at its address answered`;
+    try {
+      const li = await runIn(o.sophia, ['login', owner, '--json'], `${o.roles.owner.token}\n`, { env, cwd: root });
+      ensure(li.code === 0, `login with the owner key: ${said(li)}`);
+      const id = `cli-door-new-${Date.now().toString(36)}`;
+      const r = await go(['graph', 'new', id, '--door', owner, '--json']);
+      ensure(r.code === 0, `sophia graph new --door (owner key): ${said(r)}`);
+      const w = await go(['call', 'write_document', '--door', owner, '--graph', id, JSON.stringify({ document_id: 'first', content: 'made through the door', format: 'markdown' }), '--json']);
+      ensure(w.code === 0, `a call at the new graph's address: ${said(w)}`);
+      return `created ${id} ${parse(r.stdout)?.via ? `via ${parse(r.stdout).via}` : ''}; a write at its address answered`;
+    } finally { await go(['door', 'rm', owner, '--json']); } // the row fails on its own; it must not leave a token for the logout row
   });
   await t.check('cli-door-graph-new-with-a-member-token-exits-4', { known: 'control-create' }, async () => {
     const r = await go(['graph', 'new', `cli-door-member-${Date.now().toString(36)}`, '--door', name, '--json']);
