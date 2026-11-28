@@ -280,6 +280,11 @@ Generic ingest:
 - `generic-ingest-refuses-a-derived-class` (`ingest-authors-derived-class`, fixed in engine >= 7fd8383): POST /emporium/ingest with the garden-pdf-source vocab's derived `PdfOriginal` is refused. It was red on 02b0cb7 and 52e88b8, where the request came back 200.
 - `generic-ingest-takes-a-current-state-class`: the workflow vocab's `Operation` ingests.
 
+Publishing an Operation: a workflow source in a code block, its `wf:Workflow` in user:rdf, and its `Operation` and `WorkflowBinding` ingested into projection:api.
+- `publish-operation-owner-only`: an rdf-admin token (rdf.update, no services.manage) gets 403.
+- `publish-operation-converges`: two publishes leave one Operation, and the second inserts and deletes nothing.
+- `invoke-published-operation-through-door`: POST `/o/<owner>/g/<graph>/operations/<id>/invoke` returns the workflow's answer, with the release archive's Compute enabled. It skips, saying why, when no archive gives Compute.
+
 ## verbs suite (`verbs/suite.mjs`; needs `--sophia`)
 
 Small checks for the verbs no other suite proves:

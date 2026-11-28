@@ -81,6 +81,86 @@ export async function runOps(ctx) {
     } finally { await e.eng.stop(); }
   });
 
+  // ---- 2. Publishing an Operation (the workflow vocab into projection:api) and invoking it through the door.
+  const computeDir = ctx.archiveDir && path.join(ctx.archiveDir, 'services', 'choreograph');
+  const hasCompute = Boolean(computeDir && fs.existsSync(path.join(computeDir, 'service.json')));
+  const SOURCE = `export const meta = {
+  name: "ops.respond",
+  execution: { controller: "program", modelUse: "none", isolation: "sandbox", effects: "pure", reproducibility: "pure" },
+  inputs: { type: "object", properties: { text: { type: "string" } }, required: ["text"], additionalProperties: false },
+  outputs: { type: "object", properties: { reply: { type: "string" } }, required: ["reply"], additionalProperties: false },
+}
+phase("reply")
+return { reply: "heard: " + args.text }
+`;
+  /** Write the workflow's source and its wf:Workflow, and return the records that publish it. */
+  const workflow = async (e, G) => {
+    const digest = crypto.createHash('sha256').update(SOURCE).digest('hex');
+    await e.mcp('write_document', { graphId: G, document_id: 'wf-respond', tiptapJson: { type: 'doc', content: [
+      { type: 'codeBlock', attrs: { 'data-block-id': 'block-src', language: 'javascript' }, content: [{ type: 'text', text: SOURCE }] }] } });
+    const wfUri = 'urn:sophia:wf:ops-respond';
+    const up = await e.post(`${e.door(G)}/api/sparql/update`, { update: `PREFIX wf: <http://mnemosyne.dev/workflow#>
+INSERT DATA { GRAPH <urn:mnemosyne:local:graph:${G}:user:rdf> { <${wfUri}> a wf:Workflow ; wf:name "ops.respond" ; wf:scriptBlock <urn:mnemosyne:local:graph:${G}:doc:wf-respond#block-src> ; wf:scriptSha256 "${digest}" . } }` });
+    if (up.status >= 300) throw new Error(`setup: wf:Workflow into user:rdf: HTTP ${up.status} ${up.text.slice(0, 120)}`);
+    const opSubject = `urn:mnemosyne:local:graph:${G}:projection:api:operation:ops.respond`;
+    return [
+      { kind: 'Operation', localId: 'ops.respond', operationId: 'ops.respond', method: 'POST', path: '/ops/respond', summary: 'Answer' },
+      { kind: 'WorkflowBinding', localId: 'ops.respond', operationId: 'ops.respond', bindsOperation: opSubject, bindsWorkflow: wfUri,
+        workflowName: 'ops.respond', definitionDigest: digest, executor: 'dumb', controller: 'program', modelUse: 'none',
+        isolation: 'sandbox', effects: 'pure', reproducibility: 'pure', runtimeKind: 'node', minimumRole: 'editor', dangerousOps: false, mayInvokeChildren: false },
+    ];
+  };
+  const startCompute = async (e) => {
+    const en = await e.cli(['service', 'enable', 'choreograph']);
+    for (let i = 0; i < 300; i++) {
+      const st = (await e.req('GET', '/api/services/choreograph/status')).json;
+      if (st?.healthy === true || st?.health?.ok === true || st?.state === 'healthy' || st?.state === 'running' && st?.healthy !== false && i > 5) return { ok: true, ms: i * 200 };
+      await sleep(200);
+    }
+    return { ok: false, why: `Compute did not become healthy in 60 s (${en.stdout.trim().split('\n').slice(-1)[0] || en.stderr.trim().slice(0, 100)})` };
+  };
+  await suite.scenario('publish', async (t) => {
+    const proot = path.join(root, 'publish');
+    const e = await open(ctx.engine, proot, 'publish', { GARDEN_SERVICES_DIR: servicesDir(proot, [], ctx.archiveDir) });
+    let compute;
+    try {
+      const G = 'ops-publish';
+      await e.mcp('create_graph', { graph_id: G, title: 'Publish' });
+      const records = await workflow(e, G);
+      const ingest = (bearer) => e.post(`/emporium/ingest/${G}`, { vocab: 'workflow', payload: { kind: 'generic', records } }, bearer);
+      await t.check('publish-operation-owner-only', {}, async () => {
+        const admin = await e.token('--grant', 'rdf-admin');
+        ensure(admin, 'setup: could not mint an rdf-admin token');
+        const r = await ingest(admin);
+        ensure(r.status === 403, `publishing with an rdf-admin token (rdf.update, no services.manage): HTTP ${r.status} ${r.text.slice(0, 140)}`);
+        return `rdf-admin token: HTTP 403 ${r.text.slice(0, 100)}`;
+      });
+      const count = async () => {
+        const q = await e.post(`${e.door(G)}/api/sparql/query`, { query: 'PREFIX wf: <http://mnemosyne.dev/workflow#> SELECT (COUNT(DISTINCT ?s) AS ?n) WHERE { GRAPH ?g { ?s a wf:Operation } }' });
+        return Number(JSON.stringify(q.json ?? q.text).match(/"n"[^0-9]*([0-9]+)/)?.[1] ?? NaN);
+      };
+      await t.check('publish-operation-converges', {}, async () => {
+        const r1 = await ingest();
+        ensure(r1.status === 200, `the owner's first publish: HTTP ${r1.status} ${r1.text.slice(0, 160)}`);
+        const r2 = await ingest();
+        ensure(r2.status === 200, `the second publish: HTTP ${r2.status} ${r2.text.slice(0, 160)}`);
+        const ins = Number(r2.text.match(/"rdfInsert":(\d+)/)?.[1] ?? NaN);
+        const n = await count();
+        ensure(n === 1, `after two publishes ${n} Operations (expected one)`);
+        ensure(ins === 0, `the second publish inserted ${r2.text.match(/"rdfInsert":\d+,"rdfDelete":\d+/)?.[0] ?? r2.text.slice(0, 100)}`);
+        return `two publishes, one Operation; the second ${r2.text.match(/"rdfInsert":\d+,"rdfDelete":\d+/)?.[0]}`;
+      });
+      await t.check('invoke-published-operation-through-door', {}, async () => {
+        if (!hasCompute) skip('no Compute: give --engine-archive-dir with services/choreograph (the release archive has it)');
+        compute = await startCompute(e);
+        ensure(compute.ok, compute.why);
+        const r = await e.post(`${e.door(G)}/operations/ops.respond/invoke`, { text: 'hello' });
+        ensure(r.status === 200 && r.text.includes('heard: hello'), `invoke under ${e.door(G)}: HTTP ${r.status} ${r.text.slice(0, 200)}`);
+        return `HTTP 200 with "heard: hello" (Compute healthy after ${compute.ms} ms)`;
+      });
+    } finally { if (compute) await e.cli(['service', 'disable', 'choreograph']); await e.eng.stop(); }
+  });
+
   await reap(root);
   if (ownRoot && !ctx.keep) fs.rmSync(root, { recursive: true, force: true });
   return suite;
