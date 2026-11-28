@@ -136,7 +136,7 @@ The checks:
 - `cli-door-call-graph-writes-then-reads`
 - `cli-door-call-naming-another-graph-exits-4`
 - `cli-door-viewer-reads` and `cli-door-viewer-write-exits-4`: the viewer token is passed in `SOPHIA_TOKEN`.
-- `cli-door-graph-new-exits-3-control-plane-offers-no-create`
+- `cli-door-graph-new-with-graphs-write-creates` (a token holding `graphs.write` creates through the control plane, and a call at the new address answers) and `cli-door-graph-new-with-a-member-token-exits-4` (both under the label `control-create`, fixed in engine >= 33c8211)
 - `cli-door-closed-pipe-exits-0`: stdout is closed before the program writes.
 - `cli-door-logout-then-graph-ls-fails-plainly`: exit 1, with no panic or backtrace.
 

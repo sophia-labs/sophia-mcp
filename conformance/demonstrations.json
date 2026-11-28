@@ -119,7 +119,8 @@
         "door/cli-door-call-naming-another-graph-exits-4",
         "door/cli-door-viewer-reads",
         "door/cli-door-viewer-write-exits-4",
-        "door/cli-door-graph-new-exits-3-control-plane-offers-no-create",
+        "door/cli-door-graph-new-with-graphs-write-creates",
+        "door/cli-door-graph-new-with-a-member-token-exits-4",
         "door/cli-door-closed-pipe-exits-0",
         "door/cli-door-logout-then-graph-ls-fails-plainly",
         "ride/ride-through-the-door-address"
@@ -134,7 +135,8 @@
         "door/cli-door-call-naming-another-graph-exits-4",
         "door/cli-door-viewer-reads",
         "door/cli-door-viewer-write-exits-4",
-        "door/cli-door-graph-new-exits-3-control-plane-offers-no-create",
+        "door/cli-door-graph-new-with-graphs-write-creates",
+        "door/cli-door-graph-new-with-a-member-token-exits-4",
         "door/cli-door-closed-pipe-exits-0",
         "door/cli-door-logout-then-graph-ls-fails-plainly"
       ],
@@ -148,7 +150,8 @@
         "door/cli-door-call-naming-another-graph-exits-4",
         "door/cli-door-viewer-reads",
         "door/cli-door-viewer-write-exits-4",
-        "door/cli-door-graph-new-exits-3-control-plane-offers-no-create",
+        "door/cli-door-graph-new-with-graphs-write-creates",
+        "door/cli-door-graph-new-with-a-member-token-exits-4",
         "door/cli-door-closed-pipe-exits-0",
         "door/cli-door-logout-then-graph-ls-fails-plainly"
       ],
