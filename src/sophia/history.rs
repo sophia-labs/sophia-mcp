@@ -1,0 +1,536 @@
+//! Document history: `sophia doc history`, `doc read --at`, `doc restore`,
+//! and `sophia doctor --wiped`.
+//!
+//! | verb | engine tools |
+//! |---|---|
+//! | `doc history` | `get_document_history`, then `read_document_at_snapshot` per snapshot (to measure it) |
+//! | `doc read --at` | `read_document_at_snapshot` (markdown; the engine offers no other format for a snapshot) |
+//! | `doc restore` | `read_document_at_snapshot`, `read_document`, then `write_document` (markdown, `expectedRevision`) |
+//! | `doctor --wiped` | `list_documents`, `read_document`, the history tools, and `source_pull`'s receipts |
+//!
+//! What the engine gives and what it does not:
+//! - `get_document_history` gives per snapshot an id, a time, a tier and the
+//!   characters and blocks added and removed against the snapshot before it;
+//!   it gives no revision number and no total size. The size shown here is
+//!   the measured length of the snapshot's markdown.
+//! - A snapshot of an empty document reads as its title alone: the engine
+//!   keeps the title in the document's root block and renders it. So a
+//!   snapshot is *empty* when its markdown is nothing but the title.
+//! - A *wipe* is an empty snapshot right after one that was not empty.
+//! - A snapshot comes back only as markdown, so a restore writes markdown
+//!   through `write_document`: block ids are new, and formatting markdown
+//!   cannot carry (comments' anchors, colours, some marks) may change. It
+//!   never rewrites history: the restore is a new revision, and the wipe and
+//!   everything before it stay in the history.
+//!
+//! The doctor's signal that a wipe was the 0.1.4 defect, not a person: the
+//! graph's receipt ledger (`source_pull`'s `receipts`) holds a lifecycle
+//! `create` for that document that the engine did not apply (status other
+//! than `applied`, or an `effectError`): the stuck create whose re-sends
+//! re-ran the empty write. That record is the engine's own, so it is
+//! reliable where it exists; where `source_pull` is not offered the doctor
+//! cannot tell, and says so on each document it lists.
+
+use anyhow::{bail, Context};
+use serde_json::{json, Value};
+
+use super::doors::{self, Connected, GraphTarget};
+use super::{Coded, Outcome, EXIT_NOT_OFFERED};
+
+pub const HISTORY_TOOLS: [&str; 2] = ["get_document_history", "read_document_at_snapshot"];
+
+pub const FIDELITY: &str = "the engine gives a snapshot only as markdown, so the restore writes markdown: block ids are new, and formatting markdown cannot carry may change";
+
+/// Milliseconds since the epoch as RFC 3339 UTC (no dependency for one line).
+pub fn rfc3339(ms: i64) -> String {
+    let secs = ms.div_euclid(1000);
+    let days = secs.div_euclid(86_400);
+    let sod = secs.rem_euclid(86_400);
+    // Howard Hinnant's civil_from_days.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        sod / 3600,
+        sod % 3600 / 60,
+        sod % 60
+    )
+}
+
+fn ms_of(v: &Value) -> Option<i64> {
+    v.as_i64()
+        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+}
+
+/// Is this snapshot markdown empty: nothing, or only the document's title?
+pub fn is_empty_snapshot(markdown: &str, title: Option<&str>) -> bool {
+    let body = markdown.trim();
+    if body.is_empty() {
+        return true;
+    }
+    match title.map(str::trim) {
+        Some(t) if !t.is_empty() => body.trim_start_matches('#').trim() == t,
+        _ => false,
+    }
+}
+
+/// The tools a graph's address offers, by name, with their schemas.
+async fn tools(t: &GraphTarget) -> anyhow::Result<Vec<Value>> {
+    t.list_tools().await
+}
+
+/// Exit 3 unless the door offers every one of `needed`.
+pub async fn require(t: &GraphTarget, door: &str, needed: &[&str]) -> anyhow::Result<Vec<Value>> {
+    let list = tools(t).await?;
+    let missing: Vec<&str> = needed
+        .iter()
+        .copied()
+        .filter(|n| !list.iter().any(|x| x["name"] == json!(n)))
+        .collect();
+    if !missing.is_empty() {
+        return Err(Coded::new(
+            EXIT_NOT_OFFERED,
+            format!(
+                "the door {door} does not offer {} (this engine keeps no document history the CLI can reach)",
+                missing.join(" or ")
+            ),
+        )
+        .into());
+    }
+    Ok(list)
+}
+
+pub async fn snapshot_markdown(t: &GraphTarget, id: &str, snap: &str) -> anyhow::Result<String> {
+    let r = t
+        .call(
+            "read_document_at_snapshot",
+            json!({"documentId": id, "snapshotId": snap}),
+        )
+        .await?;
+    Ok(r["structuredContent"]["content"]
+        .as_str()
+        .unwrap_or("")
+        .to_string())
+}
+
+/// The live document: (markdown, title, revision).
+pub async fn live(t: &GraphTarget, id: &str) -> anyhow::Result<(String, Option<String>, Value)> {
+    let mut content = String::new();
+    let mut offset = 0u64;
+    let mut title = None;
+    let mut revision = Value::Null;
+    for _ in 0..10_000 {
+        let r = t
+            .call(
+                "read_document",
+                json!({"documentId": id, "format": "markdown", "offset": offset}),
+            )
+            .await?;
+        let sc = &r["structuredContent"];
+        content.push_str(sc["content"].as_str().unwrap_or(""));
+        if title.is_none() {
+            title = sc["title"].as_str().map(str::to_string);
+            revision = sc["revision"].clone();
+        }
+        match (sc["complete"].as_bool(), sc["nextOffset"].as_u64()) {
+            (Some(false), Some(next)) if next > offset => offset = next,
+            _ => return Ok((content, title, revision)),
+        }
+    }
+    bail!("the document {id} did not finish after 10000 pages")
+}
+
+/// The document's snapshots, newest first, each measured and marked.
+pub async fn history(
+    t: &GraphTarget,
+    id: &str,
+    title: Option<&str>,
+    limit: u32,
+) -> anyhow::Result<Vec<Value>> {
+    let r = t
+        .call(
+            "get_document_history",
+            // One more than asked, so the oldest row shown can still be
+            // marked a wipe against the snapshot before it.
+            json!({"documentId": id, "limit": limit.clamp(1, 200) + 1}),
+        )
+        .await?;
+    let snaps = r["structuredContent"]["snapshots"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let mut rows = Vec::new();
+    for s in &snaps {
+        let sid = s["snapshotId"]
+            .as_str()
+            .or_else(|| s["snapshot_id"].as_str())
+            .unwrap_or_default()
+            .to_string();
+        let md = snapshot_markdown(t, id, &sid).await?;
+        let created = ms_of(&s["createdAt"]);
+        rows.push(json!({
+            "snapshotId": sid,
+            "createdAt": s["createdAt"],
+            "at": created.map(rfc3339),
+            "tier": s["tier"],
+            "revision": s.get("documentRevision").cloned().unwrap_or(Value::Null),
+            "charsAdded": s["charsAdded"],
+            "charsRemoved": s["charsRemoved"],
+            "blocksAdded": s["blocksAdded"],
+            "blocksRemoved": s["blocksRemoved"],
+            "isManual": s["isManual"],
+            "label": s["label"],
+            "chars": md.chars().count(),
+            "empty": is_empty_snapshot(&md, title),
+        }));
+    }
+    // Newest first, as the engine sorts them; mark each empty snapshot that
+    // follows (is older-adjacent to) one with content.
+    let n = rows.len();
+    for i in 0..n {
+        let wipe =
+            rows[i]["empty"] == json!(true) && i + 1 < n && rows[i + 1]["empty"] == json!(false);
+        rows[i]["wipe"] = json!(wipe);
+    }
+    rows.truncate(limit.clamp(1, 200) as usize);
+    Ok(rows)
+}
+
+fn history_text(id: &str, rows: &[Value]) -> String {
+    if rows.is_empty() {
+        return format!("No history for {id}.");
+    }
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(format!(
+            "{}  {}  {:>6} chars  +{} -{}{}",
+            r["snapshotId"].as_str().unwrap_or("?"),
+            r["at"].as_str().unwrap_or("?"),
+            r["chars"],
+            r["charsAdded"],
+            r["charsRemoved"],
+            if r["wipe"] == json!(true) {
+                "  WIPE: removed the whole content"
+            } else if r["empty"] == json!(true) {
+                "  (empty)"
+            } else {
+                ""
+            }
+        ));
+    }
+    out.join("\n")
+}
+
+pub async fn run_history(
+    c: &Connected,
+    t: &GraphTarget,
+    id: &str,
+    limit: u32,
+) -> anyhow::Result<Outcome> {
+    require(t, &c.door.name, &HISTORY_TOOLS).await?;
+    let (_, title, revision) = live(t, id).await?;
+    let rows = history(t, id, title.as_deref(), limit).await?;
+    Ok(Outcome::ok(
+        json!({"door": c.door.name, "graph": t.graph, "documentId": id, "title": title,
+               "revision": revision, "snapshots": rows,
+               "note": "newest first; the engine reports no revision per snapshot, so `revision` is null unless it does; `chars` is the snapshot's markdown measured here"}),
+        history_text(id, &rows),
+    ))
+}
+
+pub async fn run_read_at(
+    c: &Connected,
+    t: &GraphTarget,
+    id: &str,
+    snap: &str,
+    format: &str,
+) -> anyhow::Result<Outcome> {
+    let list = require(t, &c.door.name, &HISTORY_TOOLS[1..]).await?;
+    if format != "markdown" {
+        let offers = list
+            .iter()
+            .find(|x| x["name"] == "read_document_at_snapshot")
+            .and_then(|x| x["inputSchema"]["properties"].get("format"))
+            .is_some();
+        if !offers {
+            return Err(Coded::new(
+                EXIT_NOT_OFFERED,
+                "this engine gives a snapshot only as markdown (read_document_at_snapshot takes no format); drop --format",
+            )
+            .into());
+        }
+    }
+    let mut args = json!({"documentId": id, "snapshotId": snap});
+    if format != "markdown" {
+        args["format"] = json!(format);
+    }
+    let r = t.call("read_document_at_snapshot", args).await?;
+    let content = r["structuredContent"]["content"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    Ok(Outcome::ok(
+        json!({"door": c.door.name, "graph": t.graph, "documentId": id, "snapshotId": snap,
+               "format": format, "content": content}),
+        content,
+    ))
+}
+
+pub async fn run_restore(
+    c: &Connected,
+    t: &GraphTarget,
+    id: &str,
+    snap: &str,
+    yes: bool,
+) -> anyhow::Result<Outcome> {
+    require(t, &c.door.name, &HISTORY_TOOLS).await?;
+    let wanted = snapshot_markdown(t, id, snap).await?;
+    let (current, title, revision) = live(t, id).await?;
+    if is_empty_snapshot(&wanted, title.as_deref()) {
+        bail!("the snapshot {snap} of {id} is itself empty: restoring it would restore nothing; `sophia doc history {id}` shows the snapshots with content");
+    }
+    let mut out = json!({
+        "door": c.door.name, "graph": t.graph, "documentId": id, "snapshotId": snap,
+        "replaces": {"revision": revision, "chars": current.chars().count(), "content": current},
+        "restores": {"chars": wanted.chars().count(), "content": wanted},
+        "route": "write_document (markdown)",
+        "fidelity": FIDELITY,
+    });
+    let replaced = if current.trim().is_empty() {
+        "an empty document".to_string()
+    } else {
+        format!("{} characters", current.chars().count())
+    };
+    if !yes {
+        out["applied"] = json!(false);
+        return Ok(Outcome {
+            code: 2,
+            json: out,
+            text: format!(
+                "`sophia doc restore {id} --at {snap}` would replace {replaced} (revision {revision}) with the snapshot's {} characters:\n\n{wanted}\n\nNote: {FIDELITY}.\nAdd --yes to write it as a new revision (history is kept).",
+                wanted.chars().count()
+            ),
+        });
+    }
+    let mut args = json!({"documentId": id, "content": wanted, "format": "markdown"});
+    if revision.is_u64() {
+        args["expectedRevision"] = revision.clone();
+    }
+    let r = t
+        .call("write_document", args)
+        .await
+        .context("writing the snapshot back (someone may have edited it since; read it again)")?;
+    let new_rev = r["structuredContent"]["revision"].clone();
+    out["applied"] = json!(true);
+    out["revision"] = new_rev.clone();
+    Ok(Outcome::ok(
+        out,
+        format!(
+            "Restored {id} from {snap}: replaced {replaced} (revision {revision}); now revision {new_rev}.\nNote: {FIDELITY}."
+        ),
+    ))
+}
+
+/// Every document of the graph, by id and title.
+async fn documents(t: &GraphTarget) -> anyhow::Result<Vec<(String, Option<String>)>> {
+    let mut all = Vec::new();
+    let mut cursor: Option<Value> = None;
+    loop {
+        let mut args = json!({"limit": 500});
+        if let Some(cur) = &cursor {
+            args["cursor"] = cur.clone();
+        }
+        let r = t.call("list_documents", args).await?;
+        let sc = &r["structuredContent"];
+        for d in sc["documents"].as_array().cloned().unwrap_or_default() {
+            if let Some(id) = d
+                .get("documentId")
+                .or_else(|| d.get("id"))
+                .and_then(Value::as_str)
+            {
+                all.push((id.to_string(), d["title"].as_str().map(str::to_string)));
+            }
+        }
+        match sc["page"]["nextCursor"].clone() {
+            Value::Null => break,
+            next => cursor = Some(next),
+        }
+    }
+    Ok(all)
+}
+
+/// The documents with a stuck create in the graph's receipt ledger, or None
+/// when the door offers no `source_pull`.
+async fn stuck_creates(
+    t: &GraphTarget,
+    list: &[Value],
+) -> anyhow::Result<Option<Vec<(String, String)>>> {
+    if !list.iter().any(|x| x["name"] == "source_pull") {
+        return Ok(None);
+    }
+    let r = t.call("source_pull", json!({})).await?;
+    let mut out = Vec::new();
+    for rc in r["structuredContent"]["receipts"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+    {
+        let o = &rc["outcome"];
+        if o["action"] != "create" && o["action"] != "recreate" {
+            continue;
+        }
+        let stuck = rc["status"] != "applied" || rc["effectError"].is_string();
+        if let (true, Some(doc)) = (stuck, o["documentId"].as_str()) {
+            let why = format!(
+                "a {} receipt {} with status {}{}",
+                o["action"].as_str().unwrap_or("create"),
+                rc["operationId"].as_str().unwrap_or("?"),
+                rc["status"].as_str().unwrap_or("?"),
+                rc["effectError"]
+                    .as_str()
+                    .map(|e| format!(" ({})", e.chars().take(120).collect::<String>()))
+                    .unwrap_or_default()
+            );
+            out.push((doc.to_string(), why));
+        }
+    }
+    Ok(Some(out))
+}
+
+/// `sophia doctor --wiped`: one graph, or every graph the door shows.
+pub async fn run_wiped(c: &Connected, graph: Option<&str>, all: bool) -> anyhow::Result<Outcome> {
+    let graphs: Vec<String> = if all {
+        c.list_graphs()
+            .await?
+            .iter()
+            .filter_map(|g| g["graphId"].as_str().map(str::to_string))
+            .collect()
+    } else {
+        vec![doors::choose_graph(c, graph).await?]
+    };
+    let mut wiped = Vec::new();
+    let mut emptied = Vec::new();
+    let mut checked = 0usize;
+    let mut signals = Vec::new();
+    for g in &graphs {
+        let t = c.target(g).await?;
+        let list = require(&t, &c.door.name, &HISTORY_TOOLS).await?;
+        let mut candidates = Vec::new();
+        for (id, title) in documents(&t).await? {
+            checked += 1;
+            let (current, live_title, _) = live(&t, &id).await?;
+            let title = live_title.or(title);
+            if !current.trim().is_empty() {
+                continue;
+            }
+            let rows = history(&t, &id, title.as_deref(), 50).await?;
+            // The newest snapshot is empty, and an older one has content.
+            if rows.first().map(|r| r["empty"] == json!(true)) != Some(true) {
+                continue;
+            }
+            let Some(from) = rows.iter().find(|r| r["empty"] == json!(false)) else {
+                continue;
+            };
+            let wipe = rows.iter().find(|r| r["wipe"] == json!(true)).cloned();
+            candidates.push(json!({
+                "graph": g, "documentId": id, "title": title,
+                "wipe": wipe.as_ref().map(|w| json!({"snapshotId": w["snapshotId"], "at": w["at"]})),
+                "restoreFrom": {"snapshotId": from["snapshotId"], "at": from["at"], "chars": from["chars"]},
+                "restore": format!("sophia doc restore {id} --at {} --graph {g} --yes{}",
+                    from["snapshotId"].as_str().unwrap_or("?"),
+                    if c.local { String::new() } else { format!(" --door {}", c.door.name) }),
+                "read": format!("sophia doc read {id} --at {} --graph {g}", from["snapshotId"].as_str().unwrap_or("?")),
+            }));
+        }
+        if candidates.is_empty() {
+            continue;
+        }
+        let stuck = stuck_creates(&t, &list).await?;
+        signals.push(json!({"graph": g, "receiptLedger": stuck.is_some()}));
+        for mut cand in candidates {
+            let id = cand["documentId"].as_str().unwrap_or_default().to_string();
+            match &stuck {
+                None => {
+                    cand["signal"] = json!("none: this door offers no source_pull, so a wipe cannot be told from a person emptying the note");
+                    cand["reliability"] = json!("cannot tell");
+                    wiped.push(cand);
+                }
+                Some(s) => match s.iter().find(|(d, _)| *d == id) {
+                    Some((_, why)) => {
+                        cand["signal"] = json!(format!("the receipt ledger holds {why}"));
+                        cand["reliability"] = json!("the engine's own record");
+                        wiped.push(cand);
+                    }
+                    None => {
+                        cand["signal"] = json!("no stuck create in the receipt ledger: emptied by an ordinary write, likely on purpose");
+                        emptied.push(cand);
+                    }
+                },
+            }
+        }
+    }
+    let mut text = Vec::new();
+    for w in &wiped {
+        text.push(format!(
+            "WIPED {} / {} ({}): content was lost at {}; the text is in snapshot {} ({} chars).\n  signal: {}\n  read:    {}\n  restore: {}",
+            w["graph"].as_str().unwrap_or("?"),
+            w["documentId"].as_str().unwrap_or("?"),
+            w["title"].as_str().unwrap_or(""),
+            w["wipe"]["at"].as_str().unwrap_or("?"),
+            w["restoreFrom"]["snapshotId"].as_str().unwrap_or("?"),
+            w["restoreFrom"]["chars"],
+            w["signal"].as_str().unwrap_or(""),
+            w["read"].as_str().unwrap_or(""),
+            w["restore"].as_str().unwrap_or(""),
+        ));
+    }
+    for e in &emptied {
+        text.push(format!(
+            "not flagged: {} / {} is empty with content in its history, but {} (restore anyway: {})",
+            e["graph"].as_str().unwrap_or("?"),
+            e["documentId"].as_str().unwrap_or("?"),
+            e["signal"].as_str().unwrap_or(""),
+            e["restore"].as_str().unwrap_or(""),
+        ));
+    }
+    text.push(format!(
+        "{} wiped document(s) among {checked} in {} graph(s).",
+        wiped.len(),
+        graphs.len()
+    ));
+    let out = json!({"door": c.door.name, "graphs": graphs, "checked": checked,
+                     "wiped": wiped, "emptiedNotFlagged": emptied, "signals": signals});
+    Ok(Outcome {
+        code: if wiped.is_empty() { 0 } else { 1 },
+        json: out,
+        text: text.join("\n"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_read_as_utc() {
+        assert_eq!(rfc3339(0), "1970-01-01T00:00:00Z");
+        assert_eq!(rfc3339(951_782_400_000), "2000-02-29T00:00:00Z");
+        assert_eq!(rfc3339(1_795_894_461_740), "2026-11-28T19:34:21Z");
+    }
+
+    #[test]
+    fn an_empty_snapshot_is_nothing_or_the_title() {
+        assert!(is_empty_snapshot("", Some("A note")));
+        assert!(is_empty_snapshot("A note", Some("A note")));
+        assert!(is_empty_snapshot("# A note\n", Some("A note")));
+        assert!(!is_empty_snapshot("Remember the milk.", Some("A note")));
+        assert!(!is_empty_snapshot("A note", None));
+    }
+}

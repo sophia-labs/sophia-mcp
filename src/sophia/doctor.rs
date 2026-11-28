@@ -273,6 +273,18 @@ fn node_version() -> Option<String> {
 }
 
 pub async fn run(a: &DoctorArgs) -> anyhow::Result<Outcome> {
+    if a.wiped {
+        let home = a.common.resolved()?;
+        let dir = super::doors::config_dir_for_process()?;
+        let d = super::doors::resolve(a.door.as_deref(), &sophia_home::process_env, &dir)?;
+        let engine = super::Engine {
+            garden_bin: a.garden_bin.clone(),
+            local_port: None,
+            local_health_timeout: 30,
+        };
+        let c = super::doors::connect(d, &engine, &home.dir).await?;
+        return super::history::run_wiped(&c, a.graph.as_deref(), a.all_graphs).await;
+    }
     let resolved = a.common.resolved()?;
     let identity = match sophia_home::read_record(&resolved.dir) {
         Ok(Some(r)) if r.is_live() => Some(super::identity::verify(&resolved.dir, &r).await),

@@ -8,6 +8,7 @@
 //! | `doc write` | `read_document` (does it exist?), then `write_document` |
 //! | `doc append` | `insert_blocks` (no reference block: appended at the end) |
 //! | `doc rm` | `delete_document` |
+//! | `doc history`, `doc read --at`, `doc restore` | see `history.rs` |
 //!
 //! Bodies come from stdin or `--file`: text only (no NUL bytes, valid
 //! UTF-8), at most [`MAX_INPUT`] bytes. `doc read` prints the document and
@@ -177,6 +178,9 @@ pub async fn run(v: &DocVerb) -> anyhow::Result<Outcome> {
         }
         DocVerb::Read(a) => {
             let (c, t) = target(&a.graph).await?;
+            if let Some(snap) = &a.at {
+                return super::history::run_read_at(&c, &t, &a.id, snap, a.format.name()).await;
+            }
             let (content, meta) = read_all(&t, &a.id, a.format.name()).await?;
             let mut text = content.clone();
             if text.ends_with('\n') {
@@ -237,6 +241,14 @@ pub async fn run(v: &DocVerb) -> anyhow::Result<Outcome> {
                        "blocksInserted": sc["blocks_inserted"], "blockIds": sc["block_ids"]}),
                 format!("Appended {} block(s) to {}.", sc["blocks_inserted"], a.id),
             ))
+        }
+        DocVerb::History(a) => {
+            let (c, t) = target(&a.graph).await?;
+            super::history::run_history(&c, &t, &a.id, a.limit).await
+        }
+        DocVerb::Restore(a) => {
+            let (c, t) = target(&a.graph).await?;
+            super::history::run_restore(&c, &t, &a.id, &a.at, a.yes).await
         }
         DocVerb::Rm(a) => {
             if !a.yes {

@@ -20,6 +20,7 @@ mod door_cmd;
 pub mod doors;
 mod down;
 mod graph;
+mod history;
 pub mod identity;
 mod logs;
 pub mod manifest;
@@ -438,6 +439,34 @@ pub enum DocVerb {
     Append(DocAppendArgs),
     /// Delete a document (needs --yes).
     Rm(DocRmArgs),
+    /// The document's snapshots, newest first, each wipe marked.
+    History(DocHistoryArgs),
+    /// Write a snapshot's content back as a new revision (needs --yes;
+    /// without it, shows what would change and exits 2).
+    Restore(DocRestoreArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct DocHistoryArgs {
+    pub id: String,
+    /// At most this many snapshots (1 to 200).
+    #[arg(long, default_value_t = 50)]
+    pub limit: u32,
+    #[command(flatten)]
+    pub graph: GraphArgs,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct DocRestoreArgs {
+    pub id: String,
+    /// The snapshot to bring back (an id from `sophia doc history`).
+    #[arg(long, value_name = "SNAPSHOT")]
+    pub at: String,
+    /// Write it. Without --yes: show what would change, exit 2.
+    #[arg(long)]
+    pub yes: bool,
+    #[command(flatten)]
+    pub graph: GraphArgs,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -454,6 +483,9 @@ pub struct DocReadArgs {
     pub id: String,
     #[arg(long, value_enum, default_value_t = DocFormat::Markdown)]
     pub format: DocFormat,
+    /// Read this snapshot (an id from `sophia doc history`) instead of now.
+    #[arg(long, value_name = "SNAPSHOT")]
+    pub at: Option<String>,
     #[command(flatten)]
     pub graph: GraphArgs,
 }
@@ -623,6 +655,24 @@ pub struct DoctorArgs {
     /// The `gardend` binary to check for (default: beside this program, then PATH).
     #[arg(long, env = "SOPHIA_MCP_GARDEN_BIN", value_name = "PATH")]
     pub garden_bin: Option<PathBuf>,
+    /// Find documents whose newest revision removed everything while an
+    /// earlier one had content (the 0.1.4 wipe); exit 0 when there are none.
+    #[arg(long)]
+    pub wiped: bool,
+    /// With --wiped: this graph (default: SOPHIA_GRAPH, else `sophia graph use`).
+    #[arg(
+        long,
+        value_name = "GRAPH",
+        requires = "wiped",
+        conflicts_with = "all_graphs"
+    )]
+    pub graph: Option<String>,
+    /// With --wiped: every graph the door shows.
+    #[arg(long, requires = "wiped")]
+    pub all_graphs: bool,
+    /// With --wiped: the door (default: SOPHIA_DOOR, else `sophia door use`, else local).
+    #[arg(long, value_name = "NAME|URL", requires = "wiped")]
+    pub door: Option<String>,
 }
 
 /// What a verb did: its exit code, and what to print.
@@ -821,6 +871,8 @@ fn verb_json(verb: &Verb) -> bool {
         Verb::Doc(DocVerb::Write(a)) => a.graph.door.common.json,
         Verb::Doc(DocVerb::Append(a)) => a.graph.door.common.json,
         Verb::Doc(DocVerb::Rm(a)) => a.graph.door.common.json,
+        Verb::Doc(DocVerb::History(a)) => a.graph.door.common.json,
+        Verb::Doc(DocVerb::Restore(a)) => a.graph.door.common.json,
         Verb::Find(a) => a.graph.door.common.json,
         Verb::Query(a) => a.graph.door.common.json,
         Verb::Chat(a) | Verb::Ride(a) => a.door.common.json,

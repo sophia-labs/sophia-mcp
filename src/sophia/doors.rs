@@ -673,6 +673,21 @@ pub struct GraphTarget {
 }
 
 impl GraphTarget {
+    /// Every tool this graph's address offers (all pages), schemas untouched.
+    pub async fn list_tools(&self) -> anyhow::Result<Vec<Value>> {
+        let mut all = Vec::new();
+        let mut params = json!({});
+        for _ in 0..1000 {
+            let r = self.client.list_tools(params.clone()).await?;
+            all.extend(r["tools"].as_array().cloned().unwrap_or_default());
+            match r["nextCursor"].as_str() {
+                Some(c) if !c.is_empty() => params = json!({"cursor": c}),
+                _ => break,
+            }
+        }
+        Ok(all)
+    }
+
     /// Call `tool`; a result marked `isError` is an error.
     pub async fn call(&self, tool: &str, mut args: Value) -> anyhow::Result<Value> {
         if self.add_arg
