@@ -170,6 +170,15 @@ pub struct Cli {
     #[arg(long, global = true, value_name = "DIR")]
     pub profile_dir: Option<PathBuf>,
 
+    /// The MCP tool profile: `all` (every tool the backend lists, the
+    /// default), `daily` (about ten tools for the daily loop: list graphs,
+    /// orient, list/read/write/append documents, search, SPARQL) or `read`
+    /// (the read-only part of daily). Filters `tools/list` and refuses calls
+    /// outside it, for any backend.
+    #[arg(long = "tools", env = "SOPHIA_MCP_TOOLS", default_value = "all", value_name = "PROFILE",
+          value_parser = |s: &str| crate::backend::profile::Profile::parse(s).map(|p| p.name().to_string()))]
+    pub tools: String,
+
     /// Run a private engine for this client only (the pre-0.7 behaviour),
     /// stopped when this client exits. Without it, the client attaches to
     /// the engine serving the home, or starts one that stays running.

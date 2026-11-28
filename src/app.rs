@@ -74,6 +74,16 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
         anyhow::bail!("--agent-id requires --graph");
     }
 
+    let profile =
+        crate::backend::profile::Profile::parse(&cli.tools).map_err(anyhow::Error::msg)?;
+    if profile != crate::backend::profile::Profile::All {
+        tracing::info!(
+            profile = profile.name(),
+            "MCP tool profile: tools/list filtered, other tools refused"
+        );
+    }
+    backend = crate::backend::profile::ProfileBackend::wrap(backend, profile);
+
     tracing::info!("sophia-mcp proxy ready; serving MCP over stdio");
     let served = serve_until_shutdown(backend.clone()).await;
     // Runs on every way out of the session: stdin closed, SIGINT, SIGTERM,
@@ -112,11 +122,22 @@ pub async fn run_update(check_only: bool) -> anyhow::Result<()> {
         update::UpdateOutcome::Available { latest } => {
             println!("{}", update::notice(&latest, current));
         }
-        update::UpdateOutcome::Installed { latest, path } => {
-            println!(
-                "sophia-mcp updated {current} -> {latest} at {} (restart MCP clients to pick it up)",
-                path.display()
-            );
+        update::UpdateOutcome::Installed {
+            latest,
+            replaced,
+            skipped,
+        } => {
+            for r in &replaced {
+                println!(
+                    "{} updated {current} -> {latest} at {}",
+                    r.name,
+                    r.path.display()
+                );
+            }
+            for s in &skipped {
+                println!("not updated: {s}");
+            }
+            println!("(restart MCP clients to pick it up)");
         }
     }
     Ok(())

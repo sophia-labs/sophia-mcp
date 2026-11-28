@@ -32,6 +32,7 @@ mod travel;
 mod trig;
 mod uninstall;
 mod up;
+mod vehicle;
 
 /// Your Sophia, from the command line.
 #[derive(Debug, Parser)]
@@ -93,6 +94,11 @@ pub enum Verb {
     Find(FindArgs),
     /// Run SPARQL against a graph, passed through as given.
     Query(QueryArgs),
+    /// Chat with the graph through the `vehicle` client (`vehicle room`, or
+    /// any vehicle verb: `sophia chat sessions --json`).
+    Chat(VehicleArgs),
+    /// The JSONL ride for agents through `vehicle ride`.
+    Ride(VehicleArgs),
     /// The verbs, from the built-in manifest (`--json`: sophia.commands/1).
     Commands(Common),
     /// Write a SKILL.md for agents, generated from the manifest.
@@ -134,7 +140,7 @@ pub enum TokenVerb {
     /// Mint a token (shown once; the home keeps only its hash).
     New(TokenNewArgs),
     /// List the home's tokens (never their secrets).
-    Ls(TokenCommon),
+    Ls(TokenLsArgs),
     /// Revoke a token by id (or the first characters `ls` shows).
     Revoke(TokenRevokeArgs),
 }
@@ -166,8 +172,27 @@ pub struct TokenNewArgs {
     #[arg(long, value_enum, default_value_t = Role::Viewer)]
     pub role: Role,
     /// Days until it expires (1 to 365; the engine's default is 30).
-    #[arg(long)]
+    #[arg(long, conflicts_with = "expires")]
     pub days: Option<u32>,
+    /// How long until it expires: 90s, 10m, 12h or 30d (1 second to 365 days).
+    #[arg(long, value_name = "DURATION")]
+    pub expires: Option<String>,
+    /// Limit the token to this graph (repeat, or a comma list): any other
+    /// graph is refused, and graph lists show only these.
+    #[arg(long = "graph", value_name = "ID", value_delimiter = ',')]
+    pub graphs: Vec<String>,
+    /// Mint through a door's `/me/api-keys` instead of the local home.
+    #[arg(long, value_name = "NAME|URL")]
+    pub door: Option<String>,
+    #[command(flatten)]
+    pub token: TokenCommon,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct TokenLsArgs {
+    /// List a door's keys through `/me/api-keys` instead of the local home's.
+    #[arg(long, value_name = "NAME|URL")]
+    pub door: Option<String>,
     #[command(flatten)]
     pub token: TokenCommon,
 }
@@ -175,6 +200,9 @@ pub struct TokenNewArgs {
 #[derive(Debug, Clone, Args)]
 pub struct TokenRevokeArgs {
     pub id: String,
+    /// Revoke through a door's `/me/api-keys` instead of the local home.
+    #[arg(long, value_name = "NAME|URL")]
+    pub door: Option<String>,
     #[command(flatten)]
     pub token: TokenCommon,
 }
@@ -191,6 +219,26 @@ pub struct ConnectArgs {
     /// Print the configuration (it holds the token) and write nothing.
     #[arg(long)]
     pub print: bool,
+    /// Also write the generated skill, so an agent uses the CLI:
+    /// ./.claude/skills/sophia/SKILL.md (with --user: ~/.claude/skills/...).
+    #[arg(long)]
+    pub skill: bool,
+    /// With --skill: the user's skills directory instead of the project's.
+    #[arg(long, requires = "skill")]
+    pub user: bool,
+    /// With --skill: the skills directory to use (default: ./.claude/skills,
+    /// or ~/.claude/skills with --user).
+    #[arg(long, value_name = "DIR", requires = "skill")]
+    pub skill_dir: Option<PathBuf>,
+    /// The MCP tool profile for the server entry: all, daily or read
+    /// (with --remove, the value may be left out).
+    #[arg(long, value_name = "PROFILE", num_args = 0..=1, default_missing_value = "all",
+          value_parser = |s: &str| crate::backend::profile::Profile::parse(s).map(|p| p.name().to_string()))]
+    pub tools: Option<String>,
+    /// Undo: with --skill, remove the skill; with --tools, drop the profile
+    /// from the entry; with neither, remove the entry and revoke its token.
+    #[arg(long, conflicts_with = "print")]
+    pub remove: bool,
     #[command(flatten)]
     pub token: TokenCommon,
 }
@@ -326,6 +374,23 @@ pub enum GraphVerb {
     Use(GraphUseArgs),
     /// Create a graph from a file: v0, the engine's own import routes.
     Import(GraphImportArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct VehicleArgs {
+    /// The graph to bind (default: SOPHIA_GRAPH, else `sophia graph use`).
+    #[arg(long, value_name = "GRAPH")]
+    pub graph: Option<String>,
+    #[command(flatten)]
+    pub door: DoorArgs,
+    /// Passed to vehicle as they are: a vehicle verb and its flags. sophia's
+    /// own flags (--door, --graph, ...) go before the vehicle verb.
+    #[arg(
+        trailing_var_arg = true,
+        allow_hyphen_values = true,
+        value_name = "VEHICLE ARGS"
+    )]
+    pub args: Vec<String>,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -653,6 +718,8 @@ pub async fn main() -> i32 {
                 }
             }
         }
+        Verb::Chat(a) if !a.door.common.json => dispatch_vehicle(&a, false).await,
+        Verb::Ride(a) if !a.door.common.json => dispatch_vehicle(&a, true).await,
         verb => {
             crate::app::init_tracing("warn");
             let json = verb_json(&verb);
@@ -677,6 +744,17 @@ pub async fn main() -> i32 {
                 eprintln!("{}", outcome.text);
             }
             outcome.code
+        }
+    }
+}
+
+async fn dispatch_vehicle(a: &VehicleArgs, ride: bool) -> i32 {
+    crate::app::init_tracing("warn");
+    match vehicle::run(a, ride).await {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("sophia: {e:#}");
+            exit_code_for(&e)
         }
     }
 }
@@ -722,7 +800,7 @@ fn verb_json(verb: &Verb) -> bool {
         Verb::Up(v) => v.common.json,
         Verb::Doctor(a) => a.common.json,
         Verb::Token(TokenVerb::New(a)) => a.token.common.json,
-        Verb::Token(TokenVerb::Ls(a)) => a.common.json,
+        Verb::Token(TokenVerb::Ls(a)) => a.token.common.json,
         Verb::Token(TokenVerb::Revoke(a)) => a.token.common.json,
         Verb::Connect(a) => a.token.common.json,
         Verb::Open(v) => v.common.json,
@@ -745,6 +823,7 @@ fn verb_json(verb: &Verb) -> bool {
         Verb::Doc(DocVerb::Rm(a)) => a.graph.door.common.json,
         Verb::Find(a) => a.graph.door.common.json,
         Verb::Query(a) => a.graph.door.common.json,
+        Verb::Chat(a) | Verb::Ride(a) => a.door.common.json,
         Verb::Graph(GraphVerb::Import(a)) => a.door.common.json,
         Verb::Call(a) => a.door.common.json,
         Verb::Commands(c) => c.json,
@@ -771,7 +850,7 @@ async fn run_verb(verb: Verb) -> anyhow::Result<Outcome> {
         Verb::Status(c) => status::run(&c).await,
         Verb::Call(a) => call::run(&a).await,
         Verb::Doctor(a) => doctor::run(&a).await,
-        Verb::Token(t) => token::run(&t),
+        Verb::Token(t) => token::run(&t).await,
         Verb::Connect(a) => connect::run(&a),
         Verb::Open(v) => open::run(&v).await,
         Verb::Logs(a) => logs::run(&a),
@@ -783,6 +862,11 @@ async fn run_verb(verb: Verb) -> anyhow::Result<Outcome> {
         Verb::Doc(d) => docs::run(&d).await,
         Verb::Find(a) => search::find(&a).await,
         Verb::Query(a) => search::query(&a).await,
+        Verb::Chat(_) | Verb::Ride(_) => Err(Coded::new(
+            2,
+            "put --json after the vehicle verb (`sophia chat sessions --json`); it is vehicle's flag",
+        )
+        .into()),
         Verb::Graph(GraphVerb::Import(a)) => travel::import(&a).await,
         Verb::Graph(g) => graph::run(&g).await,
         Verb::Commands(_) => {

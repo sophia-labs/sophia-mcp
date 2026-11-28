@@ -5,6 +5,9 @@
 //! `/mcp`. `new` uses the control plane's `create_graph` when it offers one;
 //! when it does not, `local` falls back to the engine's own `create_graph`
 //! tool and any other door answers exit 3, "not offered by this door".
+//! A token without `graphs.write` is refused by the control plane (-32003):
+//! exit 4. `info` uses the control plane's `graph_info` when it offers one,
+//! else the graph's row from `list_graphs`.
 
 use serde_json::{json, Value};
 
@@ -26,6 +29,43 @@ fn door_json(c: &Connected) -> Value {
         "grammar": c.grammar(),
         "owner": c.owner,
     })
+}
+
+/// The control plane's `graph_info`, shaped like a `list_graphs` row (plus
+/// what the engine adds). "No such graph" (-32004 here) is an ordinary
+/// failure, exit 1, as it is without `graph_info`; a refusal stays typed.
+async fn graph_info(c: &Connected, id: &str) -> anyhow::Result<Value> {
+    let args = json!({"name": "graph_info", "arguments": {"graph_id": id}});
+    let r = match c.control()?.call_tool(args).await {
+        Ok(r) => r,
+        Err(e) => {
+            let missing = e
+                .chain()
+                .filter_map(|x| x.downcast_ref::<crate::backend::UpstreamError>())
+                .any(|u| u.rpc_code == Some(-32004));
+            if missing {
+                anyhow::bail!("the door {} shows no graph {id:?} ({e})", c.door.name);
+            }
+            return Err(e);
+        }
+    };
+    if r["isError"] == json!(true) {
+        anyhow::bail!("graph_info failed: {r}");
+    }
+    let mut g = r["structuredContent"].clone();
+    if !g.is_object() {
+        g = r["content"][0]["text"]
+            .as_str()
+            .and_then(|t| serde_json::from_str(t).ok())
+            .unwrap_or(Value::Null);
+    }
+    if !g.is_object() {
+        anyhow::bail!("graph_info returned no graph: {r}");
+    }
+    if g.get("state").is_none() {
+        g["state"] = g.get("lifecycleState").cloned().unwrap_or(Value::Null);
+    }
+    Ok(g)
 }
 
 pub async fn run(v: &GraphVerb) -> anyhow::Result<Outcome> {
@@ -55,12 +95,19 @@ pub async fn run(v: &GraphVerb) -> anyhow::Result<Outcome> {
         }
         GraphVerb::Info(a) => {
             let c = reach(&a.door).await?;
-            let graphs = c.list_graphs().await?;
-            let Some(g) = graphs.into_iter().find(|g| g["graphId"] == json!(a.id)) else {
-                anyhow::bail!("the door {} shows no graph {:?}", c.door.name, a.id);
-            };
+            let (g, via) =
+                if c.grammar() && c.control_tools().await?.iter().any(|t| t == "graph_info") {
+                    (graph_info(&c, &a.id).await?, "control plane graph_info")
+                } else {
+                    let graphs = c.list_graphs().await?;
+                    let Some(g) = graphs.into_iter().find(|g| g["graphId"] == json!(a.id)) else {
+                        anyhow::bail!("the door {} shows no graph {:?}", c.door.name, a.id);
+                    };
+                    (g, "list_graphs")
+                };
             let mut out = door_json(&c);
             out["graph"] = g.clone();
+            out["via"] = json!(via);
             if c.grammar() {
                 out["address"] = json!(c.graph_url(&a.id)?);
             }
@@ -117,7 +164,10 @@ pub async fn run(v: &GraphVerb) -> anyhow::Result<Outcome> {
             let mut out = door_json(&c);
             let via = if c.grammar() && c.control_tools().await?.iter().any(|t| t == "create_graph")
             {
-                c.control()?.call_tool(args).await?;
+                let r = c.control()?.call_tool(args).await?;
+                if r["isError"] == json!(true) {
+                    anyhow::bail!("create_graph failed: {r}");
+                }
                 "control plane"
             } else if c.local || !c.grammar() {
                 // The engine's own tool: `local` (whatever it speaks), and a

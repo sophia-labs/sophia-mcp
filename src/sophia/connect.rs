@@ -47,6 +47,7 @@ pub fn server_entry(
     token: &str,
     token_id: &str,
     garden_bin: Option<&Path>,
+    tools: Option<&str>,
 ) -> Value {
     let mut env = Map::new();
     env.insert("SOPHIA_HOME".into(), json!(home.display().to_string()));
@@ -58,7 +59,132 @@ pub fn server_entry(
             json!(bin.display().to_string()),
         );
     }
-    json!({"command": command, "args": ["mcp"], "env": env})
+    json!({"command": command, "args": mcp_args(tools), "env": env})
+}
+
+/// `["mcp"]`, or `["mcp", "--tools", p]` for a profile other than all.
+pub fn mcp_args(tools: Option<&str>) -> Value {
+    match tools.filter(|t| *t != "all") {
+        Some(p) => json!(["mcp", "--tools", p]),
+        None => json!(["mcp"]),
+    }
+}
+
+/// Where `--skill` writes: `--skill-dir`, else `~/.claude/skills` (`--user`;
+/// `$CLAUDE_CONFIG_DIR/skills` when that is set), else `./.claude/skills`;
+/// then `sophia/SKILL.md`. These are Claude Code's project and personal
+/// skill folders.
+pub fn skill_path(a: &ConnectArgs) -> anyhow::Result<PathBuf> {
+    let dir = match (&a.skill_dir, a.user) {
+        (Some(d), _) => d.clone(),
+        (None, true) => match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()) {
+            Some(c) => PathBuf::from(c).join("skills"),
+            None => sophia_home::home_dir_from(std::env::consts::OS, &sophia_home::process_env)
+                .ok_or_else(|| anyhow!("HOME is not set"))?
+                .join(".claude")
+                .join("skills"),
+        },
+        (None, false) => std::env::current_dir()?.join(".claude").join("skills"),
+    };
+    Ok(dir.join("sophia").join("SKILL.md"))
+}
+
+/// Is this file a skill sophia wrote?
+fn is_our_skill(text: &str) -> bool {
+    text.starts_with("---\nname: sophia\n")
+}
+
+fn read_mcp_json(path: &Path) -> anyhow::Result<Option<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(t) => Ok(Some(t)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
+/// `connect claude --remove ...`: undo what the named flags set.
+fn remove(a: &ConnectArgs) -> anyhow::Result<Outcome> {
+    let mut out = json!({"removed": []});
+    let mut text = Vec::new();
+    let mut removed = Vec::new();
+    if a.skill {
+        let p = skill_path(a)?;
+        match std::fs::read_to_string(&p) {
+            Ok(t) if is_our_skill(&t) => {
+                std::fs::remove_file(&p)?;
+                if let Some(dir) = p.parent() {
+                    let _ = std::fs::remove_dir(dir);
+                }
+                text.push(format!("Removed the skill {}.", p.display()));
+                removed.push(json!({"skill": p.display().to_string()}));
+            }
+            Ok(_) => bail!("{} is not a skill sophia wrote; left alone", p.display()),
+            Err(_) => text.push(format!("No skill at {}.", p.display())),
+        }
+    }
+    let path = std::env::current_dir()?.join(".mcp.json");
+    if a.tools.is_some() || !a.skill {
+        let Some(existing) = read_mcp_json(&path)? else {
+            text.push(format!("No {} here.", path.display()));
+            out["removed"] = json!(removed);
+            return Ok(Outcome::ok(out, text.join("\n")));
+        };
+        let mut doc: Value = serde_json::from_str(&existing)
+            .context(".mcp.json is not valid JSON; nothing was changed")?;
+        let entry = doc["mcpServers"].get(SERVER_NAME).cloned();
+        match entry {
+            None => text.push(format!("No `{SERVER_NAME}` entry in {}.", path.display())),
+            Some(old) if a.tools.is_some() => {
+                doc["mcpServers"][SERVER_NAME]["args"] = mcp_args(None);
+                write_owner_only(&path, &(serde_json::to_string_pretty(&doc)? + "\n"))?;
+                text.push(format!(
+                    "The `{SERVER_NAME}` entry serves every tool again (args: [\"mcp\"])."
+                ));
+                removed.push(json!({"tools": old["args"]}));
+            }
+            Some(old) => {
+                let revoked = revoke_replaced(&old, "", a.token.garden_bin.as_deref())
+                    .ok()
+                    .flatten();
+                if let Some(obj) = doc["mcpServers"].as_object_mut() {
+                    obj.remove(SERVER_NAME);
+                }
+                write_owner_only(&path, &(serde_json::to_string_pretty(&doc)? + "\n"))?;
+                text.push(format!(
+                    "Removed the `{SERVER_NAME}` entry from {}{}.",
+                    path.display(),
+                    revoked
+                        .as_ref()
+                        .map(|id| format!(" and revoked its token {id}"))
+                        .unwrap_or_default()
+                ));
+                removed.push(json!({"entry": path.display().to_string(), "revokedToken": revoked}));
+            }
+        }
+    }
+    out["removed"] = json!(removed);
+    Ok(Outcome::ok(out, text.join("\n")))
+}
+
+/// Write the skill; `Ok(false)` when the same text was already there.
+fn write_skill(p: &Path) -> anyhow::Result<bool> {
+    let md = super::manifest::skill_md();
+    if std::fs::read_to_string(p).is_ok_and(|t| t == md) {
+        return Ok(false);
+    }
+    if let Ok(t) = std::fs::read_to_string(p) {
+        if !is_our_skill(&t) {
+            bail!(
+                "{} exists and is not a skill sophia wrote; left alone",
+                p.display()
+            );
+        }
+    }
+    if let Some(dir) = p.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(p, md)?;
+    Ok(true)
 }
 
 /// Put `entry` under `mcpServers.sophia` in `existing` (a `.mcp.json`),
@@ -105,6 +231,9 @@ pub fn run(a: &ConnectArgs) -> anyhow::Result<Outcome> {
     if harness != "claude" && !a.print {
         bail!("`sophia connect` writes configuration only for `claude` today; use `sophia connect {harness} --print` and paste it where {harness} reads MCP servers");
     }
+    if a.remove {
+        return remove(a);
+    }
     let path: PathBuf = std::env::current_dir()?.join(".mcp.json");
     let existing = if a.print {
         None
@@ -118,7 +247,11 @@ pub fn run(a: &ConnectArgs) -> anyhow::Result<Outcome> {
     // Check the file can be kept before minting a token for it.
     merge(existing.as_deref(), Value::Null)?;
     let label = format!("connect {harness}");
-    let (home, secret, view) = mint(&a.token, &label, a.role, a.days)?;
+    let limits = super::token::Limits {
+        days: a.days,
+        ..Default::default()
+    };
+    let (home, secret, view) = mint(&a.token, &label, a.role, &limits)?;
     let token_id = view["tokenId"].as_str().unwrap_or_default().to_string();
     let entry = server_entry(
         &command(),
@@ -126,12 +259,19 @@ pub fn run(a: &ConnectArgs) -> anyhow::Result<Outcome> {
         &secret,
         &token_id,
         a.token.garden_bin.as_deref(),
+        a.tools.as_deref(),
     );
     let mut out = home_json(&home);
     out["tokenId"] = view["tokenId"].clone();
     out["role"] = json!(a.role.name());
     out["grant"] = json!(a.role.grant());
     out["server"] = json!(SERVER_NAME);
+    out["tools"] = json!(a.tools.as_deref().unwrap_or("all"));
+    if a.skill && !a.print {
+        let p = skill_path(a)?;
+        let wrote = write_skill(&p)?;
+        out["skill"] = json!({"path": p.display().to_string(), "written": wrote});
+    }
     let config = json!({"mcpServers": {SERVER_NAME: entry.clone()}});
 
     if a.print {
@@ -192,6 +332,22 @@ pub fn run(a: &ConnectArgs) -> anyhow::Result<Outcome> {
             out["gitignore"] = Value::Null;
             text.push("The file holds that token: keep it out of version control.".into());
         }
+    }
+    if let Some(tools) = a.tools.as_deref().filter(|t| *t != "all") {
+        text.push(format!(
+            "The server serves the MCP tool profile {tools:?} (`--tools all` for every tool)."
+        ));
+    }
+    if let Some(sk) = out.get("skill").cloned() {
+        text.push(format!(
+            "{} the skill {}.",
+            if sk["written"] == json!(true) {
+                "Wrote"
+            } else {
+                "Unchanged:"
+            },
+            sk["path"].as_str().unwrap_or("")
+        ));
     }
     text.push(format!("Revoke it with `sophia token revoke {token_id}`."));
     Ok(Outcome::ok(out, text.join("\n  ")))
@@ -279,7 +435,11 @@ mod tests {
 
     #[test]
     fn the_entry_is_sophia_mcp_with_home_and_token_in_env() {
-        let e = server_entry("sophia", Path::new("/h"), "tok", "id1", None);
+        let e = server_entry("sophia", Path::new("/h"), "tok", "id1", None, None);
+        assert_eq!(
+            server_entry("sophia", Path::new("/h"), "t", "i", None, Some("daily"))["args"],
+            json!(["mcp", "--tools", "daily"])
+        );
         assert_eq!(
             e,
             json!({"command": "sophia", "args": ["mcp"],
