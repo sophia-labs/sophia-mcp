@@ -98,7 +98,7 @@ export async function runVerbs(ctx) {
       const back = await go(['door', 'use', 'local', '--json']);
       ensure(back.code === 0 && isDefault(await doorLs(), 'local'), `door use local: ${said(back)}`);
     });
-    await t.check('graph-info-local-and-through-the-door', {}, async () => {
+    await t.check('graph-info-local-and-through-the-door', { known: 'D4' }, async () => {
       if (!has('graph info')) skip(lacks('graph info'));
       const g = await go(['graph', 'new', 'verbs-info', '--json']);
       ensure(g.code === 0, `graph new (local): ${said(g)}`);

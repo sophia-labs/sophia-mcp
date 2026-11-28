@@ -10,7 +10,8 @@ name: conformance
 #    regression and fails the job, as does any harness error or unlabelled red.
 # 2. "released engine, known reds allowed": the newest prebuilt engine on the
 #    gardend `main-latest` prerelease (it predates the door), where every
-#    labelled red passes. It shows what a person with that engine gets.
+#    labelled red passes. It shows what a person with that engine gets. The
+#    commands suite is left out here: its proofs are judged on the built engine.
 #
 # The JSON lines of each run are kept as artifacts either way.
 
@@ -205,6 +206,7 @@ jobs:
             --mcp target/debug/sophia-mcp \
             --sophia target/debug/sophia \
             --json "$RUNNER_TEMP/conformance-released.jsonl" \
+            --only home,engine,door,cli,ride,web,fresh,travel,verbs \
             --verbose \
             --allow-known-red
 
