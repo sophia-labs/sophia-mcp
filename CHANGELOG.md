@@ -62,6 +62,14 @@
   `/mcp`. New exit codes: 3 not offered by this door, 4 refused by a role or
   a binding.
 - `sophia call ... | head` no longer panics on a closed pipe.
+- **`sophia commands [--json]`** and **`sophia skill [--out <dir>]`**, from
+  one built-in manifest that also supplies `--help`.
+- Exit codes 3 and 4 come from a typed `UpstreamError` (HTTP status and
+  JSON-RPC code) carried up from the remote layer, never from message text.
+- `sophia mcp --backend <door> --graph <g>` takes the owner from the door's
+  `/me/capabilities` when none is given or stored.
+- `uninstall` also removes the update-check cache and the doors config and
+  stored tokens.
 - The resolver, the record reader and the liveness test live in a small new
   crate in this repository, `sophia-home` (serde and serde_json only). The
   record reader also reads `engineVersion`, `storageFormat` and

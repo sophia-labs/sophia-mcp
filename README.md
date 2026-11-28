@@ -64,6 +64,8 @@ sophia door add work https://sophia.example.com   # a door: a name for an addres
 sophia login work < token.txt                     # its token (stdin or --token-file)
 sophia graph ls --door work ; sophia graph new notes --title Notes
 sophia call read_document --door work --graph notes '{"document_id":"d1"}'
+sophia commands --json        # every verb: the sophia.commands/1 manifest
+sophia skill --out ./skills/sophia   # a SKILL.md for agents, from that manifest
 sophia home        # which home, and why
 sophia mcp         # serve MCP over stdio for an agent
 ```
@@ -86,6 +88,14 @@ never print a key.
 (a mismatch is refused), and installs it with its `ui/` and `services/` under
 `~/.local/share/sophia-cli/engines/<version>/` (macOS: `~/Library/Application
 Support/sophia-cli/engines`), outside every home. Later runs use it.
+
+**The commands manifest.** One list inside the binary describes every verb
+(path, summary, hosts, `--json`, exit codes, the conformance checks that
+prove it, an example). `--help` lines come from it (a verb no check
+exercises says `(unproven)`), `sophia commands --json` prints it as
+`sophia.commands/1`, and `sophia skill` writes an agent skill from it. A test
+fails if clap's verbs and the manifest disagree, or if a proof id names a
+check that does not exist in `conformance/`.
 
 **Doors.** A door is one address `sophia` talks to. `local` always exists
 and means this home's engine (attach or start); `sophia door add|ls|use|rm`

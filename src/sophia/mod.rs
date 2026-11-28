@@ -21,6 +21,7 @@ mod down;
 mod graph;
 pub mod identity;
 mod logs;
+pub mod manifest;
 mod open;
 mod status;
 mod takehome;
@@ -81,6 +82,19 @@ pub enum Verb {
     /// Graphs, through a door.
     #[command(subcommand)]
     Graph(GraphVerb),
+    /// The verbs, from the built-in manifest (`--json`: sophia.commands/1).
+    Commands(Common),
+    /// Write a SKILL.md for agents, generated from the manifest.
+    Skill(SkillArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct SkillArgs {
+    /// Write `<dir>/SKILL.md` (default: print it on stdout).
+    #[arg(long, value_name = "DIR")]
+    pub out: Option<PathBuf>,
+    #[command(flatten)]
+    pub common: Common,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -450,7 +464,7 @@ pub fn record_json(r: &sophia_home::Record) -> Value {
 
 /// Run `sophia` with the real command line; returns the exit code.
 pub async fn main() -> i32 {
-    let matches = match SophiaCli::command().try_get_matches() {
+    let matches = match manifest::apply(SophiaCli::command()).try_get_matches() {
         Ok(m) => m,
         // --help / --version print and exit 0; usage errors exit 2.
         Err(e) => e.exit(),
@@ -559,6 +573,8 @@ fn verb_json(verb: &Verb) -> bool {
         Verb::Graph(GraphVerb::Info(a)) => a.door.common.json,
         Verb::Graph(GraphVerb::New(a)) => a.door.common.json,
         Verb::Call(a) => a.door.common.json,
+        Verb::Commands(c) => c.json,
+        Verb::Skill(a) => a.common.json,
     }
 }
 
@@ -590,6 +606,45 @@ async fn run_verb(verb: Verb) -> anyhow::Result<Outcome> {
         Verb::Login(a) => door_cmd::login(&a),
         Verb::Logout(a) => door_cmd::logout(&a),
         Verb::Graph(g) => graph::run(&g).await,
+        Verb::Commands(_) => {
+            let m = manifest::manifest();
+            let unproven = manifest::COMMANDS
+                .iter()
+                .filter(|c| c.proofs.is_empty())
+                .count();
+            let mut text = manifest::COMMANDS
+                .iter()
+                .map(|c| {
+                    format!(
+                        "{:<16} {:<11} {}",
+                        c.path.join(" "),
+                        c.hosts.join(","),
+                        manifest::help_line(c)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            text.push_str(&format!(
+                "\n{} verbs, {unproven} unproven.",
+                manifest::COMMANDS.len()
+            ));
+            Ok(Outcome::ok(m, text))
+        }
+        Verb::Skill(a) => {
+            let md = manifest::skill_md();
+            match &a.out {
+                None => Ok(Outcome::ok(json!({"skill": md}), md.trim_end().to_string())),
+                Some(dir) => {
+                    std::fs::create_dir_all(dir)?;
+                    let path = dir.join("SKILL.md");
+                    std::fs::write(&path, &md)?;
+                    Ok(Outcome::ok(
+                        json!({"written": path.display().to_string(), "lines": md.lines().count()}),
+                        format!("Wrote {} ({} lines).", path.display(), md.lines().count()),
+                    ))
+                }
+            }
+        }
     }
 }
 
