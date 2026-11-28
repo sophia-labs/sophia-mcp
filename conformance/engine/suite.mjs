@@ -84,9 +84,12 @@ export async function runEngine(ctx) {
       return `engineVersion ${rec.engineVersion}, storageFormat ${rec.storageFormat}` + (rec.engineCommit ? `, engineCommit ${rec.engineCommit}` : ', no engineCommit');
     });
     const t0 = Date.now();
-    if (alive(c.pid)) c.child.kill('SIGTERM');
+    // A cell that already exited on its own was not stopped cleanly: say so, with its exit and last stderr line.
+    const before = c.child.exitCode !== null || c.child.signalCode !== null ? { code: c.child.exitCode, signal: c.child.signalCode } : null;
+    if (!before && alive(c.pid)) c.child.kill('SIGTERM');
     const gone = await waitGone(c.pid, 15000);
     await t.check('sigterm-removes-record', { known: 'engine-round-1', ms: Date.now() - t0 }, () => {
+      if (before) fail(`the cell exited on its own (${JSON.stringify(before)}) before it could be sent SIGTERM; its last stderr line: ${c.stderr().trim().split('\n').slice(-1)[0]?.slice(0, 200)}`);
       ensure(gone, 'the cell did not exit within 15 s of SIGTERM');
       const old = /ignoring argument "cell"/.test(c.stderr()) ? `${PREDATES} ` : '';
       ensure(!fs.existsSync(c.record), `${old}loopback.json is still there after a clean stop (SIGTERM)`);
