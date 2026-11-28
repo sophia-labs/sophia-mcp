@@ -194,6 +194,7 @@ export async function runTravel(ctx) {
       if (!h) return undefined;
       const tc = (name, args) => callTool(h.mcp, name, { graphId: GRAPH, ...args }, { token: h.key }).then((r) => r.payload);
       const ws = await tc('get_workspace', { depth: 3 });
+      const graphCreatedAt = ((await callTool(h.mcp, 'list_graphs', {}, { token: h.key })).payload?.graphs || []).find((g) => g.graph_id === GRAPH)?.created_at;
       const folders = ws?.folders || [];
       const docs = ws?.documents || [];
       const trips = folders.find((f) => (f.name ?? f.title) === 'Trips');
@@ -209,7 +210,7 @@ export async function runTravel(ctx) {
         snapshots: hist?.snapshotCount ?? hist?.snapshot_count ?? 0, revision: doc?.revision,
         restorePoints: (rps?.restorePoints || []).length,
         artifact: arts.some((x) => /itinerary/.test(JSON.stringify(x))), artifacts: arts.length,
-        createdAt: a?.created_at ?? a?.createdAt,
+        createdAt: a?.created_at ?? a?.createdAt, graphCreatedAt,
         blockIds: [...xml.matchAll(/data-block-id="([^"]+)"/g)].map((m) => m[1]), heading: /<heading/.test(xml), bold: /<(strong|bold)|"bold"|marks?="[^"]*bold/.test(xml),
       };
     };
@@ -265,11 +266,49 @@ export async function runTravel(ctx) {
     const bk = path.join(root, 'out', 'travel.tar.gz');
     const tree = (d) => { const out = []; const walk = (x) => { for (const e of fs.readdirSync(x, { withFileTypes: true })) { const p = path.join(x, e.name); out.push(path.relative(d, p)); if (e.isDirectory()) walk(p); } }; if (fs.existsSync(d)) walk(d); return out.sort().join('\n'); };
     if (archiveJob) await archiveJob; // the archive job runs on A: let it end before A stops
-    await t.check('backup-while-the-engine-runs-exits-1-and-leaves-no-file', {}, async () => {
+    // While the engine runs: an engine with backup_graph makes the copy at one point in time; an older one is
+    // refused with "upgrade". Either way nothing is left beside --out but the archive.
+    const runDir = path.join(root, 'out-running'); fs.mkdirSync(runDir, { recursive: true });
+    const bkRun = path.join(runDir, 'travel-running.tar.gz');
+    // As the CLI decides: does the control plane list backup_graph?
+    const tl = await fetch(`${A.base}/control/mcp`, { method: 'POST', headers: { authorization: `Bearer ${A.key}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }) }).then((r) => r.text()).catch(() => '');
+    const offers = /"backup_graph"/.test(tl);
+    const noRunning = !offers && 'this engine has no backup_graph (it predates d74cc39): see backup-on-an-engine-without-backup-graph-says-upgrade';
+    let bjr, writes = [], busyAfter;
+    if (!noBackup && offers) {
+      await callTool(A.mcp, 'write_document', { graphId: GRAPH, documentId: 'busy', title: 'busy', content: 'busy before', format: 'markdown' }, { token: A.key });
+      let writing = true, k = 0;
+      const writer = (async () => { while (writing) { const v = `during ${k++}`; const w = await callTool(A.mcp, 'write_document', { graphId: GRAPH, documentId: 'busy', title: 'busy', content: v, format: 'markdown' }, { token: A.key }); writes.push({ v, ok: w.ok }); } })();
+      await sleep(100);
+      const r = await A.go(['graph', 'backup', GRAPH, '--out', bkRun, '--json']);
+      await sleep(100);
+      writing = false; await writer;
+      bjr = { r, j: parse(r.stdout) };
+      busyAfter = String((await callTool(A.mcp, 'read_document', { graphId: GRAPH, documentId: 'busy', format: 'markdown' }, { token: A.key })).payload?.content ?? '');
+    }
+    await t.check('backup-on-an-engine-without-backup-graph-says-upgrade', {}, async () => {
       if (noBackup) skip(noBackup);
-      const r = await A.go(['graph', 'backup', GRAPH, '--out', bk, '--json']);
-      ensure(r.code === 1 && !fs.existsSync(bk), `backup with the engine up: ${said(r)}; file left: ${fs.existsSync(bk)}`);
-      return said(r);
+      if (offers) skip('this engine offers backup_graph: see backup-while-running-uses-the-engine-copy');
+      const r = await A.go(['graph', 'backup', GRAPH, '--out', bkRun, '--json']);
+      const left = fs.readdirSync(runDir);
+      ensure(r.code === 1 && /upgrade/.test(r.stdout + r.stderr), `backup with an old engine up: ${said(r)}`);
+      ensure(!left.length, `left beside --out: ${left.join(', ')}`);
+      return `exit 1, says to stop or upgrade; nothing left beside --out`;
+    });
+    await t.check('backup-while-running-uses-the-engine-copy', { known: 'backup-graph-absent' }, async () => {
+      if (noBackup) skip(noBackup);
+      if (!offers) fail(noRunning);
+      ensure(bjr.r.code === 0 && fs.existsSync(bkRun), `backup with the engine running: ${said(bjr.r)}`);
+      ensure(/backup_graph/.test(JSON.stringify(bjr.j?.via ?? '')), `.via is ${JSON.stringify(bjr.j?.via)}`);
+      ensure(bjr.j?.sha256 === sha256(bkRun), `.sha256 ${bjr.j?.sha256}, the file is ${sha256(bkRun)}`);
+      return `exit 0; via ${bjr.j.via.copy}; sha256 matches`;
+    });
+    await t.check('backup-leaves-no-temporary-copy', { known: 'backup-graph-absent' }, async () => {
+      if (noBackup) skip(noBackup);
+      if (!offers) fail(noRunning);
+      const left = fs.readdirSync(runDir).filter((f) => f !== path.basename(bkRun));
+      ensure(!left.length, `beside --out after the backup: ${left.join(', ')}`);
+      return 'only the archive is beside --out';
     });
     let bj;
     await t.check('backup-after-down-matches-its-printed-sha256', {}, async () => {
@@ -318,10 +357,13 @@ export async function runTravel(ctx) {
       const r = await C.go(['graph', 'restore', bk, '--json']);
       ensure(r.code === 1 && tree(cHome) === pre, `a second restore: ${said(r)}; home changed: ${tree(cHome) !== pre}`);
     });
-    await t.check('restore-as-another-id-exits-3', {}, async () => {
+    await t.check('restore-as-with-the-archive-id-taken-refuses-and-changes-nothing', {}, async () => {
       if (noBackup) skip(noBackup);
-      const r = await (C || A).go(['graph', 'restore', bk, '--as', 'travel-copy', '--json']);
-      ensure(r.code === 3, `graph restore --as: ${said(r)}`);
+      ensure(C, 'cannot judge: no first restore');
+      const pre = tree(cHome);
+      const r = await C.go(['graph', 'restore', bk, '--as', 'travel-copy', '--json']);
+      ensure(r.code === 3 && tree(cHome) === pre, `restore --as while ${GRAPH} is taken here: ${said(r)}; home changed: ${tree(cHome) !== pre}`);
+      return said(r);
     });
     // Damaged archives, into a home of their own: nothing may be placed.
     const remade = async (name, edit) => {
@@ -402,15 +444,141 @@ export async function runTravel(ctx) {
       ensure(fa.blockIds.join() === fc.blockIds.join() && fc.heading && fc.bold, `block ids or formatting differ`);
       return `createdAt ${fc.createdAt}; ${fc.blockIds.length} block ids`;
     });
+    // The running copy, restored into a home of its own.
+    let F, fF;
+    if (!noBackup && offers && bjr?.r.code === 0) {
+      F = await home(ctx, root, 'home-f');
+      await F.go(['down', '--json'], 30000);
+      const rr = await F.go(['graph', 'restore', bkRun, '--json']);
+      if (rr.code === 0) {
+        const up = parse((await F.go(['up', '--json'])).stdout);
+        const rec = up?.home && readJson(path.join(up.home, 'loopback.json'));
+        if (rec) F = { ...F, base: `http://127.0.0.1:${rec.port}`, mcp: `http://127.0.0.1:${rec.port}/mcp`, key: readJson(path.join(up.home, 'selfhost-key.json'))?.key };
+        fF = rec && await facts(F);
+      } else fF = { restoreFailed: said(rr) };
+    }
+    const needF = () => { if (noBackup) skip(noBackup); if (!offers) fail(noRunning); ensure(fF && !fF.restoreFailed, `cannot judge: the running copy did not restore (${fF?.restoreFailed ?? 'no copy'})`); };
+    const readOn = async (h, g, d) => String((await callTool(h.mcp, 'read_document', { graphId: g, documentId: d, format: 'markdown' }, { token: h.key })).payload?.content ?? '');
+    await t.check('backup-while-running-is-one-point-in-time', { known: 'backup-graph-absent' }, async () => {
+      needF();
+      const busy = await readOn(F, GRAPH, 'busy');
+      const failed = writes.filter((w) => !w.ok);
+      ensure(writes.length && !failed.length, `${failed.length} of ${writes.length} writes during the backup failed`);
+      ensure(busyAfter.includes(writes.at(-1).v), `the live note reads ${busyAfter.slice(0, 40)}, the last write was ${writes.at(-1).v}`);
+      ensure(/busy before|during \d+/.test(busy) && !busy.includes(writes.at(-1).v), `the copy's busy note reads ${busy.slice(0, 40)}; the last write was ${writes.at(-1).v}`);
+      return `${writes.length} writes during the backup, all succeeded; the copy holds "${busy.trim().slice(0, 20)}", the live graph the last ("${writes.at(-1).v}")`;
+    });
+    await t.check('backup-while-running-restores-every-note-it-holds', { known: 'backup-graph-absent' }, async () => {
+      needF();
+      const got = await snapshot(F);
+      ensure(same(before, got) && fF.inTrips && fF.snapshots === fa.snapshots && fF.artifact && fF.createdAt === fa.createdAt, `restored: documents ${JSON.stringify(got.docs)}, in Trips ${fF.inTrips}, ${fF.snapshots} snapshots (source ${fa.snapshots}), artifact ${fF.artifact}, createdAt ${fF.createdAt}`);
+      return `the notes, folder and place, ${fF.snapshots} snapshots, the artifact and createdAt`;
+    });
+    await t.check('backup-while-running-keeps-the-restore-point', { known: 'backup-graph-absent' }, () => {
+      needF();
+      ensure(fF.restorePoints === fa.restorePoints && fa.restorePoints > 0, `restore points: source ${fa.restorePoints}, the running copy ${fF.restorePoints}`);
+    });
+    await t.check('backup-while-running-a-write-lands-after-restore', { known: 'backup-graph-absent' }, async () => {
+      needF();
+      const w = await callTool(F.mcp, 'write_document', { graphId: GRAPH, documentId: 'after', title: 'after', content: 'written after the restore', format: 'markdown' }, { token: F.key });
+      ensure(w.ok && (await readOn(F, GRAPH, 'after')).includes('written after the restore'), `a write after the restore: HTTP ${w.status}`);
+    });
+    if (F) await F.go(['down', '--json'], 30000);
+
+    // restore --as <new> while the archive's own id is free: the engine copies it to the new id.
+    const fresh = async (name) => { const h = await home(ctx, root, name); await h.go(['down', '--json'], 30000); return h; };
+    let E, ej, eHome;
+    if (!noBackup && bj) {
+      E = await fresh('home-e'); eHome = path.join(E.dir, 'home');
+      const r = await E.go(['graph', 'restore', bk, '--as', 'travel-copy', '--json']);
+      ej = { r, j: parse(r.stdout) };
+    }
+    const graphsOf = (h) => { const g = path.join(h, 'sophia', 'graphs'); return fs.existsSync(g) ? fs.readdirSync(g) : []; };
+    const engineUp = (h) => { const rec = readJson(path.join(h, 'sophia', 'loopback.json')); try { return Boolean(rec?.pid) && process.kill(rec.pid, 0); } catch { return false; } };
+    let eUp;
+    const needE = async () => {
+      if (noBackup) skip(noBackup);
+      ensure(ej?.r.code === 0, `graph restore --as travel-copy: ${ej ? said(ej.r) : 'no backup'}`);
+      if (!eUp) {
+        const up = parse((await E.go(['up', '--json'])).stdout);
+        const rec = up?.home && readJson(path.join(up.home, 'loopback.json'));
+        ensure(rec, 'sophia up after the restore did not start');
+        eUp = { base: `http://127.0.0.1:${rec.port}`, mcp: `http://127.0.0.1:${rec.port}/mcp`, key: readJson(path.join(up.home, 'selfhost-key.json'))?.key };
+      }
+      return eUp;
+    };
+    const leftAfterAs = E && { graphs: graphsOf(eHome), running: engineUp(eHome) };
+    await t.check('restore-as-leaves-no-original-and-no-engine-running', {}, async () => {
+      await needE();
+      ensure(!leftAfterAs.graphs.includes(GRAPH) && leftAfterAs.graphs.includes('travel-copy'), `graphs after --as: ${leftAfterAs.graphs.join(', ')}`);
+      ensure(!leftAfterAs.running, 'an engine is still running after restore --as');
+      return `graphs: ${leftAfterAs.graphs.join(', ')}; the engine was stopped again (engineStoppedAgain ${ej.j?.engineStoppedAgain})`;
+    });
+    await t.check('restore-as-keeps-every-note', {}, async () => {
+      const h = await needE();
+      const got = {}; for (const id of [...Object.keys(DOCS), 'travel-h']) got[id] = String((await callTool(h.mcp, 'read_document', { graphId: 'travel-copy', documentId: id, format: 'markdown' }, { token: h.key })).payload?.content ?? '');
+      ensure(Object.entries(DOCS).every(([id, c]) => got[id].includes(c)) && got['travel-h'].includes('Version 3'), `notes under travel-copy: ${JSON.stringify(got).slice(0, 200)}`);
+      return 'travel-a, travel-b and travel-h read under the new id';
+    });
+    await t.check('restore-as-keeps-createdAt', { known: 'duplicate-drops-restore-points' }, async () => {
+      const h = await needE();
+      const lg = await callTool(h.mcp, 'list_graphs', {}, { token: h.key });
+      const row = (lg.payload?.graphs || []).find((g) => g.graph_id === 'travel-copy');
+      ensure(String(row?.created_at) === String(fa.graphCreatedAt) && fa.graphCreatedAt, `createdAt: source ${fa.graphCreatedAt}, travel-copy ${row?.created_at}`);
+      return `created_at ${row.created_at}, the source's`;
+    });
+    await t.check('restore-as-keeps-the-restore-point-and-restoring-to-it-works', { known: 'duplicate-drops-restore-points' }, async () => {
+      const h = await needE();
+      const rps = (await callTool(h.mcp, 'list_restore_points', { graphId: 'travel-copy' }, { token: h.key })).payload?.restorePoints || [];
+      const rp = rps.find((x) => x.label === 'before the trip');
+      ensure(rp, `restore points under travel-copy: ${JSON.stringify(rps.map((x) => x.label))} (restorePointCount ${ej.j?.restorePointCount})`);
+      const op = (await callTool(h.mcp, 'restore_to_restore_point', { graphId: 'travel-copy', restorePointId: rp.restorePointId }, { token: h.key })).payload?.operationId;
+      let phase;
+      for (let i = 0; i < 100 && op; i++) { phase = (await callTool(h.mcp, 'get_restore_operation', { graphId: 'travel-copy', operationId: op }, { token: h.key })).payload?.phase; if (phase === 'succeeded' || phase === 'failed') break; await sleep(100); }
+      ensure(phase === 'succeeded', `restoring travel-copy to "before the trip": ${phase ?? 'no operation'}`);
+      return '"before the trip" is there, and restoring to it succeeded';
+    });
+    if (eUp) await E.go(['down', '--json'], 30000);
+    await t.check('restore-as-says-what-is-left-when-a-step-fails', {}, async () => {
+      if (noBackup) skip(noBackup);
+      ensure(bj, 'cannot judge: no backup');
+      // A step after the folder is placed fails: the engine named by --garden-bin cannot start.
+      const H = await fresh('home-h');
+      const hHome = path.join(H.dir, 'home');
+      const broken = path.join(H.dir, 'gardend-that-exits'); fs.writeFileSync(broken, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+      const r = await run(ctx.sophia, ['graph', 'restore', bk, '--as', 'travel-copy', '--garden-bin', broken, '--json'], { env: { ...H.env, SOPHIA_MCP_LOCAL_HEALTH_TIMEOUT: '2' }, cwd: H.dir, timeoutMs: 60000 });
+      const said2 = String(parse(r.stdout)?.error ?? r.stderr);
+      const now = graphsOf(hHome);
+      ensure(r.code === 1, `restore --as with an engine that cannot start: ${said(r)}`);
+      ensure(/What is left/.test(said2) && now.includes(GRAPH) && said2.includes(`graphs/${GRAPH}`) && !now.includes('travel-copy'), `what it said: ${said2.slice(-220)}; graphs now: ${now.join(', ')}`);
+      return said2.match(/What is left[^;]*/)?.[0]?.replace(/\/tmp\/[^ :]+/g, '<home>').slice(0, 160);
+    });
+    await t.check('restore-as-without-an-engine-places-nothing', {}, async () => {
+      if (noBackup) skip(noBackup);
+      ensure(bj, 'cannot judge: no backup');
+      const G2 = await fresh('home-g');
+      const gHome = path.join(G2.dir, 'home');
+      const pre = tree(gHome);
+      const bare = { ...G2.env, PATH: G2.env.PATH.split(':').filter((d) => !fs.existsSync(path.join(d, 'gardend'))).join(':') };
+      delete bare.SOPHIA_MCP_GARDEN_BIN;
+      const r = await run(ctx.sophia, ['graph', 'restore', bk, '--as', 'travel-copy', '--json'], { env: bare, cwd: G2.dir, timeoutMs: 60000 });
+      ensure(r.code === 1 && tree(gHome) === pre, `restore --as with no engine to be found: ${said(r)}; home changed: ${tree(gHome) !== pre}`);
+      return said(r);
+    });
     await t.check('backup-carries-no-source-path', { known: 'backup-carries-source-path' }, async () => {
       if (noBackup) skip(noBackup);
       ensure(bj, 'cannot judge: no backup');
-      const x = path.join(root, 'out', 'scan.d'); fs.mkdirSync(x, { recursive: true });
-      await run('tar', ['-xzf', bk, '-C', x], { timeoutMs: 30000 });
       const srcHome = path.join(A.dir, 'home');
-      const hits = tree(x).split('\n').filter((n) => { const p = path.join(x, n); return fs.statSync(p).isFile() && fs.readFileSync(p).includes(srcHome); });
-      fs.rmSync(x, { recursive: true, force: true });
+      const scan = async (f, tag) => {
+        const x = path.join(root, 'out', `scan-${tag}.d`); fs.mkdirSync(x, { recursive: true });
+        await run('tar', ['-xzf', f, '-C', x], { timeoutMs: 30000 });
+        const hits = tree(x).split('\n').filter((n) => { const p = path.join(x, n); return fs.statSync(p).isFile() && fs.readFileSync(p).includes(srcHome); });
+        fs.rmSync(x, { recursive: true, force: true });
+        return hits.map((h) => `${tag}: ${h}`);
+      };
+      const hits = [...await scan(bk, 'stopped'), ...(fs.existsSync(bkRun) ? await scan(bkRun, 'running') : [])];
       ensure(!hits.length, `the source home's path is inside ${hits.length} file(s): ${hits.slice(0, 4).join(', ')}`);
+      return `neither archive (${fs.existsSync(bkRun) ? 'stopped and running' : 'stopped'}) names the source home`;
     });
     for (const h of [C, D].filter(Boolean)) await h.go(['down', '--json'], 30000);
 

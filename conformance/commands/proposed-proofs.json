@@ -191,7 +191,8 @@
       "verbs/ride-dispatches-to-vehicle-ride-bound-to-door-and-graph"
     ],
     "graph backup": [
-      "travel/backup-while-the-engine-runs-exits-1-and-leaves-no-file",
+      "travel/backup-while-running-uses-the-engine-copy",
+      "travel/backup-leaves-no-temporary-copy",
       "travel/backup-after-down-matches-its-printed-sha256",
       "travel/backup-archive-holds-no-lock-or-log-files",
       "travel/backup-through-a-door-exits-3"
@@ -199,7 +200,6 @@
     "graph restore": [
       "travel/restore-into-another-home",
       "travel/restore-a-second-time-exits-1",
-      "travel/restore-as-another-id-exits-3",
       "travel/restore-through-a-door-exits-3",
       "travel/restore-of-an-archive-with-one-changed-byte-exits-1-and-places-nothing",
       "travel/restore-of-a-newer-storage-format-exits-1-and-places-nothing",
@@ -207,7 +207,10 @@
       "travel/backup-keeps-document-history",
       "travel/backup-keeps-the-restore-point",
       "travel/backup-keeps-the-artifact",
-      "travel/backup-keeps-created-at-and-block-ids"
+      "travel/backup-keeps-created-at-and-block-ids",
+      "travel/restore-as-with-the-archive-id-taken-refuses-and-changes-nothing",
+      "travel/restore-as-keeps-every-note",
+      "travel/restore-as-leaves-no-original-and-no-engine-running"
     ]
   }
 }

@@ -459,7 +459,8 @@ pub const COMMANDS: &[Spec] = &[
         json: true,
         exit_codes: C0134,
         proofs: &[
-            "travel/backup-while-the-engine-runs-exits-1-and-leaves-no-file",
+            "travel/backup-while-running-uses-the-engine-copy",
+            "travel/backup-leaves-no-temporary-copy",
             "travel/backup-after-down-matches-its-printed-sha256",
             "travel/backup-archive-holds-no-lock-or-log-files",
             "travel/backup-through-a-door-exits-3",
@@ -475,7 +476,9 @@ pub const COMMANDS: &[Spec] = &[
         proofs: &[
             "travel/restore-into-another-home",
             "travel/restore-a-second-time-exits-1",
-            "travel/restore-as-another-id-exits-3",
+            "travel/restore-as-with-the-archive-id-taken-refuses-and-changes-nothing",
+            "travel/restore-as-keeps-every-note",
+            "travel/restore-as-leaves-no-original-and-no-engine-running",
             "travel/restore-through-a-door-exits-3",
             "travel/restore-of-an-archive-with-one-changed-byte-exits-1-and-places-nothing",
             "travel/restore-of-a-newer-storage-format-exits-1-and-places-nothing",

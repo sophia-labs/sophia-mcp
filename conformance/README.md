@@ -256,13 +256,25 @@ Two more rows, each with its own label:
 - `engine-archive-import-ends-succeeded` (`archive-import-false-failure`): imports the onboarding archive given with `--onboarding-archive` (in the engine source at `src-tauri/resources/onboarding/onboarding-v2.tar.gz`). It is started early because the route takes tens of seconds.
 
 `graph backup` and `graph restore`, the local way a graph travels whole. The same source graph is backed up and restored into a second home:
-- While the engine runs, backup exits 1 and leaves no file. After `sophia down` it exits 0 and `.sha256` equals the file's.
+- While the engine runs, it depends on the engine:
+  - An engine with backup_graph (label `backup-graph-absent` for older ones): `backup-while-running-uses-the-engine-copy` (exit 0, `.via` names backup_graph, sha256 matches) and `backup-leaves-no-temporary-copy`. A writer keeps writing one note during the backup, and the archive is restored into a home of its own:
+    - `backup-while-running-is-one-point-in-time`: every write succeeds; the copy holds a value written before the backup, and the live graph holds the last.
+    - `backup-while-running-restores-every-note-it-holds`
+    - `backup-while-running-keeps-the-restore-point`
+    - `backup-while-running-a-write-lands-after-restore`
+  - An engine without it (0.1.4, c4bae66): `backup-on-an-engine-without-backup-graph-says-upgrade` (exit 1, says upgrade, nothing left beside `--out`). It skips on newer engines.
+- `backup-after-down-matches-its-printed-sha256`: after `sophia down` it exits 0, and `.sha256` equals the file's. It is its own step, with its own `--out`.
 - The archive lists the manifest first and no LOCK, LOG or `.lock` files.
-- `--door <url>` exits 3 for either verb, and `restore --as` exits 3.
+- `--door <url>` exits 3 for either verb.
+- `restore --as <new>`:
+  - `restore-as-with-the-archive-id-taken-refuses-and-changes-nothing`: exit 3.
+  - With the archive's id free, in a fresh home: `restore-as-keeps-every-note`, `restore-as-keeps-createdAt`, `restore-as-keeps-the-restore-point-and-restoring-to-it-works`, and `restore-as-leaves-no-original-and-no-engine-running`. The createdAt and restore-point rows carry `duplicate-drops-restore-points`.
+  - `restore-as-says-what-is-left-when-a-step-fails`: an engine named by `--garden-bin` cannot start once the folder is placed, so exit 1 says what is left under which id.
+  - `restore-as-without-an-engine-places-nothing`: exit 1, and nothing is placed.
 - A second restore exits 1 and changes nothing.
 - These archives exit 1 and place nothing, not even an empty `.graph-staging` directory, in a home of their own: one with a byte changed inside a file, and one whose manifest says storageFormat 99.
 - The restored graph keeps its documents, folder and place, history, restore point, artifact, createdAt and block ids.
-- `backup-carries-no-source-path` (open label `backup-carries-source-path`) is red: the source home's path is inside graph.json, artifact manifests and RDF.
+- `backup-carries-no-source-path` (`backup-carries-source-path`, fixed in engine >= c4bae66): neither archive, stopped or running, names the source home.
 
 Demonstration 7 counts the backup and restore rows. The export and import rows are a note on it: the v0 that works through a door and loses things, with its rows still labelled. `notCovered` lists what 7 still lacks.
 
