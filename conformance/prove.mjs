@@ -153,11 +153,14 @@ const tasks = [
 ].filter(([name]) => only.has(name));
 
 const slots = new Array(tasks.length);
+// Start the longest suites first so they overlap the rest; print in task order.
+const LONG = ['travel', 'fresh', 'web', 'cli'];
+const startOrder = tasks.map((_, i) => i).sort((x, y) => (LONG.indexOf(tasks[x][0]) + 1 || 99) - (LONG.indexOf(tasks[y][0]) + 1 || 99) || x - y);
 let next = 0;
 const tWall = Date.now();
 await Promise.all(Array.from({ length: Math.min(jobs, tasks.length) }, async () => {
   while (next < tasks.length) {
-    const i = next++;
+    const i = startOrder[next++];
     const [name, fn] = tasks[i];
     const t0 = Date.now();
     slots[i] = await fn();
