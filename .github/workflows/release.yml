@@ -20,8 +20,10 @@ jobs:
         include:
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
           - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
-          - { target: aarch64-apple-darwin, os: macos-14 }
-          - { target: x86_64-apple-darwin, os: macos-14 }
+          # macos-14 was retired on 2026-11-02 (jobs fail in 1 s with "The
+          # configuration macos-14-arm64-us-default is not supported").
+          - { target: aarch64-apple-darwin, os: macos-15 }
+          - { target: x86_64-apple-darwin, os: macos-15 }
     steps:
       - uses: actions/checkout@v4
 
@@ -44,7 +46,8 @@ jobs:
         run: |
           name="sophia-mcp-${GITHUB_REF_NAME}-${{ matrix.target }}"
           mkdir -p "dist/$name"
-          cp "target/${{ matrix.target }}/release/sophia-mcp" README.md LICENSE-MIT CHANGELOG.md "dist/$name/"
+          cp "target/${{ matrix.target }}/release/sophia-mcp" "target/${{ matrix.target }}/release/sophia" \
+            README.md LICENSE-MIT CHANGELOG.md "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           rm -rf "dist/$name"
 
