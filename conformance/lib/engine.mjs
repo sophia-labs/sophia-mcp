@@ -99,6 +99,13 @@ export class Engine {
 
   async kill9() {
     this.child.kill('SIGKILL');
+    // Wait for the exit event, not for the pid to look dead. A killed process is a
+    // zombie as soon as its main thread goes, while its other threads can still hold
+    // the listening socket for a moment; a restart in that window meets a port that
+    // still accepts and a pid that still has a /proc entry, and the engine rightly
+    // says "already running". The exit event comes only after the whole process is
+    // reaped, so every socket and lock it held is closed.
+    await Promise.race([this.exited, sleep(5000)]);
     await waitGone(this.pid, 5000);
   }
 
