@@ -342,25 +342,28 @@ impl std::fmt::Display for Coded {
 
 impl std::error::Error for Coded {}
 
-/// The exit code for a failed verb: a [`Coded`] error's own; 4 for a door's
-/// refusal by role or binding (HTTP 403, JSON-RPC -32003 missing scope,
-/// -32004 bound to another graph); 3 for JSON-RPC -32601 (not offered);
-/// else 1.
+/// The exit code for a failed verb, from typed errors only:
+/// - a [`Coded`] error's own code;
+/// - an [`UpstreamError`](crate::backend::UpstreamError) from the remote
+///   layer: HTTP 403, JSON-RPC -32003 (missing scope) and -32004 (bound to
+///   another graph) are 4, refused by a role or a binding; JSON-RPC -32601
+///   (method not found) is 3, not offered by this door;
+/// - else 1. No message text is matched.
 pub fn exit_code_for(err: &anyhow::Error) -> i32 {
-    if let Some(c) = err.chain().find_map(|e| e.downcast_ref::<Coded>()) {
-        return c.code;
+    for cause in err.chain() {
+        if let Some(c) = cause.downcast_ref::<Coded>() {
+            return c.code;
+        }
+        if let Some(u) = cause.downcast_ref::<crate::backend::UpstreamError>() {
+            return match (u.http_status, u.rpc_code) {
+                (Some(403), _) => EXIT_REFUSED,
+                (None, Some(-32003 | -32004)) => EXIT_REFUSED,
+                (None, Some(-32601)) => EXIT_NOT_OFFERED,
+                _ => 1,
+            };
+        }
     }
-    let text = format!("{err:#}");
-    if text.contains("returned HTTP 403")
-        || text.contains("JSON-RPC error -32003")
-        || text.contains("JSON-RPC error -32004")
-    {
-        EXIT_REFUSED
-    } else if text.contains("JSON-RPC error -32601") {
-        EXIT_NOT_OFFERED
-    } else {
-        1
-    }
+    1
 }
 
 /// Write to stdout; a closed pipe (`sophia call ... | head`) is not an error.
@@ -579,6 +582,62 @@ async fn run_verb(verb: Verb) -> anyhow::Result<Outcome> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn upstream(http: Option<u16>, rpc: Option<i64>) -> anyhow::Error {
+        anyhow::Error::from(crate::backend::UpstreamError {
+            http_status: http,
+            rpc_code: rpc,
+            method: "tools/call".into(),
+            message: "refused".into(),
+        })
+        // As it reaches main: wrapped in context, like `call` does.
+        .context("tool read_document")
+    }
+
+    #[test]
+    fn exit_codes_come_from_the_typed_upstream_error() {
+        assert_eq!(exit_code_for(&upstream(Some(403), None)), EXIT_REFUSED);
+        assert_eq!(exit_code_for(&upstream(None, Some(-32003))), EXIT_REFUSED);
+        assert_eq!(exit_code_for(&upstream(None, Some(-32004))), EXIT_REFUSED);
+        assert_eq!(
+            exit_code_for(&upstream(None, Some(-32601))),
+            EXIT_NOT_OFFERED
+        );
+        assert_eq!(exit_code_for(&upstream(Some(500), None)), 1);
+        assert_eq!(exit_code_for(&upstream(None, Some(-32602))), 1);
+        assert_eq!(exit_code_for(&upstream(Some(401), None)), 1);
+        // Text alone decides nothing.
+        let text_only = anyhow::anyhow!("backend returned HTTP 403 for tools/call: x");
+        assert_eq!(exit_code_for(&text_only), 1);
+        assert_eq!(
+            exit_code_for(&Coded::new(EXIT_NOT_OFFERED, "no create").into()),
+            EXIT_NOT_OFFERED
+        );
+    }
+
+    #[test]
+    fn the_upstream_error_prints_as_before() {
+        let e = crate::backend::UpstreamError {
+            http_status: Some(403),
+            rpc_code: None,
+            method: "tools/call".into(),
+            message: "nope".into(),
+        };
+        assert_eq!(
+            e.to_string(),
+            "backend returned HTTP 403 Forbidden for tools/call: nope"
+        );
+        let e = crate::backend::UpstreamError {
+            http_status: None,
+            rpc_code: Some(-32004),
+            method: "tools/call".into(),
+            message: "bound".into(),
+        };
+        assert_eq!(
+            e.to_string(),
+            "backend JSON-RPC error -32004 for tools/call: bound"
+        );
+    }
 
     #[test]
     fn the_tree_is_well_formed() {

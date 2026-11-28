@@ -43,6 +43,50 @@ pub use mode::{ModeBackend, ModeOptions};
 #[cfg(feature = "local-garden-lib")]
 pub mod local_lib;
 
+/// An upstream answered with a refusal or an error: a non-2xx HTTP status,
+/// or a JSON-RPC `error`. Carried as the error itself (not only as text), so
+/// a caller can decide by `http_status` and `rpc_code`: `sophia` maps HTTP
+/// 403 and JSON-RPC -32003 (missing scope) and -32004 (bound to another
+/// graph) to exit 4, and -32601 to exit 3. `Display` is the text the proxy
+/// always printed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpstreamError {
+    /// The non-2xx HTTP status, when that was the failure.
+    pub http_status: Option<u16>,
+    /// The JSON-RPC error code, when the reply carried one.
+    pub rpc_code: Option<i64>,
+    /// The JSON-RPC method that failed (`tools/call`, ...).
+    pub method: String,
+    /// The upstream's message (a JSON-RPC message) or its redacted body.
+    pub message: String,
+}
+
+impl std::fmt::Display for UpstreamError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match (self.http_status, self.rpc_code) {
+            (Some(status), _) => {
+                let reason = reqwest::StatusCode::from_u16(status)
+                    .ok()
+                    .and_then(|s| s.canonical_reason().map(|r| format!(" {r}")))
+                    .unwrap_or_default();
+                write!(
+                    f,
+                    "backend returned HTTP {status}{reason} for {}: {}",
+                    self.method, self.message
+                )
+            }
+            (None, Some(code)) => write!(
+                f,
+                "backend JSON-RPC error {code} for {}: {}",
+                self.method, self.message
+            ),
+            (None, None) => write!(f, "backend error for {}: {}", self.method, self.message),
+        }
+    }
+}
+
+impl std::error::Error for UpstreamError {}
+
 /// `tools/call` named a tool no upstream serves. The stdio server maps this to
 /// a JSON-RPC `METHOD_NOT_FOUND` naming the tool (instead of a generic backend
 /// error), so an agent can tell "no such tool" from "the tool failed".
