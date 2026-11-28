@@ -295,6 +295,39 @@ The adversarial pass covers:
 
 The verbs suite also runs one MCP exchange (tools/list, then a list_graphs call) through `sophia mcp` and through `sophia-mcp`. Both must give identical answers.
 
+## tokens suite (`tokens/suite.mjs`)
+
+This suite runs on its own engine, with the echo stand-in service. It checks the engine's round-5 claims.
+
+Graph-limited tokens (`token create --graph A`):
+- REST on another graph answers 403 "limited to the graphs A".
+- MCP on another graph answers -32004.
+- `list_graphs`, on `/mcp` and on `/control/mcp`, shows only A.
+- `/me/capabilities` answers `graphs: ["A"]` and `graphsLimited: true`.
+- A service path of B answers 403, bare and through the door.
+- The workspace room of B is refused; the room of A opens.
+- Five cross-graph tool probes at bare `/mcp` read nothing of B.
+
+Expiry: a token made with `--expires 2s` gets 401 "expired" after 3 s.
+
+`/me/api-keys`:
+- POST answers 201 with the secret.
+- GET never shows a secret.
+- DELETE then makes the key 401.
+- DELETE of an unknown id answers 404.
+- A member token gets 403.
+
+Control plane:
+- It offers `list_graphs`, `create_graph` and `graph_info`.
+- `create_graph` answers `address: /o/<owner>/g/<id>`, and a call there works.
+- A member token's `create_graph` answers -32003.
+
+Bound upload: `upload_artifact` at a bound address answers -32004 and names `/artifacts/G/upload`; the multipart route queues a job.
+
+Record: `instanceId` is a UUID that changes on restart.
+
+Mapping: the token rows go to demonstration 3; the control-plane, upload and record rows go to demonstration 8.
+
 ## known-defect labels (`known.json`)
 
 Every label a check carries is registered in `known.json`, as `open` or as `fixed` (with `fixedIn`).

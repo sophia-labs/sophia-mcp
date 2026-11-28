@@ -86,19 +86,58 @@
         "door/client-set-identity-headers-change-nothing",
         "door/revoked-token-fails-next-request",
         "cli/token-new-viewer",
-        "cli/token-revoke-takes-effect"
+        "cli/token-revoke-takes-effect",
+        "tokens/limited-token-rest-on-another-graph-403",
+        "tokens/limited-token-mcp-on-another-graph-32004",
+        "tokens/limited-token-lists-only-its-graphs",
+        "tokens/limited-token-me-capabilities-names-its-graphs",
+        "tokens/limited-token-service-path-of-another-graph-403",
+        "tokens/limited-token-workspace-room-of-another-graph-refused",
+        "tokens/limited-token-bare-mcp-tools-leak-nothing",
+        "tokens/expired-token-401",
+        "tokens/api-keys-mint-returns-the-secret-once",
+        "tokens/api-keys-list-never-shows-a-secret",
+        "tokens/api-keys-revoke-then-401",
+        "tokens/api-keys-delete-unknown-404",
+        "tokens/api-keys-member-token-403"
       ],
       "cf-local": [
         "door/viewer-reads-document",
         "door/viewer-write-refused",
         "door/client-set-identity-headers-change-nothing",
-        "door/revoked-token-fails-next-request"
+        "door/revoked-token-fails-next-request",
+        "tokens/limited-token-rest-on-another-graph-403",
+        "tokens/limited-token-mcp-on-another-graph-32004",
+        "tokens/limited-token-lists-only-its-graphs",
+        "tokens/limited-token-me-capabilities-names-its-graphs",
+        "tokens/limited-token-service-path-of-another-graph-403",
+        "tokens/limited-token-workspace-room-of-another-graph-refused",
+        "tokens/limited-token-bare-mcp-tools-leak-nothing",
+        "tokens/expired-token-401",
+        "tokens/api-keys-mint-returns-the-secret-once",
+        "tokens/api-keys-list-never-shows-a-secret",
+        "tokens/api-keys-revoke-then-401",
+        "tokens/api-keys-delete-unknown-404",
+        "tokens/api-keys-member-token-403"
       ],
       "cf-real": [
         "door/viewer-reads-document",
         "door/viewer-write-refused",
         "door/client-set-identity-headers-change-nothing",
-        "door/revoked-token-fails-next-request"
+        "door/revoked-token-fails-next-request",
+        "tokens/limited-token-rest-on-another-graph-403",
+        "tokens/limited-token-mcp-on-another-graph-32004",
+        "tokens/limited-token-lists-only-its-graphs",
+        "tokens/limited-token-me-capabilities-names-its-graphs",
+        "tokens/limited-token-service-path-of-another-graph-403",
+        "tokens/limited-token-workspace-room-of-another-graph-refused",
+        "tokens/limited-token-bare-mcp-tools-leak-nothing",
+        "tokens/expired-token-401",
+        "tokens/api-keys-mint-returns-the-secret-once",
+        "tokens/api-keys-list-never-shows-a-secret",
+        "tokens/api-keys-revoke-then-401",
+        "tokens/api-keys-delete-unknown-404",
+        "tokens/api-keys-member-token-403"
       ],
       "notCovered": [
         "the flow an agent itself uses to get a token (the harness or `sophia token new` mints it)"
@@ -247,7 +286,13 @@
         "door/door-service-path-naming-another-graph-403",
         "door/door-service-path-without-a-graph-403",
         "door/door-service-event-stream-arrives-unbuffered",
-        "door/door-service-long-poll-waits"
+        "door/door-service-long-poll-waits",
+        "tokens/control-plane-offers-list-create-info",
+        "tokens/control-create-graph-answers-its-address",
+        "tokens/control-create-graph-member-32003",
+        "tokens/bound-upload-tool-refused-and-names-the-route",
+        "tokens/bound-upload-multipart-queues-a-job",
+        "tokens/record-instance-id-changes-on-restart"
       ],
       "cf-local": [
         "door/catalogue-lists-graphs",
@@ -268,7 +313,13 @@
         "door/door-service-path-naming-another-graph-403",
         "door/door-service-path-without-a-graph-403",
         "door/door-service-event-stream-arrives-unbuffered",
-        "door/door-service-long-poll-waits"
+        "door/door-service-long-poll-waits",
+        "tokens/control-plane-offers-list-create-info",
+        "tokens/control-create-graph-answers-its-address",
+        "tokens/control-create-graph-member-32003",
+        "tokens/bound-upload-tool-refused-and-names-the-route",
+        "tokens/bound-upload-multipart-queues-a-job",
+        "tokens/record-instance-id-changes-on-restart"
       ],
       "cf-real": [
         "door/catalogue-lists-graphs",
@@ -289,7 +340,13 @@
         "door/door-service-path-naming-another-graph-403",
         "door/door-service-path-without-a-graph-403",
         "door/door-service-event-stream-arrives-unbuffered",
-        "door/door-service-long-poll-waits"
+        "door/door-service-long-poll-waits",
+        "tokens/control-plane-offers-list-create-info",
+        "tokens/control-create-graph-answers-its-address",
+        "tokens/control-create-graph-member-32003",
+        "tokens/bound-upload-tool-refused-and-names-the-route",
+        "tokens/bound-upload-multipart-queues-a-job",
+        "tokens/record-instance-id-changes-on-restart"
       ],
       "notCovered": [
         "reaching it from another machine (that is demonstration 14)",
