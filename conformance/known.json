@@ -177,6 +177,11 @@
       "status": "fixed",
       "fixedIn": "engine >= b38b22e",
       "what": "SPARQL query and update under a bound address /o/<owner>/g/<graph>/api/sparql/... were disabled in a single-graph cell"
+    },
+    "backup-graph-absent": {
+      "status": "fixed",
+      "fixedIn": "engine >= d74cc39",
+      "what": "no backup_graph on the control plane: a graph could be backed up only with its engine stopped"
     }
   }
 }

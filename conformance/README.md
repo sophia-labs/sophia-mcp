@@ -312,6 +312,13 @@ A home that moved folders (`backup-carries-source-path`, fixed in engine >= c4ba
 - `moved-home-reads-and-writes`: make a profile with two notes, an uploaded original and a restore point, stop the engine, and rename the folder. Reopened, all of them read and a write lands. No RDF literal and no record at rest names the old path; the RDF store's own LOG files are left out of the scan.
 - `old-folder-paths-heal-on-save`: the same profile, written by an older engine (`--ops-old-engine`, else prove.mjs's `--old-engine`) and opened by the engine under test after the move. Reads work, and the saved note's record no longer names the old path. The row's note lists the records that still name it because they were not saved, which is expected: a save rewrites a record.
 
+Backup while the engine runs: `backup_graph` on the control plane (POST /control/mcp). Label `backup-graph-absent`, fixed in engine >= d74cc39; older engines have no such tool.
+- `backup-is-owner-only`: a member token gets -32003.
+- `backup-while-running-is-consistent`: a writer keeps writing one note during the backup, and every write succeeds. The live note holds the last write.
+- `backup-refuses-existing-dir`: -32000 "already exists". A relative dir is -32602.
+- `backup-copy-restores-whole`: the copy, placed under graphs/ in a second home, reads all 40 notes and the restore point, and takes a write. Its busy note holds a value written before the backup, and its quad count equals the source's when the backup started.
+- `backup-of-old-folder-carries-no-source-path`: a folder that an older engine wrote, backed up by the engine under test. No file in the copy names the old home. Every file is scanned, the store included.
+
 ## verbs suite (`verbs/suite.mjs`; needs `--sophia`)
 
 Small checks for the verbs no other suite proves:

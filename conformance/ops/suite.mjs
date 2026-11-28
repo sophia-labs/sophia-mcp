@@ -405,6 +405,97 @@ INSERT DATA { GRAPH <urn:mnemosyne:local:graph:${G}:user:rdf> { <${wfUri}> a wf:
     });
   });
 
+  // ---- 7. backup_graph on the control plane: a whole graph folder as of one point, while the engine runs.
+  await suite.scenario('backup-running', async (t) => {
+    const broot = path.join(root, 'backup-running');
+    const e = await open(ctx.engine, broot, 'backup', {}, path.join(broot, 'home-a'));
+    const G = 'ops-backup', N = 40;
+    const backup = (args, bearer) => e.mcpAt('/control/mcp', 'backup_graph', args, bearer);
+    const quads = async (x, g) => Number(String(JSON.stringify((await x.mcp('sparql_query', { graphId: g, query: 'SELECT (COUNT(*) AS ?n) WHERE { GRAPH ?g { ?s ?p ?o } }' })).payload?.rows?.[0]?.n ?? '')).match(/\d+/)?.[0] ?? NaN);
+    let copy, lastLive, live;
+    try {
+      await e.mcp('create_graph', { graph_id: G, title: 'Backup' });
+      for (let i = 0; i < N; i++) await e.mcp('write_document', { graphId: G, document_id: `n${i}`, content: `# Note ${i}\n\nSome **bold** words about item ${i}.` });
+      await e.mcp('create_restore_point', { graphId: G, label: 'before backup' });
+      await e.mcp('write_document', { graphId: G, document_id: 'busy', content: 'busy before' });
+      await t.check('backup-is-owner-only', { known: 'backup-graph-absent' }, async () => {
+        const member = await e.token('--grant', 'member');
+        const r = await backup({ graphId: G, dir: path.join(broot, 'by-member') }, member);
+        ensure(r.error?.code === -32003 && /owner/.test(r.error.message), `backup_graph with a member token: ${String(JSON.stringify(r.error ?? r.payload)).slice(0, 160)}`);
+        ensure(!fs.existsSync(path.join(broot, 'by-member')), 'a folder was written anyway');
+        return `${r.error.code} ${r.error.message.slice(0, 80)}`;
+      });
+      await t.check('backup-while-running-is-consistent', { known: 'backup-graph-absent' }, async () => {
+        let writing = true, k = 0; const results = [];
+        const writer = (async () => { while (writing) { const v = `during ${k++}`; const r = await e.mcp('write_document', { graphId: G, document_id: 'busy', content: v }); results.push({ v, ok: !r.error }); } })();
+        await sleep(150);
+        const before = await quads(e, G);
+        const dir = path.join(broot, 'copy');
+        const b = await backup({ graphId: G, dir });
+        await sleep(150);
+        writing = false; await writer;
+        ensure(!b.error, `backup_graph: ${String(JSON.stringify(b.error)).slice(0, 160)}`);
+        copy = b.payload?.path ?? dir;
+        ensure(fs.existsSync(path.join(copy, 'graph.json')), `no graph folder at ${b.payload?.path ?? dir}`);
+        const failed = results.filter((x) => !x.ok);
+        ensure(results.length && !failed.length, `${failed.length} of ${results.length} writes during the backup failed`);
+        lastLive = results.at(-1).v;
+        live = String((await e.mcp('read_document', { graphId: G, documentId: 'busy' })).payload?.content ?? '');
+        ensure(live.includes(lastLive), `the live note reads ${live.slice(0, 60)}, the last write was ${lastLive}`);
+        copy = { dir: copy, before, writes: results.length };
+        return `${results.length} writes during the backup, all succeeded; the live note holds the last (${lastLive}); source quads at the start ${before}`;
+      });
+      await t.check('backup-refuses-existing-dir', { known: 'backup-graph-absent' }, async () => {
+        ensure(copy?.dir, 'cannot judge: no backup was made');
+        const r = await backup({ graphId: G, dir: copy.dir });
+        const rel = await backup({ graphId: G, dir: 'relative/dir' });
+        ensure(r.error?.code === -32000 && /already exists/.test(r.error.message), `a backup into the existing copy: ${String(JSON.stringify(r.error ?? r.payload)).slice(0, 160)}`);
+        ensure(rel.error?.code === -32602, `a relative dir: ${String(JSON.stringify(rel.error ?? rel.payload)).slice(0, 120)}`);
+        return `existing dir: ${r.error.code} "already exists"; relative dir: ${rel.error.code}`;
+      });
+    } finally { await e.eng.stop(); }
+    await t.check('backup-copy-restores-whole', { known: 'backup-graph-absent' }, async () => {
+      ensure(copy?.dir, 'cannot judge: no backup was made');
+      const homeB = path.join(broot, 'home-b'); fs.mkdirSync(path.join(homeB, 'graphs'), { recursive: true });
+      fs.cpSync(copy.dir, path.join(homeB, 'graphs', G), { recursive: true });
+      const b = await open(ctx.engine, broot, 'backup-b', {}, homeB);
+      try {
+        let n = 0; for (let i = 0; i < N; i++) if (String((await b.mcp('read_document', { graphId: G, documentId: `n${i}` })).payload?.content ?? '').includes(`Note ${i}<`)) n++;
+        const rps = JSON.stringify((await b.mcp('list_restore_points', { graphId: G })).payload ?? '');
+        const busy = String((await b.mcp('read_document', { graphId: G, documentId: 'busy' })).payload?.content ?? '');
+        const q = await quads(b, G);
+        const w = await b.mcp('write_document', { graphId: G, document_id: 'after', content: 'written in the restored copy' });
+        ensure(n === N, `${n} of ${N} notes read back`);
+        ensure(/before backup/.test(rps), 'the restore point is missing');
+        ensure(/busy before|during \d+/.test(busy) && !busy.includes(lastLive), `the copy's busy note reads ${busy.slice(0, 60)} (the live one ${lastLive})`);
+        ensure(q === copy.before, `the copy holds ${q} quads; the source held ${copy.before} when the backup started`);
+        ensure(!w.error, `a write in the restored copy: ${w.error?.message}`);
+        return `${n} of ${N} notes, the restore point, busy reads ${busy.replace(/<[^>]+>/g, '').slice(0, 20)} (written before the backup), ${q} quads as at the start; it takes a write`;
+      } finally { await b.eng.stop(); }
+    });
+    await t.check('backup-of-old-folder-carries-no-source-path', { known: 'backup-graph-absent' }, async () => {
+      if (!ctx.oldEngine || !fs.existsSync(ctx.oldEngine)) skip('no older engine (--ops-old-engine, else --old-engine) to write the folder');
+      const homeC = path.join(broot, 'home-c');
+      const o = await open(ctx.oldEngine, broot, 'backup-old', {}, homeC);
+      try {
+        await o.mcp('create_graph', { graph_id: 'old', title: 'Old' });
+        for (let i = 0; i < 3; i++) await o.mcp('write_document', { graphId: 'old', document_id: `o${i}`, content: `old ${i}` });
+        const src = path.join(broot, 'up.txt'); fs.writeFileSync(src, 'an artifact');
+        await o.mcp('upload_artifact', { graph_id: 'old', file_path: src }); await sleep(1500);
+      } finally { await o.eng.stop(); }
+      const all = (dir) => { const out = []; const walk = (d) => { for (const x of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, x.name); if (x.isDirectory()) walk(p); else if (fs.readFileSync(p).includes(homeC)) out.push(path.relative(dir, p)); } }; walk(dir); return out; };
+      const wrote = all(path.join(homeC, 'graphs', 'old'));
+      const n = await open(ctx.engine, broot, 'backup-new', {}, homeC);
+      let b;
+      try { b = await n.mcpAt('/control/mcp', 'backup_graph', { graphId: 'old', dir: path.join(broot, 'old-copy') }); } finally { await n.eng.stop(); }
+      ensure(!b.error, `backup_graph of the old folder: ${String(JSON.stringify(b.error)).slice(0, 160)}`);
+      ensure(wrote.length, 'setup: the older engine wrote no file naming its home (nothing to normalise)');
+      const left = all(b.payload?.path ?? path.join(broot, 'old-copy'));
+      ensure(!left.length, `files in the copy naming the old home (the store included): ${left.slice(0, 5).join(', ')}`);
+      return `the old folder had ${wrote.length} files naming its home; the copy has none, the store included${b.payload?.pathsNormalised !== undefined ? ` (pathsNormalised ${JSON.stringify(b.payload.pathsNormalised)})` : ''}`;
+    });
+  });
+
   await reap(root);
   if (ownRoot && !ctx.keep) fs.rmSync(root, { recursive: true, force: true });
   return suite;

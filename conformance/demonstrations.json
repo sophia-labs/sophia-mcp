@@ -314,14 +314,18 @@
         "travel/backup-keeps-created-at-and-block-ids",
         "travel/backup-carries-no-source-path",
         "ops/moved-home-reads-and-writes",
-        "ops/old-folder-paths-heal-on-save"
+        "ops/old-folder-paths-heal-on-save",
+        "ops/backup-is-owner-only",
+        "ops/backup-refuses-existing-dir",
+        "ops/backup-while-running-is-consistent",
+        "ops/backup-copy-restores-whole",
+        "ops/backup-of-old-folder-carries-no-source-path"
       ],
       "cf-local": [],
       "cf-real": [],
       "notCovered": [
         "which is which: graph backup and graph restore are the local way a graph travels whole (the counted rows); graph export and graph import are the v0 that works through a door and loses things (the note)",
         "a new graph id on restore: --as is refused today (exit 3), and the engine's duplicate_graph drops restore points",
-        "backup while the engine runs: refused; it needs an engine checkpoint",
         "move with one writer: nothing checks that the source stops accepting writes once the graph has moved",
         "the fence: an old incarnation refused after the move",
         "any hosted target (cf-local, cf-real) as source or destination",
