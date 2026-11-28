@@ -462,11 +462,11 @@ pub async fn main() -> i32 {
             if let Some(sub) = matches.subcommand_matches("mcp") {
                 cli.apply_env_names(sub, &sophia_home::process_env);
             }
-            if let Err(e) = door_for_mcp(&mut cli) {
+            crate::app::init_tracing("info");
+            if let Err(e) = door_for_mcp(&mut cli).await {
                 eprintln!("Error: {e:#}");
                 return 1;
             }
-            crate::app::init_tracing("info");
             match crate::app::run(cli).await {
                 Ok(()) => 0,
                 Err(e) => {
@@ -505,20 +505,34 @@ pub async fn main() -> i32 {
 
 /// `sophia mcp --backend <door name>` (or SOPHIA_DOOR naming one): use that
 /// door's URL, its owner when `--owner` is not given, and its stored token
-/// when no `--token` / SOPHIA_TOKEN is.
-fn door_for_mcp(cli: &mut Cli) -> anyhow::Result<()> {
+/// when no `--token` / SOPHIA_TOKEN is. With `--graph` and still no owner
+/// (for a door name or a base URL), the owner comes from the door's
+/// `/me/capabilities`, the way the `sophia` verbs choose it.
+async fn door_for_mcp(cli: &mut Cli) -> anyhow::Result<()> {
     let name = cli.backend.trim().to_string();
-    if cli.is_local() || doors::is_url(&name) {
+    if cli.is_local() {
         return Ok(());
     }
-    let dir = doors::config_dir_for_process()?;
-    let door = doors::resolve(Some(&name), &|_| None, &dir)?;
-    cli.backend = door.url.clone().unwrap_or_default();
-    if cli.owner.is_none() {
-        cli.owner = door.owner.clone();
+    if !doors::is_url(&name) {
+        let dir = doors::config_dir_for_process()?;
+        let door = doors::resolve(Some(&name), &|_| None, &dir)?;
+        cli.backend = door.url.clone().unwrap_or_default();
+        if cli.owner.is_none() {
+            cli.owner = door.owner.clone();
+        }
+        if cli.token.is_none() {
+            cli.token = door.stored_token.clone();
+        }
     }
-    if cli.token.is_none() {
-        cli.token = door.stored_token.clone();
+    let base = cli.backend.trim().trim_end_matches('/').to_string();
+    if cli.owner.is_none() && cli.graph.is_some() && !base.ends_with("/mcp") {
+        if let Some(token) = cli.token.clone() {
+            let caps = doors::probe(&base, &token, std::time::Duration::from_secs(15)).await?;
+            cli.owner = doors::owner_from(None, caps.as_ref());
+            if let Some(o) = &cli.owner {
+                tracing::info!(owner = %o, "owner from the door's /me/capabilities");
+            }
+        }
     }
     Ok(())
 }

@@ -391,7 +391,7 @@ fn http(base: &str, timeout: Duration) -> anyhow::Result<reqwest::Client> {
 }
 
 /// `GET <base>/me/capabilities`: `Some` when the door speaks the grammar.
-async fn probe(base: &str, token: &str, timeout: Duration) -> anyhow::Result<Option<Value>> {
+pub async fn probe(base: &str, token: &str, timeout: Duration) -> anyhow::Result<Option<Value>> {
     if let Some(hit) = CAPS
         .lock()
         .unwrap()

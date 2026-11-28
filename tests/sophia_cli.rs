@@ -994,6 +994,42 @@ fn graph_verbs_and_calls_through_a_door() {
     );
     assert_eq!(code, 0, "{v}");
     assert_eq!(v["structuredContent"]["content"], "door marker 9");
+    if grammar {
+        // `sophia mcp --backend <door>` with no --owner: the owner comes from
+        // the door's /me/capabilities, and the stored login is the token.
+        let mut child = u
+            .cmd(env!("CARGO_BIN_EXE_sophia"))
+            .args(["mcp", "--backend", "here", "--graph", "notes"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            let mut stdin = child.stdin.take().unwrap();
+            for msg in [
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}),
+                json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_document","arguments":{"document_id":"d1","format":"markdown"}}}),
+            ] {
+                writeln!(stdin, "{msg}").unwrap();
+            }
+        }
+        let out = child.wait_with_output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let reply = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .find(|v| v["id"] == 2)
+            .unwrap_or(Value::Null);
+        assert_eq!(
+            reply["result"]["structuredContent"]["content"], "door marker 9",
+            "{reply}\n{stderr}"
+        );
+        assert!(
+            stderr.contains("owner from the door's /me/capabilities"),
+            "{stderr}"
+        );
+    }
     let (code, v) = run_json(
         &u,
         &[
