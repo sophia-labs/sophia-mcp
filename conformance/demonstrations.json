@@ -312,7 +312,9 @@
         "travel/backup-keeps-the-restore-point",
         "travel/backup-keeps-the-artifact",
         "travel/backup-keeps-created-at-and-block-ids",
-        "travel/backup-carries-no-source-path"
+        "travel/backup-carries-no-source-path",
+        "ops/moved-home-reads-and-writes",
+        "ops/old-folder-paths-heal-on-save"
       ],
       "cf-local": [],
       "cf-real": [],
@@ -320,7 +322,6 @@
         "which is which: graph backup and graph restore are the local way a graph travels whole (the counted rows); graph export and graph import are the v0 that works through a door and loses things (the note)",
         "a new graph id on restore: --as is refused today (exit 3), and the engine's duplicate_graph drops restore points",
         "backup while the engine runs: refused; it needs an engine checkpoint",
-        "the source machine's home path still travels inside graph.json, artifact manifests and a few RDF triples (backup-carries-no-source-path, open label backup-carries-source-path)",
         "move with one writer: nothing checks that the source stops accepting writes once the graph has moved",
         "the fence: an old incarnation refused after the move",
         "any hosted target (cf-local, cf-real) as source or destination",
