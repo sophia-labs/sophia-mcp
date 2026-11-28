@@ -51,6 +51,7 @@ page.on('request', (q) => {
   if (!trial || !/\/mcp$/.test(q.url()) || q.method() !== 'POST') return;
   let b; try { b = JSON.parse(q.postData() || '{}'); } catch { return; }
   if (b.method === 'tools/call' && b.params?.name === 'create_document') { trial.direct.push({ sent: Date.now() - trial.t0, documentId: b.params.arguments?.documentId ?? null }); return; }
+  if (b.method === 'tools/call' && b.params?.name === 'source_pull') { const rec = { pull: true, sent: Date.now() - trial.t0, answered: null, status: null }; trial.pulls.push(rec); pushes.set(q, rec); return; }
   if (b.method !== 'tools/call' || b.params?.name !== 'source_push') return;
   const ops = b.params.arguments?.operations || [];
   const rec = { sent: Date.now() - trial.t0, answered: null, ok: null, creates: ops.filter((o) => o.kind === 'documentLifecycle' && o.action === 'create').map((o) => ({ documentId: o.documentId, operationId: o.operationId, incarnation: o.newDocumentIncarnation, status: null })) };
@@ -60,6 +61,7 @@ page.on('request', (q) => {
 page.on('response', async (r) => {
   if (!trial) return;
   const q = r.request(); const rec = pushes.get(q); const t = trial;
+  if (rec?.pull) { rec.answered = Date.now() - t.t0; rec.status = r.status(); try { const j = await r.json(); if (j.error || j.result?.isError) rec.status = `${r.status()} error: ${JSON.stringify(j.error ?? j.result?.content?.[0]?.text ?? "").slice(0, 160)}`; } catch {} return; }
   if (rec) {
     try { const j = await r.json(); const sc = j.result?.structuredContent ?? JSON.parse(j.result?.content?.[0]?.text ?? 'null');
       rec.ok = sc?.ok ?? null; for (const c of rec.creates) c.status = (sc?.receipts || []).find((x) => x.operationId === c.operationId)?.status ?? null; } catch {}
@@ -77,7 +79,7 @@ for (let i = 1; i <= trials; i++) {
   const title = `Repro ${i} ${Date.now().toString(36)}`;
   await page.getByRole('button', { name: 'New document' }).first().click();
   await page.getByPlaceholder('Untitled document').fill(title);
-  trial = { t0: Date.now(), sockets: {}, pushes: [], blobs: [], minted: {}, direct: [] };
+  trial = { t0: Date.now(), sockets: {}, pushes: [], blobs: [], minted: {}, direct: [], pulls: [] };
   await page.getByRole('button', { name: 'Create', exact: true }).click();
   // This trial's note is the create the app minted after the click (its id carries the title's slug).
   const slug = `doc-repro-${i}-`;
@@ -102,7 +104,7 @@ for (let i = 1; i <= trials; i++) {
   causes[cause] = (causes[cause] || 0) + 1;
   const fmtBlob = (b) => `${b.at}ms ${b.status}${b.status === 200 ? (!minted ? ' (no minted incarnation seen)' : b.incarnation === minted ? ' own-incarnation' : ' OTHER-incarnation') : ''}`;
   const fmtCreate = (c) => `sent ${c.sent}ms answered ${c.answered === null ? 'never' : c.answered + 'ms'} ok=${c.ok} receipt=${c.status}`;
-  const line = `trial ${String(i).padStart(2)}: ${cause}; doc ${d ?? '(not seen)'}; socket ${liveAt() === null ? 'never' : liveAt() + 'ms'}; at 5s [${at5.banners.join(', ') || 'no banner'}]; at ${settleMs / 1000}s ${atEnd.live ? 'live' : 'dead'} [${atEnd.banners.join(', ') || 'no banner'}]; push ${myCreates.map(fmtCreate).join(' / ') || 'none'}${trial.direct.some((c) => c.documentId === d) ? '; created by a direct create_document (not through the mirror)' : ''}; blob ${myBlobs.map(fmtBlob).join(', ') || 'none'}${stuck ? '; a push in this trial left a create at receipt=accepted' : ''}`;
+  const line = `trial ${String(i).padStart(2)}: ${cause}; doc ${d ?? '(not seen)'}; socket ${liveAt() === null ? 'never' : liveAt() + 'ms'}; at 5s [${at5.banners.join(', ') || 'no banner'}]; at ${settleMs / 1000}s ${atEnd.live ? 'live' : 'dead'} [${atEnd.banners.join(', ') || 'no banner'}]; push ${myCreates.map(fmtCreate).join(' / ') || 'none'}${trial.direct.some((c) => c.documentId === d) ? '; created by a direct create_document (not through the mirror)' : ''}; blob ${myBlobs.map(fmtBlob).join(', ') || 'none'}; pulls ${trial.pulls.map((p) => `${p.sent}->${p.answered ?? 'never'}${p.status && p.status !== 200 ? ' ' + p.status : ''}`).join(' ') || 'none'}${stuck ? '; a push in this trial left a create at receipt=accepted' : ''}${(() => { const other = trial.pushes.flatMap((p) => p.creates.filter((c) => c.documentId !== d).map((c) => `${c.documentId.replace(/-[a-z0-9]+-[0-9a-f]+$/, '')}@${p.sent}ms`)); return other.length ? `; this trial's pushes also carried creates of ${other.join(', ')}` : ''; })()}`;
   console.log(line); results.push(line);
   trial = null;
 }
