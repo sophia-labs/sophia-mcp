@@ -1,0 +1,70 @@
+{
+  "about": "The plan's fifteen demonstrations, each mapped per target to the checks that prove it. A check is <suite>/<check>; on each target `door` means that target's real door (on the laptop: door[native] when the engine serves the hosted shapes, else door[bare]; the adapter fixture never counts). An empty list means no check yet. `gaps` names what the mapped checks do not cover.",
+  "targets": ["laptop", "cf-local", "cf-real"],
+  "demonstrations": [
+    {
+      "id": 1,
+      "title": "fresh machine to working Sophia in one install command and `sophia up`",
+      "laptop": ["cli/doctor-on-clean-home", "cli/up-starts-one-engine", "cli/status-shows-engine", "cli/call-create-graph-then-list"],
+      "cf-local": [],
+      "cf-real": [],
+      "gaps": "the install command itself is not checked; binaries are given"
+    },
+    {
+      "id": 2,
+      "title": "app, two agent clients and the ride client share one engine and nothing unusable is left",
+      "laptop": ["home/live-record-never-removed", "home/engine-plus-two-clients-one-engine", "home/both-clients-list-same-graphs", "home/second-client-shares-engine", "home/no-extra-process-after-clients-exit", "home/after-clients-exit-nothing-unusable-left", "home/client-sigkill-leaves-nothing-unusable", "cli/second-up-attaches-same-pid", "cli/mcp-over-stdio-lists-same-graph"],
+      "cf-local": [],
+      "cf-real": [],
+      "gaps": "the app and the ride client are not driven; MCP clients stand in for them"
+    },
+    {
+      "id": 3,
+      "title": "an agent gets its own viewer token, reads and cannot write",
+      "laptop": ["door/viewer-reads-document", "door/viewer-write-refused", "door/client-set-identity-headers-change-nothing", "door/revoked-token-fails-next-request"],
+      "cf-local": ["door/viewer-reads-document", "door/viewer-write-refused", "door/client-set-identity-headers-change-nothing", "door/revoked-token-fails-next-request"],
+      "cf-real": ["door/viewer-reads-document", "door/viewer-write-refused", "door/client-set-identity-headers-change-nothing", "door/revoked-token-fails-next-request"],
+      "gaps": "the token is minted by the harness (`gardend token create --grant read-only`), not by the flow an agent would use"
+    },
+    {
+      "id": 4,
+      "title": "one unmodified client works against either door",
+      "laptop": ["door/unmodified-client-through-door", "home/no-flags-client-sees-engine-graph"],
+      "cf-local": ["door/unmodified-client-through-door"],
+      "cf-real": ["door/unmodified-client-through-door"],
+      "gaps": "green on one target shows one door; both doors means laptop and a cf target"
+    },
+    {
+      "id": 5,
+      "title": "kill -9 during an edit loses nothing confirmed",
+      "laptop": ["home/confirmed-edit-survives-kill9", "engine/kill9-leaves-record"],
+      "cf-local": [],
+      "cf-real": [],
+      "gaps": "the kill lands right after one confirmed write, not during a stream of edits"
+    },
+    {
+      "id": 6,
+      "title": "a sleeping graph costs storage only; five requests wake one engine",
+      "laptop": [],
+      "cf-local": ["door/cell-sleeps-when-idle", "door/cell-wakes-on-next-request", "door/stale-incarnation-fenced-after-wake"],
+      "cf-real": ["door/cell-sleeps-when-idle", "door/cell-wakes-on-next-request", "door/stale-incarnation-fenced-after-wake"],
+      "gaps": "declared skips only; the five-concurrent-requests wake is not written"
+    },
+    { "id": 7, "title": "backup, restore, move with one writer", "laptop": [], "cf-local": [], "cf-real": [] },
+    {
+      "id": 8,
+      "title": "a graph on your own machine answers at the hosted address",
+      "laptop": ["door/catalogue-lists-graphs", "door/activate-answers-ready", "door/mcp-initialize-under-prefix", "door/mcp-tools-list-under-prefix", "door/owner-writes-without-graph-argument", "door/owner-reads-back-without-graph-argument", "door/rest-read-under-prefix", "door/workspace-socket-without-incarnation-428", "door/workspace-socket-wrong-incarnation-409", "door/workspace-socket-syncs", "door/me-capabilities-answers", "door/another-graph-under-prefix-refused", "door/wrong-owner-gives-404"],
+      "cf-local": ["door/catalogue-lists-graphs", "door/activate-answers-ready", "door/mcp-initialize-under-prefix", "door/mcp-tools-list-under-prefix", "door/owner-writes-without-graph-argument", "door/owner-reads-back-without-graph-argument", "door/rest-read-under-prefix", "door/workspace-socket-without-incarnation-428", "door/workspace-socket-wrong-incarnation-409", "door/workspace-socket-syncs", "door/me-capabilities-answers", "door/another-graph-under-prefix-refused", "door/wrong-owner-gives-404"],
+      "cf-real": ["door/catalogue-lists-graphs", "door/activate-answers-ready", "door/mcp-initialize-under-prefix", "door/mcp-tools-list-under-prefix", "door/owner-writes-without-graph-argument", "door/owner-reads-back-without-graph-argument", "door/rest-read-under-prefix", "door/workspace-socket-without-incarnation-428", "door/workspace-socket-wrong-incarnation-409", "door/workspace-socket-syncs", "door/me-capabilities-answers", "door/another-graph-under-prefix-refused", "door/wrong-owner-gives-404"],
+      "gaps": "reached on 127.0.0.1; reaching it from elsewhere is demonstration 14"
+    },
+    { "id": 9, "title": "add and remove a part leaves no files", "laptop": [], "cf-local": [], "cf-real": [] },
+    { "id": 10, "title": "one ride suite on both chat hosts", "laptop": [], "cf-local": [], "cf-real": [] },
+    { "id": 11, "title": "a person signs in by emailed link and edits with another", "laptop": [], "cf-local": [], "cf-real": [] },
+    { "id": 12, "title": "every hosted graph and account reachable after the move", "laptop": [], "cf-local": [], "cf-real": [] },
+    { "id": 13, "title": "a week's bill within 30% of the model", "laptop": [], "cf-local": [], "cf-real": [] },
+    { "id": 14, "title": "expose and publish", "laptop": [], "cf-local": [], "cf-real": [] },
+    { "id": 15, "title": "a chat request becomes a shipped change", "laptop": [], "cf-local": [], "cf-real": [] }
+  ]
+}

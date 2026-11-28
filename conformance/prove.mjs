@@ -1,18 +1,25 @@
 #!/usr/bin/env node
-// The scoreboard: run the suites against given binaries, print a matrix,
-// write JSON lines, exit non-zero when anything is red, leave no process.
+// The scoreboard: run the suites against given binaries, print a matrix and
+// the demonstrations, write JSON lines, exit non-zero when anything is red,
+// leave no process.
 //
-//   node conformance/prove.mjs --engine <gardend> --mcp <sophia-mcp>
-//        [--only home,door] [--door-target bare,adapter] [--json out.jsonl] [--keep]
+//   node conformance/prove.mjs --engine <gardend> --mcp <sophia-mcp> [--sophia <sophia>]
+//        [--target laptop] [--only home,engine,door,cli] [--door-target auto|bare,adapter,native]
+//        [--json out.jsonl] [--keep]
 //
-// door targets: `bare` is the engine itself; `adapter` is the engine behind
-// door/fixtures/door-adapter.mjs (the hosted address shapes, emulated).
+// door targets: `bare` is the engine itself at the hosted shapes; `adapter`
+// is the engine behind door/fixtures/door-adapter.mjs; `native` is the engine
+// itself when it serves the hosted shapes (it answers /me/capabilities).
+// `auto` (default): native when the engine answers /me/capabilities, else bare
+// and adapter.
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { runHome } from './home/suite.mjs';
 import { runDoor } from './door/suite.mjs';
+import { runEngine } from './engine/suite.mjs';
+import { runCli } from './cli/suite.mjs';
 import { Engine } from './lib/engine.mjs';
 import { brief, callTool } from './lib/mcp-http.mjs';
 import { cleanEnv, describeProc, freePort, listProcs, makeRoot, procsUnder, reap, run, sleep } from './lib/proc.mjs';
@@ -20,15 +27,16 @@ import { Suite, isRed, parseArgs, printMatrix } from './lib/runner.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const a = parseArgs(process.argv.slice(2));
-if (!a.engine || !a.mcp) {
-  console.error('usage: node conformance/prove.mjs --engine <gardend> --mcp <sophia-mcp> [--only home,door] [--door-target bare,adapter] [--json out.jsonl] [--keep]');
-  process.exit(2);
-}
+const usage = 'usage: node conformance/prove.mjs --engine <gardend> --mcp <sophia-mcp> [--sophia <sophia>] [--target laptop] [--only home,engine,door,cli] [--door-target auto|bare,adapter,native] [--json out.jsonl] [--keep]';
+if (!a.engine || !a.mcp) { console.error(usage); process.exit(2); }
+const target = a.target || 'laptop';
+if (target !== 'laptop') { console.error(`--target ${target}: only the laptop target can run here (cf-local and cf-real need a deployment)`); process.exit(2); }
 const engine = path.resolve(a.engine), mcp = path.resolve(a.mcp);
+const sophia = a.sophia ? path.resolve(a.sophia) : undefined;
 for (const f of [engine, mcp]) if (!fs.existsSync(f)) { console.error(`not found: ${f}`); process.exit(2); }
-const only = new Set(String(a.only || 'home,door').split(','));
-const doorTargets = new Set(String(a['door-target'] || 'bare,adapter').split(','));
+const only = new Set(String(a.only || 'home,engine,door,cli').split(','));
 const root = makeRoot('sophia-prove-');
+const t00 = Date.now();
 
 // Whatever happens, kill what this run started.
 const killAllNow = () => { for (const p of procsUnder(root)) { try { process.kill(p.pid, 'SIGKILL'); } catch {} } };
@@ -37,48 +45,74 @@ process.on('uncaughtException', (e) => { console.error('prove: harness crashed:'
 process.on('unhandledRejection', (e) => { console.error('prove: harness crashed:', e); killAllNow(); process.exit(3); });
 
 const version = async (bin, args) => (await run(bin, args, { env: cleanEnv(), timeoutMs: 10000 })).stdout.trim().split('\n')[0];
+console.log(`target  ${target}`);
 console.log(`engine  ${engine}\n        ${await version(engine, ['--version'])}`);
 console.log(`client  ${mcp}\n        ${await version(mcp, ['--version'])}`);
+console.log(`sophia  ${sophia ? `${sophia}\n        ${await version(sophia, ['--version'])}` : '(none given)'}`);
 console.log(`root    ${root}\n`);
 
 const suites = [];
 const timings = [];
 const timed = async (label, fn) => { const t0 = Date.now(); const s = await fn(); timings.push([label, Date.now() - t0]); return s; };
+const notes = [];
 
 if (only.has('home')) {
   const home = await timed('home', () => runHome({ engine, mcp, root: path.join(root, 'home') }));
-  if (home.leftovers.length) console.log(`home suite reaped at its end: ${home.leftovers.join('; ')}`);
+  if (home.leftovers.length) notes.push(`home suite reaped at its end: ${home.leftovers.join('; ')}`);
   suites.push(home);
 }
+if (only.has('engine')) suites.push(await timed('engine', () => runEngine({ engine, root: path.join(root, 'engine') })));
+if (only.has('cli')) suites.push(await timed('cli', () => runCli({ engine, sophia, root: path.join(root, 'cli') })));
 
+let laptopDoor;
 if (only.has('door')) {
   const droot = path.join(root, 'door');
   const setup = new Suite('door-setup', { tags: ['harness'] });
   const eng = new Engine({ bin: engine, root: droot, home: path.join(droot, 'home'), profile: path.join(droot, 'profile'), name: 'engine' });
-  let viewer, adapter;
+  let viewer, editor, native = false;
   await setup.scenario('setup', async (t) => {
     await t.check('engine-starts', {}, async () => { await eng.start(); return `port ${eng.port} in ${eng.startMs} ms`; });
-    await t.check('door-graph-created', {}, async () => {
-      const r = await callTool(eng.mcpUrl, 'create_graph', { graph_id: 'door-probe', title: 'door probe' }, { token: eng.key });
-      if (!r.ok) throw new Error(`create_graph: ${brief(r)}`);
+    await t.check('door-graphs-created', {}, async () => {
+      for (const id of ['door-probe', 'door-other']) {
+        const r = await callTool(eng.mcpUrl, 'create_graph', { graph_id: id, title: id }, { token: eng.key });
+        if (!r.ok) throw new Error(`create_graph ${id}: ${brief(r)}`);
+      }
     });
-    await t.check('viewer-token-minted', {}, async () => { viewer = await eng.mintToken('read-only', 'door-viewer'); return 'grant read-only'; });
+    await t.check('role-tokens-minted', {}, async () => {
+      viewer = await eng.mintToken('read-only', 'door-viewer');
+      editor = await eng.mintToken('member', 'door-editor');
+    });
+    try { native = (await fetch(`${eng.base}/me/capabilities`, { headers: { authorization: `Bearer ${eng.key}` }, signal: AbortSignal.timeout(5000) })).status === 200; } catch {}
   });
   if (setup.records.some(isRed)) suites.push(setup);
   else {
+    const want = String(a['door-target'] || 'auto');
+    const targets = new Set(want === 'auto' ? (native ? ['native'] : ['bare', 'adapter']) : want.split(','));
+    notes.push(`door: the engine ${native ? 'answers' : 'does not answer'} /me/capabilities; door targets run: ${[...targets].join(', ')}`);
     const hooks = { mint: () => eng.mintToken('read-only', 'door-revoke-probe'), revoke: (id) => eng.revokeToken(id) };
-    const common = { owner: 'user:owner', graph: 'door-probe', ownerToken: eng.key, viewerToken: viewer.token, hooks };
-    if (doorTargets.has('bare')) suites.push(await timed('door[bare]', () => runDoor({ ...common, name: 'door[bare]', base: eng.base })));
-    if (doorTargets.has('adapter')) {
+    const roles = {
+      owner: { token: eng.key, as: "the profile's master key (selfhost-key.json)" },
+      editor: { token: editor.token, as: 'a `member` grant token' },
+      viewer: { token: viewer.token, as: 'a `read-only` grant token' },
+    };
+    const common = { owner: 'user:owner', graph: 'door-probe', otherGraph: 'door-other', roles, hooks, mcp, root: droot };
+    for (const name of ['native', 'bare']) {
+      if (!targets.has(name)) continue;
+      const s = await timed(`door[${name}]`, () => runDoor({ ...common, name: `door[${name}]`, base: eng.base }));
+      suites.push(s);
+      laptopDoor ||= s;
+    }
+    if (targets.has('adapter')) {
       const port = await freePort();
       const log = fs.openSync(path.join(droot, 'logs', 'adapter.log'), 'a');
-      adapter = spawn(process.execPath, [path.join(here, 'door', 'fixtures', 'door-adapter.mjs')], { env: cleanEnv({ HOME: path.join(droot, 'home'), UPSTREAM: eng.base, PORT: String(port) }), stdio: ['ignore', log, log] });
+      const adapter = spawn(process.execPath, [path.join(here, 'door', 'fixtures', 'door-adapter.mjs')], { env: cleanEnv({ HOME: path.join(droot, 'home'), UPSTREAM: eng.base, PORT: String(port) }), stdio: ['ignore', log, log] });
       fs.closeSync(log);
       const base = `http://127.0.0.1:${port}`;
       for (let i = 0; i < 100; i++) { try { if ((await fetch(`${base}/__log`)).ok) break; } catch {} await sleep(50); }
       suites.push(await timed('door[adapter]', () => runDoor({ ...common, name: 'door[adapter]', base })));
       adapter.kill('SIGTERM');
     }
+    notes.push(`door roles: ${suites.find((s) => s.roles)?.roles}`);
   }
   await eng.stop();
 }
@@ -101,11 +135,44 @@ suites.push(harness);
 
 const records = suites.flatMap((s) => s.sorted());
 printMatrix(records);
-console.log(timings.map(([l, ms]) => `${l} ${(ms / 1000).toFixed(1)} s`).join(' · '));
+console.log(timings.map(([l, ms]) => `${l} ${(ms / 1000).toFixed(1)} s`).join(' · ') + ` · total ${((Date.now() - t00) / 1000).toFixed(1)} s`);
+for (const n of notes) console.log(n);
+
+// ---- demonstrations
+const demos = JSON.parse(fs.readFileSync(path.join(here, 'demonstrations.json'), 'utf8'));
+const bySuite = new Map();
+for (const r of records) bySuite.set(`${r.suite}/${r.check}`, r);
+const resolve = (ref) => {
+  const [suite, ...rest] = ref.split('/');
+  const name = suite === 'door' ? laptopDoor?.name : suite;
+  return name ? bySuite.get(`${name}/${rest.join('/')}`) : undefined;
+};
+const demoRows = demos.demonstrations.map((d) => {
+  const cells = {};
+  for (const t of demos.targets) {
+    const refs = d[t] || [];
+    if (!refs.length) { cells[t] = 'no check yet'; continue; }
+    if (t !== target) { cells[t] = 'not run'; continue; }
+    const recs = refs.map(resolve);
+    const missing = recs.filter((r) => !r).length;
+    const red = recs.filter((r) => r && isRed(r)).length;
+    const skipped = recs.filter((r) => r?.result === 'skip').length;
+    const pass = recs.filter((r) => r?.result === 'pass').length;
+    cells[t] = red ? `red (${red}/${refs.length} red)` : missing || skipped ? `incomplete (${pass}/${refs.length} pass, ${skipped} skipped, ${missing} not run)` : `green (${pass}/${refs.length})`;
+  }
+  return { id: d.id, title: d.title, ...cells, gaps: d.gaps };
+});
+const w = Math.max(...demoRows.map((r) => r.title.length));
+console.log(`\ndemonstrations (laptop door = ${laptopDoor?.name || 'not run'}; the adapter never counts)`);
+console.log(`${'#'.padStart(2)}  ${'demonstration'.padEnd(Math.min(w, 70))}  ${demos.targets.map((t) => t.padEnd(28)).join('')}`);
+for (const r of demoRows) {
+  console.log(`${String(r.id).padStart(2)}  ${r.title.slice(0, 70).padEnd(Math.min(w, 70))}  ${demos.targets.map((t) => r[t].padEnd(28)).join('')}`);
+}
 
 if (a.json) {
   const lines = records.map((r) => JSON.stringify(r));
-  lines.push(JSON.stringify({ type: 'summary', engine, mcp, at: new Date().toISOString(), timings: Object.fromEntries(timings), red: records.filter(isRed).length, total: records.length }));
+  for (const r of demoRows) lines.push(JSON.stringify({ type: 'demonstration', ...r }));
+  lines.push(JSON.stringify({ type: 'summary', target, engine, mcp, sophia: sophia || null, at: new Date().toISOString(), timings: Object.fromEntries(timings), red: records.filter(isRed).length, total: records.length }));
   fs.writeFileSync(a.json, lines.join('\n') + '\n');
 }
 if (!a.keep) fs.rmSync(root, { recursive: true, force: true });
