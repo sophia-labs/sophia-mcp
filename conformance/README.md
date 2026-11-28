@@ -25,7 +25,7 @@ node conformance/prove.mjs --engine <gardend> --mcp <sophia-mcp> [--sophia <soph
 
 The plan has fifteen demonstrations. For each target, `demonstrations.json` maps each one to the checks that prove it, and `gaps` says what those checks leave out.
 
-On each target, `door/...` means that target's real door. On the laptop that is `door[native]` when the engine serves the hosted shapes, else `door[bare]`. The adapter fixture never counts.
+On each target, `door/...` means that target's native door. On the laptop that is `door[native]`, the engine itself serving the hosted shapes. `door[bare]` and the adapter fixture never count; without a native door, the door checks count as not run. Each demonstration's `notCovered` notes say what its checks do not prove; `--verbose` prints them.
 
 A demonstration on a target reads one of:
 - `green (n/n)`
@@ -52,6 +52,12 @@ Clients run with `SOPHIA_MCP_LOCAL_HEALTH_TIMEOUT=10`, so a client that cannot s
 | the starting client ends by EOF / SIGTERM / SIGKILL | `client-{stdin-eof,sigterm,sigkill}-leaves-nothing-unusable` |
 | stale record (engine killed -9) | `stale-record-replaced-by-client` |
 | durability | `confirmed-edit-survives-kill9`, `restart-replaces-stale-record` |
+
+**resolver group** (needs `--sophia`). `home/resolver-cases.json` holds one world per case: directories and files under a temporary HOME, environment names, and an optional flag. Each case expects a rule id and a directory relative to HOME. The cases cover all eight rule ids the client prints, and the precedence between every neighbouring pair of rules. Per case, the group runs:
+- `sophia home --json [--profile-dir <flag>]`, giving the row `resolver-client-<case>`.
+- When the engine has a `home` verb, `gardend home --json [--profile <flag>]`, giving the row `resolver-engine-<case>`. Until then that row is a skip saying "engine has no home verb yet".
+
+Each row compares rule id and directory, and checks that resolving created no files. `resolver-cases-cover-every-client-rule` checks that the cases produce every rule the client knows.
 
 The three `client-*-leaves-nothing-unusable` checks pass in one of two cases: no engine is left, or exactly one is left that its record names, that answers, and that the next client uses without starting a second.
 
@@ -96,7 +102,7 @@ Checks:
 - **Client:** `unmodified-client-through-door`
 - **Tokens:** `revoked-token-fails-next-request`
 - **REST:** `rest-read-under-prefix`
-- **Workspace socket:** `workspace-socket-without-incarnation-428`, `workspace-socket-wrong-incarnation-409`, `workspace-socket-syncs`
+- **Workspace socket:** `workspace-socket-without-incarnation-428`, `workspace-socket-wrong-incarnation-409`, `workspace-socket-syncs`. The incarnation comes from the `x-graph-incarnation` header of `GET <prefix>/documents/{graph}/workspace/blob`, as the hosted app and smoke test learn it.
 - **Capabilities:** `me-capabilities-answers`
 - **Hosted-only (`hosted`), declared skips:** `cell-sleeps-when-idle`, `cell-wakes-on-next-request`, `stale-incarnation-fenced-after-wake`
 
@@ -115,9 +121,13 @@ On a clean temporary HOME it checks, in order:
 4. `call-create-graph-then-list` (`sophia call <tool> '<json>' --json`)
 5. `second-up-attaches-same-pid`
 6. `mcp-over-stdio-lists-same-graph`
-7. `down-stops-engine`
-8. `status-after-down-shows-no-engine`
-9. `unknown-verb-exits-2`
+7. `token-new-viewer`, `token-ls-lists-without-secrets`, `token-revoke-takes-effect` (the revoked token gets 401 from the engine)
+8. `connect-claude-writes-a-working-mcp-json`: run in a project directory that already has another server in `.mcp.json`. The written entry is then started and must list the graph; the existing entry must be kept; the file must be mode 600.
+9. `up-withholds-key-when-not-a-terminal`: no key in piped output, and `keyWithheld: true` under `--json`.
+10. `down-stops-engine`, `status-after-down-shows-no-engine`, `unknown-verb-exits-2`
+11. `up-then-bare-serve-same-home`: `sophia up` on a fresh HOME, then `sophia down`, then `gardend serve` with no flags (port from `GARDEN_LOOPBACK_PORT`). It passes only if both used one directory. It is red until the engine adopts the home rule.
+
+Steps 7 to 9 skip with a reason when the binary lacks the verb or flag.
 
 ## Red today, and what turns it green
 
@@ -127,5 +137,6 @@ On a clean temporary HOME it checks, in order:
 | D2: a client on a served profile deletes the live record and fails | `live-record-never-removed`, `both-clients-list-same-graphs`, `record-intact-after-clients-exit`, `gardend-url-after-clients-exit`, `second-client-shares-engine` | the client attaches to a live record (green with 0.7.0) |
 | D3: a SIGKILLed client leaves an engine the next client cannot use | `client-sigkill-leaves-nothing-unusable` | the next client attaches (green with 0.7.0) |
 | D4: the engine does not serve `/o/{owner}/g/{graph}/…`, `/control/mcp`, `/me/capabilities` | all of `door[bare]` except the skips; on `door[adapter]`, the socket checks, `me-capabilities-answers` and `another-graph-under-prefix-refused` | the engine serves the hosted shapes itself (`door[native]`) |
+| split home: `sophia` defaults to `~/sophia`, a bare `gardend serve` to `~/.local/share/sophia` | `cli/up-then-bare-serve-same-home` (resolver engine rows skip) | the engine adopts the home rule and gains `gardend home --json` |
 | D5: `read-only` and `authoring` tokens get 403 `missing required scope mcp.tools.call` | `viewer-reads-document` | a read-only grant may call read tools over MCP |
 | engine predates round 1 | the engine suite's checks, except `kill9-leaves-record` and `token-create-accepts--profile-dir` | round-1 engine (green) |

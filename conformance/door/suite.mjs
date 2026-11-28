@@ -267,15 +267,18 @@ export async function runDoor(o) {
       ensure(status === 200 && body.includes(marker), `GET …/documents/${graph}/${docId}: HTTP ${status} ${body.slice(0, 100)}`);
     });
 
-    // The workspace socket: its incarnation comes from the graph's own list_graphs row.
-    let incarnation;
+    // The workspace socket: a client learns the incarnation the way the hosted
+    // app and smoke test do, from the `x-graph-incarnation` header of
+    // GET <prefix>/documents/{graph}/workspace/blob.
+    let incarnation, noInc;
     const wsBase = `${prefix.replace(/^http/, 'ws')}/hocuspocus/workspace/${enc(graph)}`;
     const httpBase = `${prefix}/hocuspocus/workspace/${enc(graph)}`;
-    const lg = await callTool(mcp, 'list_graphs', {}, own);
-    const row = (Array.isArray(lg.payload) ? lg.payload : lg.payload?.graphs || []).find((g) => (g.graphId ?? g.graph_id) === graph);
-    incarnation = row?.graphIncarnation ?? row?.graph_incarnation;
-    const noInc = `no graph incarnation discoverable under the prefix (list_graphs: ${brief(lg, 60)})`;
-
+    try {
+      const r = await fetch(`${prefix}/documents/${enc(graph)}/workspace/blob`, { headers: { authorization: `Bearer ${own.token}` }, signal: AbortSignal.timeout(20000) });
+      const body = await r.text();
+      incarnation = (r.headers.get('x-graph-incarnation') || '').trim() || undefined;
+      if (!incarnation) noInc = `GET …/documents/${graph}/workspace/blob answered HTTP ${r.status} with no x-graph-incarnation header${r.ok ? '' : ` (${body.replace(/\s+/g, ' ').slice(0, 80)})`}`;
+    } catch (e) { noInc = `GET …/workspace/blob: ${e.message}`; }
     await t.check('workspace-socket-without-incarnation-428', { known: 'D4' }, async () => {
       const r = await upgradeStatus(httpBase, own.token);
       ensure(r.status === 428, `upgrade with no graph_incarnation: ${r.status} ${r.body || ''}`);
