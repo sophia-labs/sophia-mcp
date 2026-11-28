@@ -25,7 +25,7 @@ permissions:
 env:
   # The engine under construction (public; branch claude/trusting-shannon-wh8vif).
   GARDEND_REPO: sophia-labs/gardend
-  GARDEND_COMMIT: 24701eb1f3743da608cfd866069eb0eaa66eef24
+  GARDEND_COMMIT: c4bae668265e8b173266610475b7e67ec7b19c46
   # The released engine for job 2: one commit of the `main-latest` prerelease.
   # Assets there are gardend-<sha>-<target>, each with a .sha256 beside it.
   GARDEND_SHA: c2f6e697419bdaafa6faed3338304b8d7cf40e57
