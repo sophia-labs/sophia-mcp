@@ -10,7 +10,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { Engine } from '../lib/engine.mjs';
-import { makeRoot, reap } from '../lib/proc.mjs';
+import { makeRoot, reap, sleep } from '../lib/proc.mjs';
 import { Suite, ensure, parseArgs, printMatrix, skip } from '../lib/runner.mjs';
 
 const GRAPH = 'garden';
@@ -33,9 +33,22 @@ async function open(bin, root, profile, name) {
     return { status: g.status, inc: g.headers.get('x-document-incarnation') };
   };
   const content = async (doc) => (await call('read_document', { graphId: GRAPH, documentId: doc, format: 'markdown' }))?.content;
-  return { eng, call, blob, content };
+  // An editor: the document's room over websocket, with the identity it holds; synced on the first message.
+  const room = (doc, inc) => new Promise((resolve) => {
+    const ws = new WebSocket(`${eng.base.replace(/^http/, 'ws')}/hocuspocus/docs/${GRAPH}/${encodeURIComponent(doc)}?document_incarnation=${inc}`, [`bearer.${eng.key}`]);
+    ws.binaryType = 'arraybuffer';
+    let settled = false;
+    const end = (v) => { if (!settled) { settled = true; clearTimeout(timer); resolve(v); } };
+    const timer = setTimeout(() => end({ ok: false, why: 'timeout' }), 5000);
+    ws.onopen = () => ws.send(new Uint8Array([0, 0, 1, 0]));
+    ws.onmessage = () => end({ ok: true, close: () => ws.close() });
+    ws.onerror = () => end({ ok: false, why: 'refused' });
+    ws.onclose = () => end({ ok: false, why: 'closed' });
+  });
+  return { eng, call, blob, content, room };
 }
 
+const treeBytes = (d) => { let n = 0; const walk = (x) => { for (const e of fs.readdirSync(x, { withFileTypes: true })) { const p = path.join(x, e.name); try { if (e.isDirectory()) walk(p); else n += fs.statSync(p).size; } catch {} } }; try { walk(d); } catch {} return n; };
 const createOp = (documentId) => ({ kind: 'documentLifecycle', operationId: `int-${randomUUID()}`, action: 'create', documentId, title: documentId, newDocumentIncarnation: randomUUID() });
 const receipt = (res) => res?.receipts?.[0]?.status;
 
@@ -171,8 +184,8 @@ export async function runIntegrity(ctx) {
     // makes all of them, one session of the engine under test judges them.
     {
       const rroot = path.join(root, 'repair'), profile = path.join(rroot, 'profile');
-      const names = ['repair-adopts-the-client-identity', 'repair-does-not-adopt-a-named-identity', 'a-refused-repair-names-its-error-and-is-not-re-run', 'repair-keeps-history-of-a-wiped-note', 'a-pull-does-not-wipe-a-note-with-a-stuck-create'];
-      const labels = { 'a-pull-does-not-wipe-a-note-with-a-stuck-create': 'pull-rewipes', 'a-refused-repair-names-its-error-and-is-not-re-run': 'refused-effect-unnamed' };
+      const names = ['repair-adopts-the-client-identity', 'repair-does-not-adopt-a-named-identity', 'a-refused-repair-names-its-error-and-is-not-re-run', 'repair-keeps-history-of-a-wiped-note', 'a-pull-does-not-wipe-a-note-with-a-stuck-create', 'repair-adopts-after-the-editor-leaves-and-fences-it', 'repair-waits-while-an-editor-is-connected'];
+      const labels = { 'a-pull-does-not-wipe-a-note-with-a-stuck-create': 'pull-rewipes', 'a-refused-repair-names-its-error-and-is-not-re-run': 'refused-effect-unnamed', 'repair-adopts-after-the-editor-leaves-and-fences-it': 'repair-waits-for-hosted-room', 'repair-waits-while-an-editor-is-connected': 'repair-waits-for-hosted-room' };
       if (!ctx.oldEngine || !fs.existsSync(ctx.oldEngine)) {
         for (const n of names) await t.skip(n, { known: labels[n] || 'stuck-create-repair' }, 'no --old-engine given: a stuck create cannot be made by racing a fixed engine');
       } else {
@@ -192,7 +205,7 @@ export async function runIntegrity(ctx) {
           }
           return undefined;
         };
-        const S = { adopt: await stuck('adopt'), named: await stuck('named'), wiped: await stuck('wiped'), pull: await stuck('pull') };
+        const S = { adopt: await stuck('adopt'), named: await stuck('named'), wiped: await stuck('wiped'), pull: await stuck('pull'), left: await stuck('left'), held: await stuck('held') };
         // The old engine re-runs every stuck create on any later push or pull,
         // emptying it: so the wipe and the named update come first, and the
         // text the other notes must keep is written last.
@@ -201,13 +214,16 @@ export async function runIntegrity(ctx) {
         if (S.wiped) await o.call('source_push', { graphId: GRAPH, graphIncarnation: g, operations: [S.wiped.op] });
         const wipedBefore = S.wiped && await o.content(S.wiped.op.documentId);
         if (S.named) await o.call('source_push', { graphId: GRAPH, graphIncarnation: g, operations: [update(S.named.op.documentId, S.named.X)] });
-        await write(S.named, 'named'); await write(S.adopt, 'adopt'); await write(S.pull, 'pull');
+        await write(S.named, 'named'); await write(S.adopt, 'adopt'); await write(S.left, 'left'); await write(S.held, 'held'); await write(S.pull, 'pull');
         await o.eng.stop();
         const ne = await open(ctx.engine, rroot, profile, 'engine');
+        const editors = {};
         try {
           const need = (s) => { if (!s) skip('the --old-engine left no stuck create in 20 tries (it may already be fixed)'); };
           const adopted = (r) => r?.receipts?.[0]?.outcome?.adoptedIdentity;
           let namedReceipt;
+          // Editors join the two room notes first, holding the foreign identity, so that no pull or push repairs them before their rows.
+          for (const k of ['left', 'held']) if (S[k]) editors[k] = await ne.room(S[k].op.documentId, S[k].X);
           // First, before any push here: a pull alone must not empty a stuck note.
           await t.check('a-pull-does-not-wipe-a-note-with-a-stuck-create', { known: 'pull-rewipes' }, async () => {
             need(S.pull);
@@ -253,6 +269,42 @@ export async function runIntegrity(ctx) {
             ensure(after === before && now === X, `after a pull and a push the named note reads ${JSON.stringify(String(after).slice(0, 60))} under ${now === X ? 'the named identity' : 'another identity'}`);
             return `effectErrorCode ${code}, effectRetryable false; a later pull and push left the note and its identity alone`;
           });
+          await t.check('repair-adopts-after-the-editor-leaves-and-fences-it', { known: 'repair-waits-for-hosted-room' }, async () => {
+            need(S.left);
+            const { op, X } = S.left;
+            const ed = editors.left;
+            ensure(ed?.ok, `setup: an editor with the foreign identity could not open the room (${ed?.why})`);
+            ed.close(); await sleep(1500);
+            const r = await ne.call('source_push', { graphId: GRAPH, graphIncarnation: g, operations: [op] });
+            const a = adopted(r);
+            ensure(a, `re-sent after the editor left: receipt ${receipt(r)}, effectErrorCode ${r?.receipts?.[0]?.effectErrorCode}, not adopted`);
+            ensure(Number(a.atMs) > 0 && Number.isInteger(Number(a.ledgerRevision)), `the adoption record lacks atMs or ledgerRevision: ${JSON.stringify(a).slice(0, 160)}`);
+            const back = await ne.room(op.documentId, X);
+            back.close?.();
+            ensure(!back.ok, 'an editor reconnecting with the old identity synced: not fenced');
+            const fresh = await ne.room(op.documentId, op.newDocumentIncarnation);
+            fresh.close?.();
+            ensure(fresh.ok, `with the client's identity the room does not open (${fresh.why})`);
+            ensure(String(await ne.content(op.documentId)).includes('written under the foreign identity'), 'the content did not survive the repair');
+            return `adopted after the editor left (atMs, ledgerRevision ${a.ledgerRevision}); the old identity is refused (${back.why}), the client's opens`;
+          });
+          await t.check('repair-waits-while-an-editor-is-connected', { known: 'repair-waits-for-hosted-room' }, async () => {
+            need(S.held);
+            const { op, X } = S.held;
+            const ed = editors.held;
+            ensure(ed?.ok, `setup: an editor with the foreign identity could not open the room (${ed?.why})`);
+            let r1;
+            try {
+              r1 = await ne.call('source_push', { graphId: GRAPH, graphIncarnation: g, operations: [op] });
+              const now = (await ne.blob(op.documentId)).inc;
+              ensure(!adopted(r1) && now === X, `re-sent while an editor is connected: ${adopted(r1) ? 'adopted' : 'not adopted'}, identity ${now === X ? 'the foreign one' : 'changed'}`);
+              ensure(r1?.receipts?.[0]?.effectRetryable === true, `effectRetryable is ${JSON.stringify(r1?.receipts?.[0]?.effectRetryable)} (code ${r1?.receipts?.[0]?.effectErrorCode})`);
+            } finally { ed.close(); }
+            await sleep(1500);
+            const r2 = await ne.call('source_push', { graphId: GRAPH, graphIncarnation: g, operations: [op] });
+            ensure(adopted(r2), `re-sent after the editor left: receipt ${receipt(r2)}, not adopted`);
+            return `while connected: not adopted, ${r1.receipts[0].effectErrorCode}, retryable true; after it left: adopted`;
+          });
           await t.check('repair-keeps-history-of-a-wiped-note', { known: 'stuck-create-repair' }, async () => {
             need(S.wiped);
             const { op } = S.wiped;
@@ -264,26 +316,42 @@ export async function runIntegrity(ctx) {
             ensure(found, `the pre-wipe text is in none of ${snaps.length} snapshots`);
             return `wiped at the source (${JSON.stringify(wipedBefore)}); adopted; the pre-wipe text is in snapshot ${found.slice(0, 22)}…`;
           });
-        } finally { await ne.eng.stop(); }
+        } finally { for (const ed of Object.values(editors)) ed?.close?.(); await ne.eng.stop(); }
       }
     }
     // ---- the offline pull's budget: a bundle that carries a few dozen notes.
+    let growth;
     await t.check('offline-pull-admits-what-the-bundle-carries', { known: 'pull-budget-counts-store' }, async () => {
-      const proot = path.join(root, 'budget');
-      const p = await open(ctx.engine, proot, path.join(proot, 'profile'), 'engine');
+      const proot = path.join(root, 'budget'), pdir = path.join(proot, 'profile');
+      const p = await open(ctx.engine, proot, pdir, 'engine');
       try {
         await p.call('create_graph', { graph_id: GRAPH, title: 'Garden' });
         const g = (await p.call('source_pull', { graphId: GRAPH }))?.graphIncarnation;
         const N = 40; // on 0.1.4 the store passes the old 32 MiB line between 30 and 40 one-line notes
+        const pushMs = [], grew = [];
         for (let i = 0; i < N; i++) {
           const op = createOp(`note-${i}`);
+          const s0 = treeBytes(pdir), t0 = Date.now();
           await p.call('source_push', { graphId: GRAPH, graphIncarnation: g, operations: [op] });
+          pushMs.push(Date.now() - t0); grew.push(treeBytes(pdir) - s0);
           await p.call('write_document', { graphId: GRAPH, document_id: op.documentId, content: `A line for note ${i}.` });
         }
+        growth = { pushMs, grew, store: treeBytes(pdir), N };
         const pull = await p.call('source_pull', { graphId: GRAPH });
         ensure(!pull?.rpcError, `source_pull of ${N} one-line notes: ${pull?.rpcError?.data?.code ?? pull?.rpcError?.message}`);
         return `${N} notes; the bundle is ${(JSON.stringify(pull).length / 1024).toFixed(0)} KiB of JSON`;
       } finally { await p.eng.stop(); }
+    });
+    // The engine seat's line: at 200 notes a create takes at most 300 ms and adds at most 200 KiB, the store under 64 MiB.
+    // At 40 notes: the slowest of the last ten creates under 300 ms, each create under 200 KiB, the store under 64 * 40 / 200 MiB.
+    await t.check('creates-stay-fast-and-small-as-the-graph-grows', { known: 'push-replays-every-projection' }, () => {
+      ensure(growth, 'cannot judge: the 40-note graph was not built');
+      const { pushMs, grew, store, N } = growth;
+      const late = Math.max(...pushMs.slice(-10)), big = Math.max(...grew), cap = 64 * 1024 * 1024 * N / 200;
+      ensure(late <= 300, `the slowest of the last ten creates took ${late} ms (first ${pushMs[0]} ms)`);
+      ensure(big <= 200 * 1024, `a create added ${(big / 1024).toFixed(0)} KiB to the store`);
+      ensure(store <= cap, `the store is ${(store / 1048576).toFixed(1)} MiB at ${N} notes (cap ${(cap / 1048576).toFixed(1)} MiB)`);
+      return `last ten creates at most ${late} ms; at most ${(big / 1024).toFixed(0)} KiB each; store ${(store / 1048576).toFixed(1)} MiB at ${N} notes`;
     });
   });
   await reap(root);

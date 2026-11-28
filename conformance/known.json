@@ -125,6 +125,16 @@
     "backup-carries-source-path": {
       "status": "open",
       "what": "a graph backup carries the source machine's home path inside graph.json and a few RDF triples"
+    },
+    "push-replays-every-projection": {
+      "status": "fixed",
+      "fixedIn": "engine >= a714d11",
+      "what": "every document-only push replayed every projection of the graph: creates slowed and the store grew with the graph (675 ms a create at 40 notes)"
+    },
+    "repair-waits-for-hosted-room": {
+      "status": "fixed",
+      "fixedIn": "engine >= 6e71e7e",
+      "what": "the repair waited for a hosted room rather than for connected editors: it adopted while an editor held the old identity, or never after the editor left; the adoption record had no atMs or ledgerRevision"
     }
   }
 }

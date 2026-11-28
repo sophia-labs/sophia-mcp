@@ -336,6 +336,12 @@ Repair and pull, on notes that `--old-engine` left stuck. `prove.mjs` defaults t
 
 The three other repair rows carry `stuck-create-repair`, fixed in engine >= 9a20b5e.
 
+Two room rows use an editor: a websocket client on the document's room, holding the foreign identity. Both editors join before the pull row, so that nothing repairs their notes early. Label `repair-waits-for-hosted-room`, fixed in engine >= 6e71e7e.
+- `repair-adopts-after-the-editor-leaves-and-fences-it`: adopted once the editor leaves, and the adoption record has `atMs` and `ledgerRevision`. A reconnect with the old identity is refused, and the client's identity opens.
+- `repair-waits-while-an-editor-is-connected`: not adopted while the editor is connected, with `effectRetryable` true. Adopted after it leaves.
+
+`creates-stay-fast-and-small-as-the-graph-grows` (label `push-replays-every-projection`, fixed in engine >= a714d11) reuses the 40-note graph of the budget row. It scales the engine seat's line for 200 notes (a create at most 300 ms and 200 KiB, the store under 64 MiB). At 40 notes the slowest of the last ten creates must stay under 300 ms, each create under 200 KiB, and the store under 12.8 MiB.
+
 Then `offline-pull-admits-what-the-bundle-carries`: 40 one-line notes and one `source_pull` (`pull-budget-counts-store`, fixed in engine >= 6d07207). On 0.1.4 the store passes the old 32 MiB line between 30 and 40 notes.
 
 The labels are `create-identity-window` and `create-resend-wipes`, both fixed in engine >= e267925. The rows map to demonstration 5.
