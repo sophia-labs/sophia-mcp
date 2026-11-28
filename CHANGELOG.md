@@ -54,6 +54,14 @@
   it starts.
 - `connect` keeps `.mcp.json` out of git and revokes the token of an entry
   it replaces.
+- **Doors.** `sophia door add|ls|use|rm`, `sophia login|logout` (token from
+  stdin or a file, kept in the OS keychain or an owner-only file),
+  `--door` / `SOPHIA_DOOR` on `graph` and `call`, and `sophia graph
+  ls|info|new`. A door that answers `/me/capabilities` is spoken to through
+  its grammar (control plane, per-graph addresses); an older engine through
+  `/mcp`. New exit codes: 3 not offered by this door, 4 refused by a role or
+  a binding.
+- `sophia call ... | head` no longer panics on a closed pipe.
 - The resolver, the record reader and the liveness test live in a small new
   crate in this repository, `sophia-home` (serde and serde_json only). The
   record reader also reads `engineVersion`, `storageFormat` and

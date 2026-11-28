@@ -68,6 +68,14 @@ fn handle(mut stream: TcpStream, root: &Path) {
 
 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Removes a temporary directory when the test ends.
+struct Cleanup(PathBuf);
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 fn tempdir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "sophia-mcp-update-{tag}-{}-{}",
@@ -134,9 +142,11 @@ fn fake_installed_exe(dir: &Path) -> PathBuf {
 #[tokio::test]
 async fn check_then_install_replaces_the_binary_after_verifying_its_checksum() {
     let root = tempdir("release");
+    let _cleanup_root = Cleanup(root.clone());
     publish_release(&root, "9.9.9", false);
     let base = serve(root);
     let install = tempdir("install");
+    let _cleanup_install = Cleanup(install.clone());
     let exe = fake_installed_exe(&install);
 
     let checked = update::run_update(&base, &exe, "0.5.0", true)
@@ -177,9 +187,11 @@ async fn check_then_install_replaces_the_binary_after_verifying_its_checksum() {
 #[tokio::test]
 async fn checksum_mismatch_refuses_and_leaves_the_binary_alone() {
     let root = tempdir("corrupt");
+    let _cleanup_root = Cleanup(root.clone());
     publish_release(&root, "9.9.9", true);
     let base = serve(root);
     let install = tempdir("install-corrupt");
+    let _cleanup_install = Cleanup(install.clone());
     let exe = fake_installed_exe(&install);
     let err = update::run_update(&base, &exe, "0.5.0", false)
         .await
@@ -192,6 +204,7 @@ async fn checksum_mismatch_refuses_and_leaves_the_binary_alone() {
 #[test]
 fn update_check_subcommand_reports_a_newer_release() {
     let root = tempdir("cli");
+    let _cleanup_root = Cleanup(root.clone());
     publish_release(&root, "9.9.9", false);
     let base = serve(root);
     let out = Command::new(env!("CARGO_BIN_EXE_sophia-mcp"))
@@ -216,9 +229,11 @@ fn update_check_subcommand_reports_a_newer_release() {
 #[test]
 fn startup_check_writes_only_to_stderr_and_only_once_a_day() {
     let root = tempdir("stdout");
+    let _cleanup_root = Cleanup(root.clone());
     publish_release(&root, "9.9.9", false);
     let base = serve(root);
     let cache = tempdir("cache");
+    let _cleanup_cache = Cleanup(cache.clone());
 
     let run = |expect_notice: bool| {
         let mut child = Command::new(env!("CARGO_BIN_EXE_sophia-mcp"))

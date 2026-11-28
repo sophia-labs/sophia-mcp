@@ -74,6 +74,8 @@ impl UserHome {
             .env("SOPHIA_MCP_NO_UPDATE_CHECK", "1")
             .env("NO_COLOR", "1")
             .env_remove("XDG_DATA_HOME")
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("DBUS_SESSION_BUS_ADDRESS")
             .env_remove("SOPHIA_HOME")
             .env_remove("SOPHIA_DOOR")
             .env_remove("SOPHIA_TOKEN")
@@ -784,4 +786,231 @@ fn logs_open_connect_replace_and_uninstall_against_a_real_engine() {
     assert_eq!(code, 0, "{v}");
     assert_eq!(v["purgedHome"], json!(home.display().to_string()));
     assert!(!home.exists());
+}
+
+fn with_stdin(u: &UserHome, args: &[&str], input: &str) -> Output {
+    let mut child = u
+        .cmd(env!("CARGO_BIN_EXE_sophia"))
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+/// Doors and logins, no engine needed.
+#[test]
+fn doors_are_stored_owner_only_and_tokens_never_come_from_arguments() {
+    let u = UserHome::new("doors");
+    let cfg = u.0.join(".config/sophia");
+    let (code, v) = u.json(&["door", "add", "here", "http://127.0.0.1:9", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(u.json(&["door", "add", "Bad", "http://x", "--json"]).0, 1);
+    assert_eq!(u.json(&["door", "add", "local", "http://x", "--json"]).0, 1);
+    assert_eq!(u.json(&["door", "add", "x", "ftp://x", "--json"]).0, 1);
+    // A token as an argument is a usage error.
+    assert_eq!(
+        u.sophia(&["login", "here", "sophia-lb-secret"])
+            .status
+            .code(),
+        Some(2)
+    );
+    let out = with_stdin(&u, &["login", "here", "--json"], "sophia-lb-from-stdin\n");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["stored"], "file", "no secret-service in this test");
+    let cred = cfg.join("credentials/here.token");
+    assert_eq!(
+        std::fs::read_to_string(&cred).unwrap(),
+        "sophia-lb-from-stdin"
+    );
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for p in [&cred, &cfg.join("doors.toml")] {
+            let mode = std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "{}", p.display());
+        }
+    }
+    let toml = std::fs::read_to_string(cfg.join("doors.toml")).unwrap();
+    assert!(!toml.contains("from-stdin"), "{toml}");
+    let tf = u.0.join("tok.txt");
+    std::fs::write(&tf, "sophia-lb-from-file\n").unwrap();
+    let (code, _) = u.json(&[
+        "login",
+        "here",
+        "--token-file",
+        tf.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(code, 0);
+    assert_eq!(
+        std::fs::read_to_string(&cred).unwrap(),
+        "sophia-lb-from-file"
+    );
+
+    let (_, ls) = u.json(&["door", "ls", "--json"]);
+    assert_eq!(ls["default"], "local");
+    assert_eq!(ls["doors"][1]["credential"], "file");
+    assert_eq!(u.json(&["door", "use", "here", "--json"]).0, 0);
+    assert_eq!(u.json(&["door", "ls", "--json"]).1["default"], "here");
+    assert_eq!(u.json(&["door", "use", "nope", "--json"]).0, 1);
+    let (code, v) = u.json(&["logout", "here", "--json"]);
+    assert_eq!((code, &v["forgotten"]), (0, &json!(true)));
+    assert!(!cred.exists());
+    let (code, v) = u.json(&["door", "rm", "here", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(u.json(&["door", "ls", "--json"]).1["default"], "local");
+    assert_eq!(u.json(&["graph", "ls", "--door", "nope", "--json"]).0, 1);
+}
+
+/// The door session against a real engine: the grammar path when the
+/// engine speaks it, the `/mcp` path when it does not.
+#[test]
+fn graph_verbs_and_calls_through_a_door() {
+    let Some(bin) = gardend("graph_verbs_and_calls_through_a_door") else {
+        return;
+    };
+    let bin_s = bin.display().to_string();
+    let u = UserHome::new("door-session");
+    let port = free_port();
+    let e = engine_args(&bin_s, port);
+    assert_eq!(run_json(&u, &["up", "--json"], &e).0, 0);
+    let url = format!("http://127.0.0.1:{port}");
+    assert_eq!(u.json(&["door", "add", "here", &url, "--json"]).0, 0);
+    let g = vec!["--garden-bin".to_string(), bin_s.clone()];
+    let (_, t) = run_json(
+        &u,
+        &[
+            "token", "new", "--label", "bot", "--role", "editor", "--json",
+        ],
+        &g,
+    );
+    let token = t["token"].as_str().unwrap().to_string();
+    let out = with_stdin(&u, &["login", "here", "--json"], &token);
+    assert_eq!(out.status.code(), Some(0));
+
+    let (code, ls) = run_json(&u, &["graph", "ls", "--door", "here", "--json"], &e);
+    assert_eq!(code, 0, "{ls}");
+    let grammar = ls["grammar"] == json!(true);
+    let (code, v) = run_json(
+        &u,
+        &["graph", "new", "notes", "--title", "Notes", "--json"],
+        &e,
+    );
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = run_json(
+        &u,
+        &["graph", "new", "other", "--door", "here", "--json"],
+        &e,
+    );
+    if grammar {
+        assert_eq!(code, 3, "not offered by this door: {v}");
+        assert_eq!(run_json(&u, &["graph", "new", "other", "--json"], &e).0, 0);
+    } else {
+        // The engine's own tool at /mcp; an editor (member) token lacks
+        // graphs.write: refused by its role.
+        assert_eq!(code, 4, "{v}");
+        assert_eq!(run_json(&u, &["graph", "new", "other", "--json"], &e).0, 0);
+    }
+    let (code, info) = run_json(
+        &u,
+        &["graph", "info", "notes", "--door", "here", "--json"],
+        &e,
+    );
+    assert_eq!(code, 0);
+    assert_eq!(info["graph"]["title"], "Notes");
+    assert_eq!(info["address"].is_string(), grammar);
+
+    let (code, v) = run_json(
+        &u,
+        &[
+            "call",
+            "write_document",
+            "--door",
+            "here",
+            "--graph",
+            "notes",
+            r#"{"document_id":"d1","title":"D","content":"door marker 9","format":"markdown"}"#,
+            "--json",
+        ],
+        &e,
+    );
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = run_json(
+        &u,
+        &[
+            "call",
+            "read_document",
+            "--door",
+            "here",
+            "--graph",
+            "notes",
+            r#"{"document_id":"d1","format":"markdown"}"#,
+            "--json",
+        ],
+        &e,
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["structuredContent"]["content"], "door marker 9");
+    let (code, v) = run_json(
+        &u,
+        &[
+            "call",
+            "read_document",
+            "--door",
+            "here",
+            "--graph",
+            "notes",
+            r#"{"graph_id":"other","document_id":"d1"}"#,
+            "--json",
+        ],
+        &e,
+    );
+    if grammar {
+        assert_eq!(code, 4, "refused by the binding: {v}");
+    } else {
+        assert_ne!(code, 4, "{v}");
+    }
+    let (code, ls) = run_json(&u, &["graph", "ls", "--json"], &e);
+    assert_eq!(code, 0);
+    let mut ids: Vec<String> = ls["graphs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g["graphId"].as_str().unwrap().to_string())
+        .collect();
+    ids.sort();
+    assert_eq!(ids, vec!["notes", "other"]);
+    // A closed pipe is not a panic.
+    let child = u
+        .cmd(env!("CARGO_BIN_EXE_sophia"))
+        .args(["call", "list_graphs", "{}"])
+        .args(&e)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut child = child;
+    drop(child.stdout.take());
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        !String::from_utf8_lossy(&out.stderr).contains("panicked"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_ne!(out.status.code(), Some(101));
 }

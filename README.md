@@ -60,6 +60,10 @@ sophia connect <other> --print   # the same JSON for any other harness
 sophia open        # open the link in a browser (prints it when there is no display)
 sophia logs        # the tail of the engine's log
 sophia uninstall   # remove fetched engines and logs; --purge --yes also the home
+sophia door add work https://sophia.example.com   # a door: a name for an address
+sophia login work < token.txt                     # its token (stdin or --token-file)
+sophia graph ls --door work ; sophia graph new notes --title Notes
+sophia call read_document --door work --graph notes '{"document_id":"d1"}'
 sophia home        # which home, and why
 sophia mcp         # serve MCP over stdio for an agent
 ```
@@ -82,6 +86,30 @@ never print a key.
 (a mismatch is refused), and installs it with its `ui/` and `services/` under
 `~/.local/share/sophia-cli/engines/<version>/` (macOS: `~/Library/Application
 Support/sophia-cli/engines`), outside every home. Later runs use it.
+
+**Doors.** A door is one address `sophia` talks to. `local` always exists
+and means this home's engine (attach or start); `sophia door add|ls|use|rm`
+names others, in `~/.config/sophia/doors.toml` (owner-only; never a token).
+Which door: `--door <name|url>`, else `SOPHIA_DOOR`, else `sophia door use`,
+else `local`. `sophia login <door>` reads a token from stdin or
+`--token-file` (never an argument) and keeps it in the OS keychain when a
+secret-service is reachable (`secret-tool` on Linux, `security` on macOS),
+else in an owner-only file under `~/.config/sophia/credentials/`; it says
+which. `SOPHIA_TOKEN` still wins. `sophia mcp --backend <door name>` uses the
+door's address and stored token too.
+
+A door that answers `GET /me/capabilities` speaks the door grammar: `graph`
+verbs go through its control plane (`/control/mcp`), and `call --graph <g>`
+goes to that graph's own address (`/o/{owner}/g/{g}/mcp`, after
+`/activate`), with the arguments as given; the address binds the call, so a
+call naming another graph is the door's to refuse. A door that does not
+answer (an older engine) is spoken to at `/mcp`, with `graph_id` added.
+`graph new` uses the control plane's `create_graph` when offered; otherwise
+`local` uses the engine's own tool and other doors exit 3.
+
+Exit codes: 0 done, 1 failed, 2 usage, **3 not offered by this door**, **4
+refused by a role or a binding** (HTTP 403, a missing scope, a token bound
+to another graph).
 
 **Install.** `scripts/install.sh` installs `sophia` and `sophia-mcp` from
 this repository's latest GitHub release for this OS and CPU into
@@ -666,7 +694,8 @@ src/
   app.rs               build backend → serve stdio (shared with `sophia mcp`)
   bin/sophia.rs        the sophia binary (thin)
   sophia/              its verbs, one module each (up, down, status, call, doctor,
-                       token, connect), plus identity.rs and takehome.rs
+                       token, connect, open, logs, uninstall, graph, door_cmd),
+                       plus doors.rs, identity.rs and takehome.rs
   engines.rs           fetching and installing an engine release
   cli_state.rs         sophia's data directory: engines, logs, per-home notes
   config.rs            clap CLI + env config
@@ -696,6 +725,7 @@ tests/
   install_script.rs    scripts/install.sh against a local fake release
 scripts/
   sophia-session.sh    one scripted sophia session against a real engine
+  sophia-door-session.sh  the same through doors: grammar and fallback paths
   install.sh           installs sophia from the latest release (checksum-verified)
   real-fetch-check.sh  the real engine fetch from GitHub, end to end, with timing
 crates/sophia-home/    the home resolver, discovery record, liveness test, owner key

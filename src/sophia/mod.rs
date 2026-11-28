@@ -15,7 +15,10 @@ use crate::config::Cli;
 mod call;
 mod connect;
 pub mod doctor;
+mod door_cmd;
+pub mod doors;
 mod down;
+mod graph;
 pub mod identity;
 mod logs;
 mod open;
@@ -68,6 +71,16 @@ pub enum Verb {
     Logs(LogsArgs),
     /// Remove fetched engines, logs and notes; with --purge --yes, the home.
     Uninstall(UninstallArgs),
+    /// Doors: names for the addresses sophia talks to (`local` always exists).
+    #[command(subcommand)]
+    Door(DoorVerb),
+    /// Store a token for a door (from stdin or --token-file).
+    Login(LoginArgs),
+    /// Forget a door's stored token.
+    Logout(LogoutArgs),
+    /// Graphs, through a door.
+    #[command(subcommand)]
+    Graph(GraphVerb),
 }
 
 #[derive(Debug, Clone, Args)]
@@ -204,10 +217,157 @@ pub struct CallArgs {
     pub tool: String,
     /// The tool's arguments as a JSON object (default `{}`).
     pub arguments: Option<String>,
+    /// Send the call to this graph's own address (a door that speaks the
+    /// grammar), or name it as `graph_id` (one that does not).
+    #[arg(long, value_name = "GRAPH")]
+    pub graph: Option<String>,
+    #[command(flatten)]
+    pub door: DoorArgs,
+}
+
+/// Which door, and how to reach the `local` one.
+#[derive(Debug, Clone, Args)]
+pub struct DoorArgs {
+    /// The door: a name from `sophia door ls`, `local`, or a URL (default:
+    /// SOPHIA_DOOR, else `sophia door use`, else local).
+    #[arg(long, value_name = "NAME|URL")]
+    pub door: Option<String>,
     #[command(flatten)]
     pub common: Common,
     #[command(flatten)]
     pub engine: Engine,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DoorVerb {
+    /// Add (or update) a door: a name for a base URL.
+    Add(DoorAddArgs),
+    /// List the doors (`local` always exists).
+    Ls(Common),
+    /// Make a door the default.
+    Use(DoorNameArgs),
+    /// Remove a door and its stored token.
+    Rm(DoorNameArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct DoorAddArgs {
+    pub name: String,
+    /// The door's base URL, e.g. https://sophia.example.com or http://127.0.0.1:7674.
+    pub url: String,
+    /// The owner its graphs live under (default: what the door says).
+    #[arg(long)]
+    pub owner: Option<String>,
+    #[command(flatten)]
+    pub common: Common,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct DoorNameArgs {
+    pub name: String,
+    #[command(flatten)]
+    pub common: Common,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct LoginArgs {
+    /// The door to store a token for.
+    pub door: String,
+    /// Read the token from this file (default: stdin). Never an argument.
+    #[arg(long, value_name = "PATH")]
+    pub token_file: Option<PathBuf>,
+    #[command(flatten)]
+    pub common: Common,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct LogoutArgs {
+    pub door: String,
+    #[command(flatten)]
+    pub common: Common,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum GraphVerb {
+    /// The graphs this door shows you.
+    Ls(DoorArgs),
+    /// One graph: owner, role, state and (grammar doors) its address.
+    Info(GraphIdArgs),
+    /// Create a graph through the door (exit 3 if the door offers none).
+    New(GraphNewArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct GraphIdArgs {
+    pub id: String,
+    #[command(flatten)]
+    pub door: DoorArgs,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct GraphNewArgs {
+    pub id: String,
+    #[arg(long)]
+    pub title: Option<String>,
+    #[command(flatten)]
+    pub door: DoorArgs,
+}
+
+/// Not offered by this door.
+pub const EXIT_NOT_OFFERED: i32 = 3;
+/// Refused by a role or a binding.
+pub const EXIT_REFUSED: i32 = 4;
+
+/// An error that carries its exit code.
+#[derive(Debug)]
+pub struct Coded {
+    pub code: i32,
+    pub message: String,
+}
+
+impl Coded {
+    pub fn new(code: i32, message: impl Into<String>) -> Self {
+        Coded {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for Coded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Coded {}
+
+/// The exit code for a failed verb: a [`Coded`] error's own; 4 for a door's
+/// refusal by role or binding (HTTP 403, JSON-RPC -32003 missing scope,
+/// -32004 bound to another graph); 3 for JSON-RPC -32601 (not offered);
+/// else 1.
+pub fn exit_code_for(err: &anyhow::Error) -> i32 {
+    if let Some(c) = err.chain().find_map(|e| e.downcast_ref::<Coded>()) {
+        return c.code;
+    }
+    let text = format!("{err:#}");
+    if text.contains("returned HTTP 403")
+        || text.contains("JSON-RPC error -32003")
+        || text.contains("JSON-RPC error -32004")
+    {
+        EXIT_REFUSED
+    } else if text.contains("JSON-RPC error -32601") {
+        EXIT_NOT_OFFERED
+    } else {
+        1
+    }
+}
+
+/// Write to stdout; a closed pipe (`sophia call ... | head`) is not an error.
+fn print_out(text: &str) {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{text}").and_then(|()| out.flush());
 }
 
 #[derive(Debug, Clone, Args)]
@@ -299,6 +459,10 @@ pub async fn main() -> i32 {
             if let Some(sub) = matches.subcommand_matches("mcp") {
                 cli.apply_env_names(sub, &sophia_home::process_env);
             }
+            if let Err(e) = door_for_mcp(&mut cli) {
+                eprintln!("Error: {e:#}");
+                return 1;
+            }
             crate::app::init_tracing("info");
             match crate::app::run(cli).await {
                 Ok(()) => 0,
@@ -313,15 +477,20 @@ pub async fn main() -> i32 {
             let json = verb_json(&verb);
             let outcome = match run_verb(verb).await {
                 Ok(outcome) => outcome,
-                Err(e) => Outcome::failed(json!({"ok": false, "error": format!("{e:#}")}), {
-                    format!("sophia: {e:#}")
-                }),
+                Err(e) => {
+                    let code = exit_code_for(&e);
+                    Outcome {
+                        code,
+                        json: json!({"ok": false, "exitCode": code, "error": format!("{e:#}")}),
+                        text: format!("sophia: {e:#}"),
+                    }
+                }
             };
             if json {
-                println!("{}", outcome.json);
+                print_out(&outcome.json.to_string());
             } else if outcome.code == 0 {
                 if !outcome.text.is_empty() {
-                    println!("{}", outcome.text);
+                    print_out(&outcome.text);
                 }
             } else {
                 eprintln!("{}", outcome.text);
@@ -331,12 +500,31 @@ pub async fn main() -> i32 {
     }
 }
 
+/// `sophia mcp --backend <door name>` (or SOPHIA_DOOR naming one): use that
+/// door's URL, its owner when `--owner` is not given, and its stored token
+/// when no `--token` / SOPHIA_TOKEN is.
+fn door_for_mcp(cli: &mut Cli) -> anyhow::Result<()> {
+    let name = cli.backend.trim().to_string();
+    if cli.is_local() || doors::is_url(&name) {
+        return Ok(());
+    }
+    let dir = doors::config_dir_for_process()?;
+    let door = doors::resolve(Some(&name), &|_| None, &dir)?;
+    cli.backend = door.url.clone().unwrap_or_default();
+    if cli.owner.is_none() {
+        cli.owner = door.owner.clone();
+    }
+    if cli.token.is_none() {
+        cli.token = door.stored_token.clone();
+    }
+    Ok(())
+}
+
 fn verb_json(verb: &Verb) -> bool {
     match verb {
         Verb::Mcp(_) => false,
         Verb::Home(c) | Verb::Down(c) | Verb::Status(c) => c.json,
         Verb::Up(v) => v.common.json,
-        Verb::Call(a) => a.common.json,
         Verb::Doctor(a) => a.common.json,
         Verb::Token(TokenVerb::New(a)) => a.token.common.json,
         Verb::Token(TokenVerb::Ls(a)) => a.common.json,
@@ -345,6 +533,15 @@ fn verb_json(verb: &Verb) -> bool {
         Verb::Open(v) => v.common.json,
         Verb::Logs(a) => a.common.json,
         Verb::Uninstall(a) => a.common.json,
+        Verb::Door(DoorVerb::Add(a)) => a.common.json,
+        Verb::Door(DoorVerb::Ls(c)) => c.json,
+        Verb::Door(DoorVerb::Use(a)) | Verb::Door(DoorVerb::Rm(a)) => a.common.json,
+        Verb::Login(a) => a.common.json,
+        Verb::Logout(a) => a.common.json,
+        Verb::Graph(GraphVerb::Ls(a)) => a.common.json,
+        Verb::Graph(GraphVerb::Info(a)) => a.door.common.json,
+        Verb::Graph(GraphVerb::New(a)) => a.door.common.json,
+        Verb::Call(a) => a.door.common.json,
     }
 }
 
@@ -372,6 +569,10 @@ async fn run_verb(verb: Verb) -> anyhow::Result<Outcome> {
         Verb::Open(v) => open::run(&v).await,
         Verb::Logs(a) => logs::run(&a),
         Verb::Uninstall(a) => uninstall::run(&a).await,
+        Verb::Door(d) => door_cmd::run(&d),
+        Verb::Login(a) => door_cmd::login(&a),
+        Verb::Logout(a) => door_cmd::logout(&a),
+        Verb::Graph(g) => graph::run(&g).await,
     }
 }
 

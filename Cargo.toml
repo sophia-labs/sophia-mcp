@@ -62,6 +62,7 @@ async-trait = "0.1"
 sha2 = "0.10"
 flate2 = "1"
 tar = "0.4"
+toml = "0.9"
 sophia-home = { path = "crates/sophia-home", version = "0.1.0" }
 
 [target.'cfg(unix)'.dependencies]

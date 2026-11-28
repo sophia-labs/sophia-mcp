@@ -1,21 +1,52 @@
-//! `sophia call <tool> '<json arguments>'`: one MCP `tools/call` against the
-//! home's engine (attached, or started and left running). A tool error, or a
-//! result marked `isError`, exits 1.
+//! `sophia call <tool> '<json arguments>' [--door d] [--graph g]`: one MCP
+//! `tools/call` through a door.
+//!
+//! With `--graph`, a door that speaks the grammar gets the call at that
+//! graph's own address (`<base>/o/{owner}/g/{graph}/mcp`, after waking it),
+//! with the arguments as given: the address names the graph, so no graph
+//! argument is added, and a call that names another graph is the door's to
+//! refuse (exit 4). A door that speaks no grammar gets it at `<base>/mcp`
+//! with `graph_id` added when the arguments name none. Without `--graph`,
+//! `local` (and a door with no grammar) takes it at `/mcp`, as before, and
+//! any other door at its control plane. A tool error, or a result marked
+//! `isError`, exits 1; a refusal by a role or a binding exits 4.
 
 use anyhow::{anyhow, Context};
 use serde_json::{json, Value};
 
+use super::doors;
 use super::{CallArgs, Outcome};
-use crate::backend::local::LocalGarden;
 use crate::backend::Backend;
 
 pub async fn run(a: &CallArgs) -> anyhow::Result<Outcome> {
-    let arguments = parse_arguments(a.arguments.as_deref())?;
-    let home = a.common.resolved()?;
-    let local = LocalGarden::start(a.engine.options(home.dir.clone()))
-        .await
-        .context("reaching the engine")?;
-    let result = local
+    let mut arguments = parse_arguments(a.arguments.as_deref())?;
+    let home = a.door.common.resolved()?;
+    let dir = doors::config_dir_for_process()?;
+    let door = doors::resolve(a.door.door.as_deref(), &sophia_home::process_env, &dir)?;
+    let c = doors::connect(door, &a.door.engine, &home.dir).await?;
+    let client = match (&a.graph, c.grammar()) {
+        (Some(g), true) => {
+            c.activate(g).await?;
+            crate::backend::RemoteHttp::new(
+                c.graph_url(g)?,
+                c.auth(),
+                std::time::Duration::from_secs(120),
+                false,
+            )?
+        }
+        (Some(g), false) => {
+            let named = ["graph_id", "graphId"]
+                .iter()
+                .any(|k| arguments.get(*k).is_some());
+            if !named {
+                arguments["graph_id"] = json!(g);
+            }
+            c.direct()?
+        }
+        (None, _) if c.local || !c.grammar() => c.direct()?,
+        (None, _) => c.control()?,
+    };
+    let result = client
         .call_tool(json!({"name": a.tool, "arguments": arguments}))
         .await
         .with_context(|| format!("tool {}", a.tool))?;
