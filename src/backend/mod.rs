@@ -5,8 +5,9 @@
 //!   * [`RemoteHttp`] — a reqwest MCP client to one existing endpoint with auth
 //!     headers. Used directly for an explicit `--backend <url>/mcp`, and reused
 //!     internally by the local backend once garden's loopback is up.
-//!   * [`LocalGarden`] — starts a headless `gardend` subprocess, then delegates
-//!     to a `RemoteHttp` pointed at its loopback `/mcp`. (`--backend local`)
+//!   * [`LocalGarden`] — attaches to the engine serving the Sophia home (or
+//!     starts `gardend serve` for it, left running), then delegates to a
+//!     `RemoteHttp` pointed at its loopback `/mcp`. (`--backend local`)
 //!   * [`GatewayBackend`] — a platform-next gateway base URL + `--owner` +
 //!     `--graph`: the union of the gateway's control-plane tools and the bound
 //!     graph's cell tools, `graph_id` routing to sibling graphs, and
@@ -77,4 +78,10 @@ pub trait Backend: Send + Sync {
     fn take_notifications(&self) -> Option<tokio::sync::mpsc::UnboundedReceiver<Value>> {
         None
     }
+
+    /// Release what this backend owns before the process exits. Called once
+    /// by `main` after the stdio session ends (stdin closed, SIGINT or
+    /// SIGTERM). Most backends own nothing; `LocalGarden --ephemeral` stops
+    /// its private engine here. A shared local engine is left running.
+    async fn shutdown(&self) {}
 }

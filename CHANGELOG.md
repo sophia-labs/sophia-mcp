@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.7.0 — 2026-11-28
+
+- **One engine per Sophia home.** `--backend local` no longer starts a
+  private engine of its own. If an engine already serves the home (a
+  `gardend serve` you started, another MCP client, the app), sophia-mcp
+  attaches to it with the owner key from `<home>/selfhost-key.json`. If none
+  does, it starts `gardend serve --profile <home> --port <port>` in the
+  background and attaches; that engine keeps running after sophia-mcp exits.
+  Two clients starting together end up on the same engine.
+- **The discovery record is the engine's.** sophia-mcp no longer deletes
+  `<home>/loopback.json` before starting (it used to, even while an engine
+  was using it). A stale record is replaced by the next engine.
+- **The home moved.** It is now `--profile-dir`, else `SOPHIA_HOME`, else the
+  older `SOPHIA_MCP_PROFILE_DIR` / `GARDEN_PROFILE_DIR`, else `~/sophia` if it
+  exists, else the engine's default profile if it exists, else `~/sophia`. The
+  old default `~/.sophia-mcp/profile` is no longer used unless you name it;
+  to keep using it, set `SOPHIA_HOME=~/.sophia-mcp/profile`.
+  `sophia-mcp home [--json]` prints the home and the rule that chose it.
+- **`--ephemeral`** keeps the old private engine for those who want it. It is
+  now stopped with SIGTERM, a short wait, then a kill (it used to be killed
+  outright, which orphaned the services it supervised), and it refuses a home
+  an engine already serves.
+- **New env names:** `SOPHIA_HOME`, `SOPHIA_URL` (for `--backend`) and
+  `SOPHIA_TOKEN` (for `--token`). The older names still work; the new ones win.
+- The resolver, the record reader and the liveness test live in a small new
+  crate in this repository, `sophia-home` (serde and serde_json only).
+
 ## 0.6.2 — 2026-10-12
 
 - **Behind Cloudflare Access.** `--cf-access-client-id` /

@@ -71,25 +71,41 @@ is set.
 sophia-mcp
 ```
 
-That's it. With no arguments sophia-mcp:
+That's it. With no arguments sophia-mcp uses **the one engine for your Sophia
+home**:
 
-1. spawns a headless **`gardend`** on a local profile dir (default
-   `~/.sophia-mcp/profile`, created on first run),
-2. waits for its `/health`,
-3. discovers the loopback endpoint + token from garden's `loopback.json`,
-4. proxies your agent's MCP traffic to `http://127.0.0.1:<port>/mcp`.
+1. it finds the home (see below; `sophia-mcp home` prints which one and why),
+2. if an engine is already serving it (`gardend serve`, another MCP client,
+   the app), it **attaches** to that engine, using the owner key in
+   `<home>/selfhost-key.json`,
+3. otherwise it **starts** `gardend serve --profile <home> --port <port>` in
+   the background, waits for it, and attaches. That engine **keeps running**
+   after sophia-mcp exits, so the next client (or your browser) finds it.
 
 Your agent immediately sees garden's full tool catalog (`search_documents`,
 `read_document`, `write_document`, `remember`, `list_graphs`, …) — **none of it
 hardcoded in sophia-mcp**.
 
-**Restarting just works.** Stopping sophia-mcp and starting it again against
-the same `--profile-dir` (the common case: restarting your MCP client) spawns
-a fresh `gardend` cleanly, with no manual cleanup step. sophia-mcp clears any
-`loopback.json` left over from the prior run before spawning, so it can only
-ever observe the manifest the new `gardend` writes — never a stale one
-pointing at a now-dead port from the process that just exited.
-Closing stdin, SIGINT, and SIGTERM all release the local child before exit.
+Several clients at once share one engine: if two start together, one starts
+the engine and the other attaches to it. sophia-mcp never writes or deletes
+the engine's discovery record (`<home>/loopback.json`); a stale record left by
+an engine that died is simply replaced by the next engine.
+
+**The home**, first match wins: `--profile-dir <dir>`; env `SOPHIA_HOME`; the
+older names `SOPHIA_MCP_PROFILE_DIR` and `GARDEN_PROFILE_DIR`; `~/sophia` if
+it exists; the engine's own default profile if it exists
+(`~/.local/share/sophia` or `$XDG_DATA_HOME/sophia` on Linux,
+`~/Library/Application Support/Sophia` on macOS, `%LOCALAPPDATA%\Sophia` on
+Windows); otherwise `~/sophia`.
+
+```bash
+sophia-mcp home          # the directory, and the rule that chose it
+sophia-mcp home --json   # {"home": ..., "rule": ..., "reason": ...}
+```
+
+**A private engine instead:** `--ephemeral` runs an engine for this client
+only, the pre-0.7 behaviour. It is stopped when the client exits (SIGTERM, a
+short wait, then a kill), and it refuses a home that an engine already serves.
 
 ### Prerequisite: the `gardend` binary
 
@@ -106,6 +122,9 @@ order:
    `../garden/src-tauri/target/release/examples/gardend`, falling back to the
    `debug` variant,
 4. `gardend` on `PATH`.
+
+The binary needs the `serve` verb (`gardend serve --help`); `--ephemeral` runs
+it with no verb instead, as before.
 
 Build it once from the garden repo. `gardend` is a cargo **example**, not a
 `[[bin]]` — garden's desktop Tauri bundler copies every manifest `[[bin]]`
@@ -434,12 +453,12 @@ already running Choreograph Session.
 
 ## CLI / config
 
-Every flag has an env var twin.
+Every flag has an env var twin. Where two names are listed, the first wins.
 
 | Flag | Env | Default | Meaning |
 |---|---|---|---|
-| `--backend` | `SOPHIA_MCP_BACKEND` | `local` | `local`, or a backend URL |
-| `--token` | `SOPHIA_MCP_TOKEN` | — | bearer token for REMOTE. **Prefer the env var** — a token on the command line is visible to anyone who can list this machine's processes for as long as sophia-mcp runs |
+| `--backend` | `SOPHIA_URL` (or `SOPHIA_MCP_BACKEND`) | `local` | `local`, or a backend URL |
+| `--token` | `SOPHIA_TOKEN` (or `SOPHIA_MCP_TOKEN`) | — | bearer token for REMOTE. **Prefer the env var** — a token on the command line is visible to anyone who can list this machine's processes for as long as sophia-mcp runs |
 | `--header` | `SOPHIA_MCP_HEADERS` | — | extra header for a REMOTE backend, `'Name: value'` (repeatable; env is one per line or `;`-separated); sent to the backend only, values never logged |
 | `--cf-access-client-id` | `CF_ACCESS_CLIENT_ID` | — | Cloudflare Access service-token Client ID, sent as `CF-Access-Client-Id` (see *Behind Cloudflare Access*) |
 | `--cf-access-client-secret` | `CF_ACCESS_CLIENT_SECRET` | — | its Client Secret, sent as `CF-Access-Client-Secret`. **Prefer the env var** |
@@ -455,10 +474,11 @@ Every flag has an env var twin.
 | `--activation-poll` | `SOPHIA_MCP_ACTIVATION_POLL` | `2` | seconds between activation polls; base of the re-probe backoff (gateway-only) |
 | `--request-timeout` | `SOPHIA_MCP_REQUEST_TIMEOUT` | `120` | per-request ceiling (connect + send + full response read) for any single HTTP request — applies to every backend, not just the gateway |
 | `--unified-mcp-fallback` | `SOPHIA_MCP_UNIFIED_MCP_FALLBACK` | `false` | also try `{base}/mcp` for control tools when `/control/mcp` is 404 (gateway-only) |
-| `--profile-dir` | `SOPHIA_MCP_PROFILE_DIR` | `~/.sophia-mcp/profile` | LOCAL data dir |
+| `--profile-dir` | `SOPHIA_HOME` (or `SOPHIA_MCP_PROFILE_DIR`, `GARDEN_PROFILE_DIR`) | see *The home* | LOCAL: the Sophia home (the engine's profile directory) |
+| `--ephemeral` | — | off | LOCAL: a private engine stopped when this client exits |
 | `--garden-bin` | `SOPHIA_MCP_GARDEN_BIN` | auto-discover | LOCAL `gardend` path |
-| `--local-port` | `SOPHIA_MCP_LOCAL_PORT` | `0` (OS-assigned) | LOCAL loopback port |
-| `--local-health-timeout` | `SOPHIA_MCP_LOCAL_HEALTH_TIMEOUT` | `30` | seconds to wait for `/health` |
+| `--local-port` | `SOPHIA_MCP_LOCAL_PORT` | `0` (OS-assigned) | LOCAL: port for an engine this client starts (ignored when attaching) |
+| `--local-health-timeout` | `SOPHIA_MCP_LOCAL_HEALTH_TIMEOUT` | `30` | seconds to wait for a LOCAL engine to come up |
 | `--sub` | `SOPHIA_MCP_SUBS` | — | mount a sub-MCP, `<prefix>=<url>` (repeatable; env is comma-separated) |
 | `--sub-token` | `SOPHIA_MCP_SUB_TOKENS` | — | bearer for one sub, `<prefix>=<token>` (repeatable; env is comma-separated) |
 | `--sub-on-behalf-of` | `SOPHIA_MCP_SUB_ON_BEHALF_OF` | — | gateway acting subject for one sub, `<prefix>=<subject>`; requires that sub's bearer |
@@ -554,7 +574,7 @@ src/
     remote.rs          RemoteHttp — single-endpoint reqwest MCP client + auth headers
     gateway.rs         GatewayBackend — control ∪ cell tools, graph_id routing,
                        wait-for-routable across activation
-    local.rs           LocalGarden — spawn gardend, wait /health, reuse RemoteHttp
+    local.rs           LocalGarden — attach to the home's engine or start `gardend serve`; reuse RemoteHttp
     local_lib.rs       experimental in-process variant (feature `local-garden-lib`)
     composed.rs        ComposedBackend — mounts namespaced `--sub` MCPs above any backend
 tests/
@@ -563,6 +583,9 @@ tests/
   composed_subs.rs     end-to-end ComposedBackend against mock primary + sub servers
   extra_headers.rs     --header / SOPHIA_MCP_HEADERS / Cloudflare Access headers and
                        refusals against real HTTP listeners on 127.0.0.1
+  local_home.rs        attach-or-start against a REAL gardend (set SOPHIA_TEST_GARDEND;
+                       skipped without it)
+crates/sophia-home/    the home resolver, discovery record, liveness test, owner key
 ```
 
 ---
@@ -571,6 +594,9 @@ tests/
 
 ```bash
 cargo test
+# also drive a real engine (attach, two clients at once, start then attach,
+# stale and live records, --ephemeral leaves nothing behind):
+SOPHIA_TEST_GARDEND=/path/to/gardend cargo test --test local_home
 ```
 
 149 tests: URL resolution, auth-header construction, catalog merging (prefixing,
@@ -579,7 +605,7 @@ pagination), graph-argument parsing/normalization, sub-MCP prefix parsing/valida
 missing, exe-adjacent, sibling-checkout `examples/` release then debug, `PATH`
 fallback last), loopback-manifest parsing (with and without the now-optional
 `token` field), restart safety (a stale `loopback.json` from a prior run is
-cleared before spawning, and a pid-mismatched manifest is never trusted),
+left on disk and never trusted: a pid-mismatched record is waited past),
 client-facing error redaction (a huge or secret-bearing upstream/backend error
 never reaches the MCP client unbounded, at both the per-site body redaction
 and the final client-message cap), the plain-`http://`-plus-bearer refusal

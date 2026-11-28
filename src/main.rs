@@ -7,7 +7,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
-use clap::Parser;
 
 use sophia_mcp::backend::{
     self, AuthHeaders, Backend, ComposedBackend, GatewayBackend, GatewayOptions, LocalGarden,
@@ -28,9 +27,11 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
-    let cli = Cli::parse();
-    if let Some(Command::Update { check }) = cli.command {
-        return run_update(check).await;
+    let cli = Cli::parse_with_env();
+    match cli.command {
+        Some(Command::Update { check }) => return run_update(check).await,
+        Some(Command::Home { json }) => return print_home(&cli, json),
+        None => {}
     }
     // Non-blocking, at most once a day, stderr only (stdout is the MCP channel).
     tokio::spawn(async {
@@ -74,7 +75,28 @@ async fn main() -> anyhow::Result<()> {
     }
 
     tracing::info!("sophia-mcp proxy ready; serving MCP over stdio");
-    serve_until_shutdown(backend).await?;
+    let served = serve_until_shutdown(backend.clone()).await;
+    // Runs on every way out of the session: stdin closed, SIGINT, SIGTERM,
+    // or a stdio error. Only an --ephemeral engine is stopped.
+    backend.shutdown().await;
+    served
+}
+
+/// `sophia-mcp home [--json]`: the resolved home and the rule that chose it.
+/// Not an MCP session, so stdout is free. Reads only.
+fn print_home(cli: &Cli, json: bool) -> anyhow::Result<()> {
+    let resolved = cli.resolved_home()?;
+    if json {
+        let out = serde_json::json!({
+            "home": resolved.dir.display().to_string(),
+            "rule": resolved.rule.id(),
+            "reason": resolved.rule.describe(),
+        });
+        println!("{out}");
+    } else {
+        println!("{}", resolved.dir.display());
+        println!("  chosen because: {}", resolved.rule.describe());
+    }
     Ok(())
 }
 
@@ -101,8 +123,8 @@ async fn run_update(check_only: bool) -> anyhow::Result<()> {
 }
 
 /// MCP clients commonly terminate stdio servers with SIGTERM rather than
-/// closing stdin. Exit through Rust so LocalGarden's child handle is dropped
-/// and kill_on_drop stops gardend before the next proxy opens the profile.
+/// closing stdin. Return on any of them so `main` can call
+/// `Backend::shutdown` (which stops an `--ephemeral` engine gracefully).
 async fn serve_until_shutdown(backend: Arc<dyn Backend>) -> anyhow::Result<()> {
     #[cfg(unix)]
     {
@@ -130,20 +152,26 @@ async fn build_backend(cli: &Cli) -> anyhow::Result<Arc<dyn Backend>> {
                 "--header, SOPHIA_MCP_HEADERS and --cf-access-client-* apply only to a remote --backend; ignored for local"
             );
         }
+        let home = cli.resolved_home()?;
         let opts = backend::local::LocalGardenOptions {
-            profile_dir: cli.resolved_profile_dir(),
+            home: home.dir.clone(),
             garden_bin: cli.garden_bin.clone(),
             port: cli.local_port,
             health_timeout: Duration::from_secs(cli.local_health_timeout),
             request_timeout: Duration::from_secs(cli.request_timeout.max(1)),
+            ephemeral: cli.ephemeral,
         };
         tracing::info!(
-            profile = %opts.profile_dir.display(),
-            "backend: LOCAL headless garden"
+            home = %home.dir.display(),
+            rule = home.rule.id(),
+            ephemeral = cli.ephemeral,
+            "backend: LOCAL engine for the Sophia home ({})",
+            home.rule.describe()
         );
         let local = LocalGarden::start(opts)
             .await
-            .context("starting local headless garden backend")?;
+            .context("reaching the local engine")?;
+        tracing::info!(attachment = ?local.attachment(), mcp_url = local.mcp_url(), "local engine ready");
         return Ok(Arc::new(local));
     }
 

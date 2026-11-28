@@ -589,7 +589,11 @@ mod tests {
         let r = resolve(None, &env_of(&[]), Some(&s.0), "linux").unwrap();
         assert_eq!(r.dir, s.0.join("sophia"));
         assert_eq!(r.rule, Rule::Default);
-        assert_eq!(snapshot(&s.0), before, "the resolver must not create anything");
+        assert_eq!(
+            snapshot(&s.0),
+            before,
+            "the resolver must not create anything"
+        );
     }
 
     #[test]
@@ -618,7 +622,10 @@ mod tests {
             Some(PathBuf::from(r"C:\Users\ana"))
         );
         let env = env_of(&[("HOME", "/home/ana")]);
-        assert_eq!(home_dir_from("linux", &env), Some(PathBuf::from("/home/ana")));
+        assert_eq!(
+            home_dir_from("linux", &env),
+            Some(PathBuf::from("/home/ana"))
+        );
     }
 
     #[test]
@@ -638,7 +645,8 @@ mod tests {
 
     #[test]
     fn record_parses_the_engine_shape_and_hides_the_token() {
-        let raw = br#"{"runtimeProfile":"local_only","port":17811,"apiUrl":"http://127.0.0.1:17811",
+        let raw =
+            br#"{"runtimeProfile":"local_only","port":17811,"apiUrl":"http://127.0.0.1:17811",
             "mcpUrl":"http://127.0.0.1:17811/mcp","token":"sophia-key-abc","pid":16008,
             "startedAt":"1795839322564","capabilities":["x"]}"#;
         let r = Record::parse(raw).unwrap();
@@ -664,8 +672,15 @@ mod tests {
     fn owner_key_read() {
         let s = Scratch::new("key");
         assert_eq!(read_owner_key(&s.0).unwrap(), None);
-        std::fs::write(s.0.join(KEY_FILE), br#"{"key":"  sophia-key-1 ","createdAt":"x"}"#).unwrap();
-        assert_eq!(read_owner_key(&s.0).unwrap().as_deref(), Some("sophia-key-1"));
+        std::fs::write(
+            s.0.join(KEY_FILE),
+            br#"{"key":"  sophia-key-1 ","createdAt":"x"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            read_owner_key(&s.0).unwrap().as_deref(),
+            Some("sophia-key-1")
+        );
         std::fs::write(s.0.join(KEY_FILE), br#"{"key":""}"#).unwrap();
         assert_eq!(read_owner_key(&s.0).unwrap(), None);
     }
