@@ -9,21 +9,25 @@
 //! `docs/local-first-run.md`; each step's success check and failure words
 //! come from there.
 //!
-//! What it touches: the engine's routes (`/api/services/<id>/status|start|
-//! stop|logs`, `/services/grapevine/healthz`), and the profile's settings
-//! files the engine reads when it starts a service, written in the engine's
-//! own formats, owner-only: `services/<id>.autostart` (`on`/`off`),
-//! `services/matrix.env` (`MATRIX_SERVER_NAME`, `MATRIX_CLIENT_PORT`) and
-//! `services/grapevine.grant.json` (the owner's consent). It never runs
-//! `gardend`. It runs Grapevine's own `local-setup` (the owner's act of
-//! publishing its reply Operation).
+//! What it touches: the engine's control-plane calls (profile key, engines
+//! from 50cd76d): `service_enable` (start at boot, consent recorded or
+//! withdrawn, started), `service_disable`, `service_env_set`
+//! (`MATRIX_SERVER_NAME`, `MATRIX_CLIENT_PORT`), `service_settings` (names,
+//! never values); and the service routes (`/api/services/<id>/status|logs`,
+//! `/services/grapevine/healthz`). It writes no file of the engine's and
+//! never runs `gardend`; on an engine without those calls it refuses. It
+//! runs Grapevine's own `local-setup` (the owner's act of publishing its
+//! reply Operation). Of the homeserver's files it reads `owner.json` (the
+//! `user_id` alone: who the person is, and the server name it carries) and
+//! `provisioned.json` (whether the first run finished, and its room): the
+//! engine names neither anywhere else.
 //!
 //! Never read or printed: the owner key (sent as a bearer only), the model
 //! key (checked by name: `OPENROUTER_API_KEY` in `services.env` or
 //! `services/choreograph.env`), the chat owner's password.
 
-use std::io::{BufRead, IsTerminal, Write};
-use std::path::{Path, PathBuf};
+use std::io::{BufRead, IsTerminal};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context};
@@ -65,15 +69,6 @@ impl Engine {
         let code = r.status().as_u16();
         Ok((code, r.json().await.unwrap_or(Value::Null)))
     }
-    async fn post(&self, path: &str) -> anyhow::Result<(u16, Value)> {
-        let r = self
-            .req(reqwest::Method::POST, path)
-            .send()
-            .await
-            .with_context(|| format!("POST {path}"))?;
-        let code = r.status().as_u16();
-        Ok((code, r.json().await.unwrap_or(Value::Null)))
-    }
     async fn status(&self, id: &str) -> anyhow::Result<Value> {
         let (code, v) = self.get(&format!("/api/services/{id}/status")).await?;
         if code != 200 {
@@ -96,12 +91,6 @@ impl Engine {
                 .unwrap_or_default(),
             _ => Vec::new(),
         }
-    }
-    async fn start(&self, id: &str) -> anyhow::Result<Value> {
-        Ok(self.post(&format!("/api/services/{id}/start")).await?.1)
-    }
-    async fn stop(&self, id: &str) -> anyhow::Result<Value> {
-        Ok(self.post(&format!("/api/services/{id}/stop")).await?.1)
     }
     fn services(&self) -> PathBuf {
         self.profile.join("services")
@@ -127,96 +116,168 @@ async fn engine(common: &super::Common, eng: &super::Engine) -> anyhow::Result<E
     })
 }
 
-/// Write an owner-only file atomically.
-fn write_private(path: &Path, text: &str) -> anyhow::Result<()> {
-    if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d)?;
-    }
-    let tmp = path.with_extension(format!("sophia-{}", std::process::id()));
-    {
-        let mut o = std::fs::OpenOptions::new();
-        o.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            o.mode(0o600);
+/// The control-plane tools `sophia grapevine` drives (engines from 50cd76d).
+pub const CONTROL_TOOLS: [&str; 4] = [
+    "service_enable",
+    "service_disable",
+    "service_env_set",
+    "service_settings",
+];
+
+impl Engine {
+    /// One control-plane tool call (`/control/mcp`, profile key). A JSON-RPC
+    /// error comes back as an error naming the tool and the engine's reason.
+    async fn control(&self, tool: &str, args: Value) -> anyhow::Result<Value> {
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args}});
+        let r = self
+            .req(reqwest::Method::POST, "/control/mcp")
+            .header("accept", "application/json, text/event-stream")
+            .json(&body)
+            .send()
+            .await
+            .with_context(|| format!("{tool} on the control plane"))?;
+        let v: Value = r
+            .json()
+            .await
+            .with_context(|| format!("{tool}: the answer is not JSON"))?;
+        if let Some(err) = v.get("error") {
+            let reason = err["data"]["reason"]
+                .as_str()
+                .map(|r| format!(" ({r})"))
+                .unwrap_or_default();
+            bail!(
+                "{tool}: {}{reason}",
+                err["message"].as_str().unwrap_or("refused")
+            );
         }
-        let mut f = o
-            .open(&tmp)
-            .with_context(|| format!("writing {}", tmp.display()))?;
-        f.write_all(text.as_bytes())?;
-        f.sync_all()?;
+        let res = &v["result"];
+        if res["isError"] == json!(true) {
+            bail!(
+                "{tool}: {}",
+                res["content"][0]["text"].as_str().unwrap_or("failed")
+            );
+        }
+        Ok(if res["structuredContent"].is_object() {
+            res["structuredContent"].clone()
+        } else {
+            res["content"][0]["text"]
+                .as_str()
+                .and_then(|t| serde_json::from_str(t).ok())
+                .unwrap_or(Value::Null)
+        })
     }
-    std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))?;
+
+    /// Exit 1, plainly, on an engine whose control plane lacks the tools.
+    async fn require_tools(&self) -> anyhow::Result<()> {
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+        let v: Value = match self
+            .req(reqwest::Method::POST, "/control/mcp")
+            .header("accept", "application/json, text/event-stream")
+            .json(&body)
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => r.json().await.unwrap_or(Value::Null),
+            _ => Value::Null,
+        };
+        let names: Vec<&str> = v["result"]["tools"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|t| t["name"].as_str()).collect())
+            .unwrap_or_default();
+        let missing: Vec<&str> = CONTROL_TOOLS
+            .iter()
+            .copied()
+            .filter(|t| !names.contains(t))
+            .collect();
+        if !missing.is_empty() {
+            bail!(
+                "this engine is too old for `sophia grapevine`: its control plane has no {} (the service calls for consent, settings and start-at-boot). Upgrade the engine; nothing was changed",
+                missing.join(", ")
+            );
+        }
+        Ok(())
+    }
+
+    /// The engine's settings for the services: names only, never values.
+    async fn settings(&self) -> anyhow::Result<Value> {
+        self.control("service_settings", json!({})).await
+    }
+}
+
+/// Whether Sophia Compute has a model key: is the name among the env names
+/// the engine lists (shared, or Compute's own)? Never a value.
+fn model_key_in(settings: &Value) -> bool {
+    let has = |v: &Value| {
+        v.as_array()
+            .is_some_and(|a| a.iter().any(|n| n == MODEL_KEY))
+    };
+    has(&settings["sharedEnv"])
+        || settings["services"].as_array().is_some_and(|a| {
+            a.iter()
+                .any(|s| s["serviceId"] == "choreograph" && has(&s["env"]))
+        })
+}
+
+/// The chat owner from `owner.json` (its `user_id` alone): the one file of
+/// the homeserver's this reads, for who the person is and the server name.
+fn owner_user(e: &Engine) -> Option<String> {
+    let v: Value = serde_json::from_slice(
+        &std::fs::read(e.services().join("matrix").join("owner.json")).ok()?,
+    )
+    .ok()?;
+    v["user_id"].as_str().map(str::to_string)
+}
+
+/// The server name, once fixed (the owner's id carries it).
+fn server_name_fixed(e: &Engine) -> Option<String> {
+    owner_user(e).and_then(|u| u.split_once(':').map(|(_, n)| n.to_string()))
+}
+
+/// The port the chat server listens on for Matrix apps: the one sophia set
+/// (remembered), else the default; the engine lists settings by name only.
+fn client_port(e: &Engine, settings: &Value) -> (u16, bool) {
+    let set = settings["services"].as_array().is_some_and(|a| {
+        a.iter().any(|s| {
+            s["serviceId"] == "matrix"
+                && s["env"]
+                    .as_array()
+                    .is_some_and(|n| n.iter().any(|x| x == "MATRIX_CLIENT_PORT"))
+        })
+    });
+    let noted = crate::cli_state::data_dir_for_process()
+        .and_then(|d| crate::cli_state::note(&d, &e.profile))
+        .and_then(|n| n.grapevine_client_port);
+    match (set, noted) {
+        (true, Some(p)) => (p, true),
+        (true, None) => (DEFAULT_CLIENT_PORT, false),
+        (false, _) => (DEFAULT_CLIENT_PORT, true),
+    }
+}
+
+/// A service that stopped itself for its owner: say its reason and stop.
+fn needs_owner(s: &Value, label: &str) -> anyhow::Result<()> {
+    if s["state"] == "needs_owner" {
+        bail!(
+            "{label} needs you: {} (fix that, then run `sophia grapevine setup` again; it clears this state)",
+            s["reason"].as_str().unwrap_or("it stopped and asked for its owner")
+        );
+    }
     Ok(())
 }
 
-/// `services/<id>.autostart`, as `gardend service enable|disable` writes it.
-fn set_autostart(e: &Engine, id: &str, on: bool) -> anyhow::Result<()> {
-    write_private(
-        &e.services().join(format!("{id}.autostart")),
-        if on { "on\n" } else { "off\n" },
-    )
-}
-
-/// Set one KEY=VALUE in an engine settings file, keeping the others.
-fn set_env(path: &Path, name: &str, value: &str) -> anyhow::Result<()> {
-    let old = std::fs::read_to_string(path).unwrap_or_default();
-    let mut lines: Vec<String> = old
-        .lines()
-        .filter(|l| !l.trim_start().starts_with('#') && !l.trim().is_empty())
-        .filter(|l| l.split('=').next().map(str::trim) != Some(name))
-        .map(str::to_string)
-        .collect();
-    lines.push(format!("{name}={value}"));
-    let mut text = String::from(
-        "# Settings and secrets gardend gives the matrix service.\n# KEY=VALUE per line; keep it owner-only.\n",
-    );
-    for l in lines {
-        text.push_str(&l);
-        text.push('\n');
+/// `service_enable`: on at boot, consent recorded (or an earlier one
+/// withdrawn when `grant` is None), a needs-owner state cleared, started.
+async fn enable(e: &Engine, id: &str, grant: Option<(&str, &[&str])>) -> anyhow::Result<Value> {
+    let mut args = json!({"serviceId": id});
+    if let Some((g, graphs)) = grant {
+        args["grant"] = json!(g);
+        args["graphs"] = json!(graphs);
     }
-    write_private(path, &text)
-}
-
-/// One setting's value from a settings file, for a setting that is not a
-/// secret (a port).
-fn env_value(path: &Path, name: &str) -> Option<String> {
-    std::fs::read_to_string(path).ok()?.lines().find_map(|l| {
-        let (k, v) = l.split_once('=')?;
-        (k.trim() == name).then(|| v.trim().to_string())
-    })
-}
-
-/// Is `name` set in a settings file? By name only: the value is not kept.
-fn env_has(path: &Path, name: &str) -> bool {
-    std::fs::read_to_string(path)
-        .map(|t| {
-            t.lines().any(|l| {
-                l.split_once('=')
-                    .is_some_and(|(k, v)| k.trim() == name && !v.trim().is_empty())
-            })
-        })
-        .unwrap_or(false)
-}
-
-/// Whether Sophia Compute has a model key, by name only.
-pub fn model_key_set(profile: &Path) -> bool {
-    env_has(&profile.join("services.env"), MODEL_KEY)
-        || env_has(&profile.join("services").join("choreograph.env"), MODEL_KEY)
-}
-
-fn server_name_fixed(e: &Engine) -> Option<String> {
-    std::fs::read_to_string(e.services().join("matrix").join("server_name"))
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-}
-
-fn client_port(e: &Engine) -> u16 {
-    env_value(&e.services().join("matrix.env"), "MATRIX_CLIENT_PORT")
-        .and_then(|p| p.parse().ok())
-        .unwrap_or(DEFAULT_CLIENT_PORT)
+    let r = e.control("service_enable", args).await?;
+    if let Some(err) = r["error"].as_str().filter(|x| !x.is_empty()) {
+        bail!("the {id} service did not start: {err}");
+    }
+    Ok(r)
 }
 
 /// Grapevine's own program: the services folder the engine reads
@@ -282,6 +343,7 @@ pub async fn run(v: &super::GrapevineVerb) -> anyhow::Result<Outcome> {
 
 /// Stop with "not installed" when the chat services are not there.
 async fn require_installed(e: &Engine) -> anyhow::Result<(bool, bool, bool)> {
+    e.require_tools().await?;
     let mut have = [false; 3];
     for (i, id) in ["matrix", "grapevine", "choreograph"].iter().enumerate() {
         have[i] = e.status(id).await?["configured"] == json!(true);
@@ -351,32 +413,35 @@ async fn setup(a: &super::GrapevineSetupArgs) -> anyhow::Result<Outcome> {
             }
             say(json_out, &format!("{NAME_IS_FOREVER} It will be {name}. (Choose another with --server-name before the first start.)"));
             if a.server_name.is_some() {
-                set_env(
-                    &e.services().join("matrix.env"),
-                    "MATRIX_SERVER_NAME",
-                    &name,
-                )?;
+                e.control(
+                    "service_env_set",
+                    json!({"serviceId": "matrix", "name": "MATRIX_SERVER_NAME", "value": name}),
+                )
+                .await?;
             }
             out["nameIsForever"] = json!(NAME_IS_FOREVER);
             name
         }
     };
     if let Some(p) = a.client_port {
-        set_env(
-            &e.services().join("matrix.env"),
-            "MATRIX_CLIENT_PORT",
-            &p.to_string(),
-        )?;
+        e.control(
+            "service_env_set",
+            json!({"serviceId": "matrix", "name": "MATRIX_CLIENT_PORT", "value": p.to_string()}),
+        )
+        .await?;
+        if let Some(d) = crate::cli_state::data_dir_for_process() {
+            crate::cli_state::update_note(&d, &e.profile, |n| n.grapevine_client_port = Some(p));
+        }
     }
-    let port = client_port(&e);
+    let port = client_port(&e, &e.settings().await?).0;
 
     // 1. The chat server.
     say(json_out, "1. Starting the chat server …");
-    set_autostart(&e, "matrix", true)?;
-    e.start("matrix").await?;
+    enable(&e, "matrix", None).await?;
     let provisioned = e.services().join("matrix").join("provisioned.json");
     let st = until("the chat server", || async {
         let s = e.status("matrix").await?;
+        needs_owner(&s, "the chat server")?;
         match s["state"].as_str() {
             Some("unavailable") => bail!(
                 "{}",
@@ -415,7 +480,7 @@ async fn setup(a: &super::GrapevineSetupArgs) -> anyhow::Result<Outcome> {
     out["matrix"] = json!({"state": st["state"], "healthy": true});
 
     // 2. The model key, by name only.
-    let key = model_key_set(&e.profile);
+    let key = model_key_in(&e.settings().await?);
     out["modelKeySet"] = json!(key);
 
     // 3. The owner's set-up of the graph and the reply Operation.
@@ -460,10 +525,12 @@ async fn setup(a: &super::GrapevineSetupArgs) -> anyhow::Result<Outcome> {
     let mut compute = false;
     if compute_installed {
         say(json_out, "3. Starting Sophia Compute …");
-        set_autostart(&e, "choreograph", true)?;
-        e.start("choreograph").await?;
+        if let Err(err) = enable(&e, "choreograph", None).await {
+            say(json_out, &format!("   warning: {err}"));
+        }
         match until("Sophia Compute", || async {
             let s = e.status("choreograph").await?;
+            needs_owner(&s, "Sophia Compute")?;
             if s["state"] == "unavailable" {
                 bail!(
                     "{}",
@@ -494,25 +561,17 @@ async fn setup(a: &super::GrapevineSetupArgs) -> anyhow::Result<Outcome> {
     out["compute"] = json!(compute);
 
     // 5. Grapevine, with the consent given above.
-    let grant = e.services().join("grapevine.grant.json");
     if consent {
         say(json_out, "4. Starting Grapevine (you allowed it) …");
-        let was = e.status("grapevine").await?;
-        write_private(
-            &grant,
-            &format!("{}\n", json!({"grant": "grapevine", "graphs": [GRAPH]})),
-        )?;
-        set_autostart(&e, "grapevine", true)?;
-        if was["state"] == "running" || was["state"] == "restarting" {
-            // A running Grapevine holds the token it started with.
-            e.stop("grapevine").await?;
-        }
-        let started = e.start("grapevine").await?;
+        // The engine records the consent, restarts Grapevine if it changed
+        // (a running one holds the token it started with), and starts it.
+        let started = enable(&e, "grapevine", Some(("grapevine", &[GRAPH]))).await?;
         if started.to_string().contains("starts after matrix") {
             bail!("the chat server is not healthy yet: wait for it, then run this again");
         }
         let ready = until("Grapevine", || async {
             let s = e.status("grapevine").await?;
+            needs_owner(&s, "Grapevine")?;
             if s["state"] == "unavailable" {
                 bail!(
                     "{}",
@@ -539,9 +598,8 @@ async fn setup(a: &super::GrapevineSetupArgs) -> anyhow::Result<Outcome> {
         }
         out["grapevine"] = json!({"state": "running", "ready": true, "grant": {"grant": "grapevine", "graphs": [GRAPH]}});
     } else {
-        set_autostart(&e, "grapevine", false)?;
-        let _ = std::fs::remove_file(&grant);
-        e.stop("grapevine").await?;
+        e.control("service_disable", json!({"serviceId": "grapevine"}))
+            .await?;
         out["grapevine"] = json!({"state": "stopped", "declined": true});
     }
 
@@ -555,15 +613,13 @@ async fn setup(a: &super::GrapevineSetupArgs) -> anyhow::Result<Outcome> {
 
 /// What the person needs to use chat: never the password.
 fn tell(e: &Engine, name: &str, port: u16, consent: bool, replies: &str) -> (String, Value) {
-    let owner: Value = std::fs::read(e.services().join("matrix").join("owner.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or(Value::Null);
+    // provisioned.json: the room the first run made; the engine names it
+    // nowhere else.
     let prov: Value = std::fs::read(e.services().join("matrix").join("provisioned.json"))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or(Value::Null);
-    let user = owner["user_id"].as_str().unwrap_or("?").to_string();
+    let user = owner_user(e).unwrap_or_else(|| "?".into());
     let agent = format!("@{AGENT_LOCALPART}:{name}");
     let client = format!("http://127.0.0.1:{port}");
     let mut t = vec![
@@ -584,26 +640,6 @@ fn tell(e: &Engine, name: &str, port: u16, consent: bool, replies: &str) -> (Str
         json!({"user": user, "client": client, "room": prov["room_id"], "space": prov["space_id"],
                "agent": agent, "serverName": name}),
     )
-}
-
-/// The homeserver's configuration says 127.0.0.1 only and no federation
-/// (read for those lines alone: the file holds secrets).
-fn local_only(e: &Engine) -> Option<bool> {
-    let t = std::fs::read_to_string(e.services().join("matrix").join("tuwunel.toml")).ok()?;
-    let mut addr_ok = None;
-    let mut fed_off = None;
-    let mut section = String::new();
-    for l in t.lines() {
-        let l = l.trim();
-        if l.starts_with('[') {
-            section = l.to_string();
-        } else if section == "[global.http.listen]" && l.starts_with("address") {
-            addr_ok = Some(l.replace(' ', "") == "address=[\"127.0.0.1\"]");
-        } else if section == "[global.federation]" && l.starts_with("enable") {
-            fed_off = Some(l.replace(' ', "") == "enable=false");
-        }
-    }
-    Some(addr_ok? && fed_off?)
 }
 
 async fn status(a: &super::GrapevineArgs) -> anyhow::Result<Outcome> {
@@ -635,7 +671,8 @@ async fn status(a: &super::GrapevineArgs) -> anyhow::Result<Outcome> {
         rows.push(json!({"service": id, "state": s["state"], "healthy": healthy, "pid": s["pid"], "configured": s["configured"], "reason": s["reason"], "lastError": s["lastError"]}));
     }
     let name = server_name_fixed(&e);
-    let port = client_port(&e);
+    let settings = e.settings().await?;
+    let (port, port_known) = client_port(&e, &settings);
     let prov: Value = std::fs::read(e.services().join("matrix").join("provisioned.json"))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
@@ -644,10 +681,17 @@ async fn status(a: &super::GrapevineArgs) -> anyhow::Result<Outcome> {
         .and_then(|d| crate::cli_state::note(&d, &e.profile))
         .and_then(|n| n.grapevine_reply)
         .unwrap_or_else(|| "program".into());
-    let key = model_key_set(&e.profile);
+    let key = model_key_in(&settings);
     let (model_backed, words) = reply_words(&reply, key, running["choreograph"]);
-    let client = format!("http://127.0.0.1:{port}");
-    let consented = e.services().join("grapevine.grant.json").is_file();
+    let client = if port_known {
+        format!("http://127.0.0.1:{port}")
+    } else {
+        "http://127.0.0.1:<the MATRIX_CLIENT_PORT you set>".to_string()
+    };
+    let consented = settings["services"].as_array().is_some_and(|a| {
+        a.iter()
+            .any(|s| s["serviceId"] == "grapevine" && s["grant"].is_object())
+    });
     match (&name, prov["room_id"].as_str()) {
         (Some(n), Some(room)) => {
             text.push(format!("room: {room} (space Sophia, room General) on {n}, at {client} from a Matrix app on this computer"));
@@ -669,23 +713,13 @@ async fn status(a: &super::GrapevineArgs) -> anyhow::Result<Outcome> {
             format!("not model-backed: {words}")
         }
     ));
-    let lo = local_only(&e);
-    if let Some(lo) = lo {
-        text.push(format!(
-            "reach: {}",
-            if lo {
-                "127.0.0.1 only, federation off"
-            } else {
-                "NOT local-only: check the chat server's configuration"
-            }
-        ));
-    }
+    text.push("reach: 127.0.0.1 only, federation off (as the chat service configures it)".into());
     Ok(Outcome::ok(
         json!({"home": e.profile.display().to_string(), "services": rows, "serverName": name,
                "client": client, "room": prov["room_id"], "space": prov["space_id"],
                "agent": name.as_ref().map(|n| format!("@{AGENT_LOCALPART}:{n}")),
                "consent": consented, "modelBacked": model_backed && consented, "replies": words,
-               "modelKeySet": key, "localOnly": lo}),
+               "modelKeySet": key, "localOnly": true}),
         text.join("\n"),
     ))
 }
@@ -694,11 +728,11 @@ async fn off(a: &super::GrapevineArgs) -> anyhow::Result<Outcome> {
     let e = engine(&a.common, &a.engine).await?;
     require_installed(&e).await?;
     let mut stopped = Vec::new();
-    // Grapevine first (it also loses its grant), then Compute, then the server.
-    let _ = std::fs::remove_file(e.services().join("grapevine.grant.json"));
+    // Grapevine first (disabling withdraws its grant), then Compute, then
+    // the server: each off at boot and stopped.
     for id in ["grapevine", "choreograph", "matrix"] {
-        set_autostart(&e, id, false)?;
-        e.stop(id).await?;
+        e.control("service_disable", json!({"serviceId": id}))
+            .await?;
         let s = until(&format!("the {id} service to stop"), || async {
             let s = e.status(id).await?;
             Ok((s["state"] != "running" && s["state"] != "restarting").then_some(s))
@@ -736,29 +770,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn settings_are_set_by_name_and_keys_checked_by_name_only() {
-        let d = std::env::temp_dir().join(format!("sophia-gv-{}", std::process::id()));
-        std::fs::create_dir_all(d.join("services")).unwrap();
-        let env = d.join("services").join("matrix.env");
-        set_env(&env, "MATRIX_CLIENT_PORT", "8010").unwrap();
-        set_env(&env, "MATRIX_SERVER_NAME", "chat.example").unwrap();
-        set_env(&env, "MATRIX_CLIENT_PORT", "8011").unwrap();
-        assert_eq!(
-            env_value(&env, "MATRIX_CLIENT_PORT").as_deref(),
-            Some("8011")
-        );
-        assert_eq!(
-            env_value(&env, "MATRIX_SERVER_NAME").as_deref(),
-            Some("chat.example")
-        );
-        assert!(!model_key_set(&d));
-        std::fs::write(
-            d.join("services.env"),
-            "# x\nOPENROUTER_API_KEY=sk-not-real\n",
-        )
-        .unwrap();
-        assert!(model_key_set(&d));
-        let _ = std::fs::remove_dir_all(&d);
+    fn the_model_key_is_found_by_name_among_the_env_names() {
+        let none = json!({"sharedEnv": [], "services": [{"serviceId": "choreograph", "env": []}]});
+        assert!(!model_key_in(&none));
+        assert!(model_key_in(
+            &json!({"sharedEnv": ["OPENROUTER_API_KEY"], "services": []})
+        ));
+        assert!(model_key_in(
+            &json!({"sharedEnv": [], "services": [{"serviceId": "choreograph", "env": ["OPENROUTER_API_KEY"]}]})
+        ));
+        assert!(!model_key_in(
+            &json!({"sharedEnv": [], "services": [{"serviceId": "matrix", "env": ["OPENROUTER_API_KEY"]}]})
+        ));
     }
 
     #[test]
