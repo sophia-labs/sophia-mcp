@@ -271,7 +271,7 @@ pub const COMMANDS: &[Spec] = &[
     },
     Spec {
         path: &["doctor"],
-        summary: "Look for problems; each finding has a severity and a one-line fix. --wiped [--graph g | --all-graphs] [--door d] lists documents the 0.1.4 engine wiped, each with the snapshot and the restore command (exit 0 when none, 1 when some)",
+        summary: "Look for problems; each finding has a severity and a one-line fix. --wiped [--graph g | --all-graphs] [--door d] [--ledger] lists documents the 0.1.4 engine wiped, each with the snapshot and the restore command (exit 0 when none, 1 when some)",
         hosts: LD,
         json: true,
         exit_codes: C01,
