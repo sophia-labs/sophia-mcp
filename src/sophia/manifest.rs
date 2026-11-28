@@ -454,7 +454,7 @@ pub const COMMANDS: &[Spec] = &[
     },
     Spec {
         path: &["graph", "backup"],
-        summary: "Back up a local graph's whole folder to a .tar.gz with a manifest of file hashes (history, restore points, artifacts, folders, times all travel); the engine must be stopped; prints the sha256",
+        summary: "Back up a local graph's whole folder to a .tar.gz with a manifest of file hashes (history, restore points, artifacts, folders, times all travel). A running engine copies it at one point in time (its backup_graph); a stopped one is read as it is; an engine too old for that must be stopped. Prints the sha256",
         hosts: L,
         json: true,
         exit_codes: C0134,

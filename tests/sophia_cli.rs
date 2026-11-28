@@ -1830,9 +1830,24 @@ fn graph_backup_and_restore_carry_the_whole_folder() {
         .clone();
     let out = a.0.join("trip.tar.gz");
     let out_s = out.display().to_string();
+    // While the engine runs: an engine with backup_graph copies it (tested
+    // in graph_backup_while_the_engine_runs_restores_whole); an older one
+    // is refused, and the message says upgrading removes the need to stop.
     let (c, v) = a.json(&["graph", "backup", "trip", "--out", &out_s, "--json"]);
-    assert_eq!(c, 1, "refused while the engine runs: {v}");
-    assert!(!out.exists());
+    if c == 0 {
+        assert!(
+            v["via"]["copy"].as_str().unwrap().contains("backup_graph"),
+            "{v}"
+        );
+        std::fs::remove_file(&out).unwrap();
+    } else {
+        assert_eq!(c, 1, "{v}");
+        assert!(
+            v["error"].as_str().unwrap().contains("upgrade the engine"),
+            "{v}"
+        );
+        assert!(!out.exists());
+    }
     down(&a);
     let (c, v) = a.json(&["graph", "backup", "trip", "--out", &out_s, "--json"]);
     assert_eq!(c, 0, "{v}");
@@ -2057,4 +2072,149 @@ fn colliding_block_ids_warn_on_stderr() {
         );
     }
     assert_eq!(run_json(&u, &["down", "--json"], &[]).0, 0);
+}
+
+/// A backup taken while the engine runs and a writer is writing is one point
+/// in time: restored into a second home, every note the archive lists reads
+/// back, they are a prefix of the writer's order, the restore point is
+/// there, and a write lands. The archive names no source machine path, and
+/// the temporary copy is gone. Skips on an engine without backup_graph.
+#[test]
+fn graph_backup_while_the_engine_runs_restores_whole() {
+    let Some(bin) = gardend("graph_backup_while_the_engine_runs_restores_whole") else {
+        return;
+    };
+    let bin_s = bin.display().to_string();
+    let a = UserHome::new("live-backup-a");
+    let b = UserHome::new("live-backup-b");
+    let eng = |_u: &UserHome| engine_args(&bin_s, free_port());
+    assert_eq!(run_json(&a, &["up", "--json"], &eng(&a)).0, 0);
+    let call = |u: &UserHome, tool: &str, args: Value| -> Value {
+        let (c, v) = run_json(u, &["call", tool, &args.to_string(), "--json"], &[]);
+        assert_eq!(c, 0, "{tool}: {v}");
+        v["structuredContent"].clone()
+    };
+    call(
+        &a,
+        "create_graph",
+        json!({"graph_id": "trip", "title": "Trip"}),
+    );
+    let write = |u: &UserHome, i: usize| {
+        call(
+            u,
+            "write_document",
+            json!({"graphId": "trip", "documentId": format!("n{i:03}"), "title": format!("n{i:03}"), "content": format!("Note {i}."), "format": "markdown"}),
+        );
+    };
+    for i in 0..20 {
+        write(&a, i);
+    }
+    call(
+        &a,
+        "create_restore_point",
+        json!({"graphId": "trip", "label": "before"}),
+    );
+    let dir = a.0.join("out");
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = dir.join("trip.tar.gz");
+    let out_s = out.display().to_string();
+    let backup = std::thread::scope(|sc| {
+        let writer = sc.spawn(|| {
+            for i in 20..60 {
+                write(&a, i);
+            }
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let r = a.json(&["graph", "backup", "trip", "--out", &out_s, "--json"]);
+        writer.join().unwrap();
+        r
+    });
+    let (c, v) = backup;
+    if c != 0 && v["error"].as_str().is_some_and(|e| e.contains("too old")) {
+        let _ = writeln!(
+            std::io::stderr(),
+            "SKIPPED: this engine has no backup_graph"
+        );
+        return;
+    }
+    assert_eq!(c, 0, "{v}");
+    assert!(
+        v["via"]["copy"].as_str().unwrap().contains("backup_graph"),
+        "{v}"
+    );
+    let left: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name())
+        .collect();
+    assert_eq!(
+        left.len(),
+        1,
+        "only the archive is left beside it: {left:?}"
+    );
+    // No machine path of the source in any file of the archive.
+    let bytes = std::fs::read(&out).unwrap();
+    let mut ar = tar::Archive::new(flate2::read::GzDecoder::new(&bytes[..]));
+    let src = a.0.display().to_string();
+    let mut docs = Vec::new();
+    for e in ar.entries().unwrap() {
+        let mut e = e.unwrap();
+        let p = e.path().unwrap().to_string_lossy().to_string();
+        let mut data = Vec::new();
+        std::io::Read::read_to_end(&mut e, &mut data).unwrap();
+        assert!(
+            !String::from_utf8_lossy(&data).contains(&src),
+            "{p} names the source home"
+        );
+        if let Some(d) = p
+            .strip_prefix("trip/documents/")
+            .and_then(|r| r.strip_suffix("/document.json"))
+        {
+            docs.push(d.to_string());
+        }
+    }
+    docs.sort();
+    assert!(docs.len() >= 20, "{docs:?}");
+    let expect: Vec<String> = (0..docs.len()).map(|i| format!("n{i:03}")).collect();
+    assert_eq!(
+        docs, expect,
+        "one point in time: a prefix of the writer's order"
+    );
+    assert_eq!(a.json(&["down", "--json"]).0, 0);
+
+    assert_eq!(run_json(&b, &["up", "--json"], &eng(&b)).0, 0);
+    assert_eq!(b.json(&["down", "--json"]).0, 0);
+    let (c, v) = b.json(&["graph", "restore", &out_s, "--json"]);
+    assert_eq!(c, 0, "{v}");
+    assert_eq!(run_json(&b, &["up", "--json"], &eng(&b)).0, 0);
+    for d in &docs {
+        let r = call(
+            &b,
+            "read_document",
+            json!({"graphId": "trip", "documentId": d, "format": "markdown"}),
+        );
+        let n: usize = d[1..].parse().unwrap();
+        assert_eq!(
+            r["content"].as_str().unwrap().trim(),
+            format!("Note {n}."),
+            "{d}"
+        );
+    }
+    let rps = call(&b, "list_restore_points", json!({"graphId": "trip"}));
+    assert!(
+        rps["restorePoints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["label"] == "before"),
+        "{rps}"
+    );
+    write(&b, 999);
+    let r = call(
+        &b,
+        "read_document",
+        json!({"graphId": "trip", "documentId": "n999", "format": "markdown"}),
+    );
+    assert_eq!(r["content"].as_str().unwrap().trim(), "Note 999.");
+    assert_eq!(b.json(&["down", "--json"]).0, 0);
 }

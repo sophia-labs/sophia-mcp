@@ -20,8 +20,13 @@
 //! and into the store. The engine reads the graph from where it finds it,
 //! so the stale paths are display only, but they say where it came from.
 //!
-//! Both verbs need the home's engine stopped: the store has no checkpoint
-//! route, so a copy of a running store is not a consistent one. They work on
+//! A backup with the engine running asks it for the copy: the control
+//! plane's `backup_graph` (profile key only) writes the graph's folder as
+//! of one point in time (writes arriving meanwhile wait, none is lost),
+//! without lock files or info logs and with machine paths normalised, into
+//! a temporary folder beside `--out`, removed afterwards whatever happens.
+//! An engine too old to offer it must be stopped first, as before; a
+//! stopped engine's folder is read as it is. Restore needs it stopped. They work on
 //! the local home only (exit 3 through any other door), refuse an existing
 //! graph, write atomically (a temporary file or a staging folder, then a
 //! rename), and print the archive's sha256.
@@ -42,6 +47,7 @@ use sha2::{Digest, Sha256};
 
 use super::doors;
 use super::{Coded, Outcome, EXIT_NOT_OFFERED};
+use crate::backend::Backend;
 
 pub const SCHEMA: &str = "sophia.graph-backup/1";
 pub const MANIFEST: &str = "sophia-backup.json";
@@ -76,6 +82,23 @@ fn valid_id(id: &str) -> bool {
 
 /// The local home, or exit 3 for any other door; and the engine stopped.
 fn local_home(door: &super::DoorArgs, verb: &str) -> anyhow::Result<PathBuf> {
+    let (home, live) = local_home_live(door, verb)?;
+    if let Some(r) = live {
+        bail!(
+            "the engine for {} is running (pid {}): stop it with `sophia down`, then run this again. A copy of a running graph store is not consistent",
+            home.display(),
+            r.pid.map(|p| p.to_string()).unwrap_or_else(|| "?".into())
+        );
+    }
+    Ok(home)
+}
+
+/// The local home (exit 3 for any other door) and its engine's record when
+/// one is running.
+fn local_home_live(
+    door: &super::DoorArgs,
+    verb: &str,
+) -> anyhow::Result<(PathBuf, Option<sophia_home::Record>)> {
     let dir = doors::config_dir_for_process()?;
     let d = doors::resolve(door.door.as_deref(), &sophia_home::process_env, &dir)?;
     if d.url.is_some() {
@@ -89,14 +112,56 @@ fn local_home(door: &super::DoorArgs, verb: &str) -> anyhow::Result<PathBuf> {
         .into());
     }
     let home = door.common.resolved()?.dir;
-    if let Some(r) = sophia_home::live_record(&home) {
+    let live = sophia_home::live_record(&home);
+    Ok((home, live))
+}
+
+/// A folder removed when dropped, whatever happened.
+struct TempDir(PathBuf);
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Ask the running engine for a point-in-time copy of the graph's folder
+/// (the control plane's `backup_graph`, profile key only) into a new
+/// folder under `tmp`. Exit 1 with the way forward when the engine is too
+/// old to offer it.
+async fn engine_copy(
+    door: &super::DoorArgs,
+    home: &Path,
+    graph: &str,
+    tmp: &Path,
+    pid: Option<u32>,
+) -> anyhow::Result<(PathBuf, Value)> {
+    let dir = doors::config_dir_for_process()?;
+    let mut d = doors::resolve(Some("local"), &sophia_home::process_env, &dir)?;
+    d.stored_token = None;
+    let c = doors::connect(d, &door.engine, home).await?;
+    let offers = c.grammar() && c.control_tools().await?.iter().any(|t| t == "backup_graph");
+    if !offers {
         bail!(
-            "the engine for {} is running (pid {}): stop it with `sophia down`, then run this again. A copy of a running graph store is not consistent, and the engine has no checkpoint to ask for",
+            "the engine for {} is running (pid {}) and is too old to copy a graph while it runs (its control plane has no backup_graph): stop it with `sophia down` and back up again, or upgrade the engine, which removes the need to stop it",
             home.display(),
-            r.pid.map(|p| p.to_string()).unwrap_or_else(|| "?".into())
+            pid.map(|p| p.to_string()).unwrap_or_else(|| "?".into())
         );
     }
-    Ok(home)
+    let target = tmp.join(graph);
+    let r = c
+        .control()?
+        .call_tool(json!({"name": "backup_graph", "arguments": {"graphId": graph, "dir": target.display().to_string()}}))
+        .await
+        .context("asking the running engine for a copy (backup_graph; it takes the profile key: unset SOPHIA_TOKEN)")?;
+    if r["isError"] == json!(true) {
+        bail!(
+            "backup_graph failed: {}",
+            r["content"][0]["text"].as_str().unwrap_or("")
+        );
+    }
+    let sc = r["structuredContent"].clone();
+    let path = sc["path"].as_str().map(PathBuf::from).unwrap_or(target);
+    Ok((path, sc))
 }
 
 /// Every file of the folder (sorted), relative, minus the excluded ones.
@@ -131,7 +196,7 @@ fn rel_str(p: &Path) -> String {
 }
 
 /// `sophia graph backup <graph> --out <file.tar.gz>`.
-pub fn backup(a: &super::GraphBackupArgs) -> anyhow::Result<Outcome> {
+pub async fn backup(a: &super::GraphBackupArgs) -> anyhow::Result<Outcome> {
     let name = a.out.to_string_lossy();
     if !(name.ends_with(".tar.gz") || name.ends_with(".tgz")) {
         return Err(Coded::new(
@@ -146,8 +211,8 @@ pub fn backup(a: &super::GraphBackupArgs) -> anyhow::Result<Outcome> {
     if !valid_id(&a.graph) {
         bail!("{:?} is not a graph id", a.graph);
     }
-    let home = local_home(&a.door, "backup")?;
-    let gdir = home.join("graphs").join(&a.graph);
+    let (home, live) = local_home_live(&a.door, "backup")?;
+    let mut gdir = home.join("graphs").join(&a.graph);
     let record: Value = fs::read(gdir.join("graph.json"))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
@@ -173,6 +238,31 @@ pub fn backup(a: &super::GraphBackupArgs) -> anyhow::Result<Outcome> {
             "{} exists; choose another --out (an archive is never overwritten)",
             a.out.display()
         );
+    }
+    // A running engine copies the folder itself, at one point in time;
+    // a stopped one leaves it still, and it is read as it is.
+    let parent = a
+        .out
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let parent_abs = fs::canonicalize(parent)
+        .with_context(|| format!("the folder of --out, {}", parent.display()))?;
+    let _tmp;
+    let mut via = json!({"copy": "the graph's folder, read with the engine stopped"});
+    if let Some(r) = &live {
+        let t = parent_abs.join(format!(
+            ".sophia-backup-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&t)?;
+        _tmp = TempDir(t.clone());
+        let (path, sc) = engine_copy(&a.door, &home, &a.graph, &t, r.pid).await?;
+        gdir = path;
+        via = json!({"copy": "the running engine's backup_graph (one point in time)",
+                     "storeCheckpoint": sc["storeCheckpoint"], "pathsNormalised": sc["pathsNormalised"],
+                     "writesHeldMs": sc["writesHeldMs"]});
     }
     let files = files_of(&gdir)?;
     let mut listed = Vec::new();
@@ -267,7 +357,7 @@ pub fn backup(a: &super::GraphBackupArgs) -> anyhow::Result<Outcome> {
     fs::rename(&tmp, &a.out).with_context(|| format!("moving into {}", a.out.display()))?;
     Ok(Outcome::ok(
         json!({"graph": a.graph, "home": home.display().to_string(), "file": a.out.display().to_string(),
-               "bytes": size, "sha256": sha, "files": files.len(), "folderBytes": total,
+               "bytes": size, "sha256": sha, "files": files.len(), "folderBytes": total, "via": via,
                "storageFormat": format, "engineVersion": manifest["engine"]["version"]}),
         format!(
             "Backed up {} ({} files, {} bytes) to {} ({} bytes).\nsha256 {sha}",

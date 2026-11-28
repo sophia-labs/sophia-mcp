@@ -377,7 +377,7 @@ pub enum GraphVerb {
     /// Create a graph from a file: v0, the engine's own import routes.
     Import(GraphImportArgs),
     /// Back up a local graph's whole folder (history, restore points,
-    /// artifacts, folders) to a .tar.gz; the engine must be stopped.
+    /// artifacts, folders) to a .tar.gz; a running engine makes the copy.
     Backup(GraphBackupArgs),
     /// Restore a `graph backup` archive into the local home, under its own
     /// id; the engine must be stopped, and an existing graph is refused.
@@ -976,7 +976,7 @@ async fn run_verb(verb: Verb) -> anyhow::Result<Outcome> {
         )
         .into()),
         Verb::Graph(GraphVerb::Import(a)) => travel::import(&a).await,
-        Verb::Graph(GraphVerb::Backup(a)) => backup::backup(&a),
+        Verb::Graph(GraphVerb::Backup(a)) => backup::backup(&a).await,
         Verb::Graph(GraphVerb::Restore(a)) => backup::restore(&a),
         Verb::Graph(g) => graph::run(&g).await,
         Verb::Commands(_) => {
