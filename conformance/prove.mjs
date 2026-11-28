@@ -228,7 +228,13 @@ const demoRows = demos.demonstrations.map((d) => {
     const recs = refs.flatMap((ref) => (ref.endsWith('/*') ? (records.filter((r) => r.suite === ref.slice(0, -2)).length ? records.filter((r) => r.suite === ref.slice(0, -2)) : [undefined]) : [resolve(ref)]));
     // Another target's column is judged only from rows that ran for it here
     // (the worker ride host is the first cf-local host that runs on a laptop).
-    if (t !== target && !recs.some((r) => r && r.result !== 'skip')) { cells[t] = 'not run'; continue; }
+    // A row counts for another target only if its suite was run for that
+    // target (tagged with it), so laptop door rows never fill cf-local.
+    if (t !== target) {
+      const forT = recs.map((r) => (r && (r.tags || []).includes(t) ? r : undefined));
+      if (!forT.some((r) => r && r.result !== 'skip')) { cells[t] = 'not run'; continue; }
+      recs.splice(0, recs.length, ...forT);
+    }
     const missing = recs.filter((r) => !r).length;
     const red = recs.filter((r) => r && isRed(r)).length;
     const skipped = recs.filter((r) => r?.result === 'skip').length;
