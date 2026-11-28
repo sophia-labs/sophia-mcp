@@ -294,7 +294,13 @@ The grapevine grant, on two graphs:
   - `operations-invoke-caller-cannot-write-documents`
   - `operations-invoke-caller-cannot-publish-or-stop-services`: publish, stop and start all get 403.
 - `read-only-cannot-invoke`
-- `capabilities-report-grant`: /me/capabilities and the control plane's list_graphs both name the grant.
+- `capabilities-report-grant` (`capabilities-omit-grant`, fixed in engine >= e5466ee): /me/capabilities and the control plane's list_graphs both name the grant.
+
+The supervisor, with fixture services:
+- `service-after-waits-for-health`: alpha is `after: ["omega"]`, and omega answers /health only 3 s after it starts. Alpha is stopped right after boot and is started after omega; the engine log says so.
+- `service-after-refuses-manual-start`: with omega stopped, starting alpha by hand is refused (400).
+- `service-missing-command-unavailable`: bridge's `requires.commands` names a tool that is not on PATH. Its status is `unavailable` and names the tool.
+- `service-requires-unknown-key-refused`: oddreq's `requires.python` is refused. The service is unconfigured, and the log names the unknown field.
 
 ## verbs suite (`verbs/suite.mjs`; needs `--sophia`)
 

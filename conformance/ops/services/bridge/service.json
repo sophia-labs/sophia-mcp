@@ -1,1 +1,1 @@
-{"serviceId":"bridge","command":"python9","args":["-m","bridge"],"workingDir":".","requires":{"commands":["uv-missing"]}}
+{"serviceId":"bridge","command":"node","args":["main.mjs"],"workingDir":".","requires":{"commands":["sophia-conformance-missing-tool"]}}

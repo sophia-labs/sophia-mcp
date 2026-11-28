@@ -167,6 +167,11 @@
       "status": "fixed",
       "fixedIn": "engine >= 7fd8383",
       "what": "generic ingest took a class's own store_target as its sink for any class, so a caller could author a derived class (garden-pdf-source PdfOriginal) that only the engine derives (02b0cb7, 52e88b8)"
+    },
+    "capabilities-omit-grant": {
+      "status": "fixed",
+      "fixedIn": "engine >= e5466ee",
+      "what": "/me/capabilities and list_graphs did not name a token's grant (52e88b8: role viewer and graphs only)"
     }
   }
 }

@@ -233,7 +233,7 @@ INSERT DATA { GRAPH <urn:mnemosyne:local:graph:${G}:user:rdf> { <${wfUri}> a wf:
         ensure(r.status === 403, `a read-only token invokes: HTTP ${r.status} ${r.text.slice(0, 140)}`);
         return `HTTP 403 ${r.text.slice(0, 100)}`;
       });
-      await t.check('capabilities-report-grant', {}, async () => {
+      await t.check('capabilities-report-grant', { known: 'capabilities-omit-grant' }, async () => {
         const caps = (await e.req('GET', '/me/capabilities', undefined, gv)).json;
         const lg = await e.mcpAt('/control/mcp', 'list_graphs', {}, gv);
         const rows = lg.payload?.graphs ?? lg.payload ?? [];
@@ -243,6 +243,50 @@ INSERT DATA { GRAPH <urn:mnemosyne:local:graph:${G}:user:rdf> { <${wfUri}> a wf:
         return `/me/capabilities role ${caps.role}, grant ${caps.grant}, graphs [${caps.graphs}]; list_graphs names the grant`;
       });
     } finally { if (compute) await e.cli(['service', 'disable', 'choreograph']); await e.cli(['service', 'disable', 'probe']); await e.eng.stop(); }
+  });
+
+  // ---- 4. The supervisor: `after` for start order, `requires` that names what is missing.
+  await suite.scenario('supervisor', async (t) => {
+    const sroot = path.join(root, 'supervisor');
+    const e = await open(ctx.engine, sroot, 'supervisor', { GARDEN_SERVICES_DIR: servicesDir(sroot, ['alpha', 'omega', 'bridge', 'oddreq']), RUST_LOG: 'info' });
+    try {
+      const status = async (id) => (await e.req('GET', `/api/services/${id}/status`)).json;
+      const until = async (id, want, ms) => { let st; for (const end = Date.now() + ms; Date.now() < end;) { st = await status(id); if (st?.state === want) return st; await sleep(100); } return st; };
+      await t.check('service-after-waits-for-health', {}, async () => {
+        // omega answers /health only 3 s after it starts; alpha is `after: ["omega"]`.
+        const early = await status('alpha');
+        await until('alpha', 'running', 30000);
+        const a = await status('alpha'), o = await status('omega');
+        const log = fs.readFileSync(path.join(sroot, 'logs', 'supervisor.1.log'), 'utf8');
+        ensure(early?.state !== 'running', `alpha was already running right after boot (${early?.state})`);
+        ensure(/alpha: starts once omega is healthy/.test(log) || early?.state === 'stopped', `no sign alpha waited: alpha right after boot ${early?.state}`);
+        ensure(a?.state === 'running' && o?.state === 'running', `alpha ${a?.state}, omega ${o?.state}`);
+        ensure(/alpha: started \(pid \d+\) after omega/.test(log), 'the engine log does not say alpha started after omega');
+        return `alpha ${early?.state} right after boot; started after omega was healthy`;
+      });
+      await t.check('service-after-refuses-manual-start', {}, async () => {
+        const so = await e.post('/api/services/omega/stop');
+        await e.post('/api/services/alpha/stop');
+        const r = await e.post('/api/services/alpha/start');
+        const st = await status('alpha');
+        ensure(so.status === 200, `setup: stopping omega: HTTP ${so.status}`);
+        ensure(r.status >= 400 && st?.state !== 'running', `starting alpha while omega is stopped: HTTP ${r.status} ${r.text.slice(0, 160)}; alpha ${st?.state}`);
+        return `HTTP ${r.status} ${(r.json?.error ?? r.text).toString().slice(0, 120)}`;
+      });
+      await t.check('service-missing-command-unavailable', {}, async () => {
+        const st = await status('bridge');
+        const why = JSON.stringify(st);
+        ensure(st?.state === 'unavailable' && /sophia-conformance-missing-tool/.test(why), `bridge (requires.commands names a missing tool): ${why.slice(0, 200)}`);
+        return String(st.reason ?? st.lastError ?? why).slice(0, 140);
+      });
+      await t.check('service-requires-unknown-key-refused', {}, async () => {
+        const st = await status('oddreq');
+        const log = fs.readFileSync(path.join(sroot, 'logs', 'supervisor.1.log'), 'utf8');
+        ensure(st?.state !== 'running' && st?.configured !== true, `oddreq (requires.python, an unknown key): ${JSON.stringify(st).slice(0, 160)}`);
+        ensure(/unknown field `python`/.test(log), 'the engine log does not name the unknown requires key');
+        return `${st?.state}; the log names: ${log.match(/unknown field `python`[^\n]*/)?.[0].slice(0, 80)}`;
+      });
+    } finally { for (const id of ['alpha', 'omega']) await e.post(`/api/services/${id}/stop`); await e.eng.stop(); }
   });
 
   await reap(root);
