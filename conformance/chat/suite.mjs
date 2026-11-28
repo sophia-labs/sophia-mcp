@@ -10,10 +10,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
-import { procsUnder, run } from '../lib/proc.mjs';
-import { Suite, ensure, parseArgs, printMatrix } from '../lib/runner.mjs';
+import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { toolEnv } from '../lib/engine.mjs';
+import { freePort, makeRoot, procsUnder, readJson, reap, run, sleep } from '../lib/proc.mjs';
+import { Suite, ensure, parseArgs, printMatrix, skip } from '../lib/runner.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPO = path.resolve(HERE, '..', '..');
 const AGENT = '@_grapevine_sophia:sophia.localhost';
 const MOCK_MODEL = 'mock:done', MOCK_OUTPUT = 'Mock sandbox validation completed.';
 
@@ -27,9 +31,8 @@ export async function runChat(ctx) {
         : !ctx.python || !fs.existsSync(ctx.python) ? "no --python given (an interpreter that imports the checkout's grapevine package, e.g. its .venv/bin/python)"
           : !compute || !fs.existsSync(path.join(compute, 'service.json')) ? 'no Compute: give --engine-archive-dir with services/choreograph'
             : '';
-  if (why) { await suite.scenario('chat', (t) => t.skip('chat-suite', {}, why)); return suite; }
-
-  await suite.scenario('chat', async (t) => {
+  if (why) await suite.scenario('chat', (t) => t.skip('chat-suite', {}, why));
+  else await suite.scenario('chat', async (t) => {
     const r = await run(ctx.python, ['-I', path.join(HERE, 'shim.py'), '--grapevine', ctx.grapevine, '--gardend', ctx.engine, '--tuwunel', ctx.tuwunel, '--compute', compute, '--agent-model', MOCK_MODEL], { cwd: '/tmp', timeoutMs: 600000 });
     const line = r.stdout.split('\n').find((l) => /^(SEEN|FAILED) /.test(l)) ?? '';
     let seen; try { seen = JSON.parse(line.replace(/^(SEEN|FAILED) /, '')); } catch {}
@@ -70,14 +73,160 @@ export async function runChat(ctx) {
       return 'engine exit 0 on SIGTERM; none of the processes it ran is alive; nothing names the run\'s folder';
     });
   });
+  await grapevineVerbs(ctx, suite, { compute, ready: !why });
   return suite;
+}
+
+/** Send stdin, collect both streams. */
+const sh = (bin, args, { env, cwd, input, timeoutMs = 300000 }) => new Promise((resolve) => {
+  const c = spawn(bin, args, { env, cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+  let stdout = '', stderr = ''; c.stdout.on('data', (d) => { stdout += d; }); c.stderr.on('data', (d) => { stderr += d; });
+  const timer = setTimeout(() => c.kill('SIGKILL'), timeoutMs);
+  c.on('close', (code) => { clearTimeout(timer); resolve({ code, stdout, stderr }); }); c.stdin.on('error', () => {}); c.stdin.end(input ?? '');
+});
+const parse = (x) => { try { return JSON.parse(x); } catch { return undefined; } };
+const said = (r) => `exit ${r.code}; ${(r.stderr || r.stdout || '').trim().split('\n').slice(-1)[0]?.slice(0, 200)}`;
+const tree = (d) => { const out = []; const walk = (x) => { for (const e of fs.readdirSync(x, { withFileTypes: true })) { const p = path.join(x, e.name); out.push(path.relative(d, p)); if (e.isDirectory()) walk(p); } }; if (fs.existsSync(d)) walk(d); return out.sort().join('\n'); };
+
+/** `sophia grapevine setup | status | off`, driven as a person would, in throwaway homes. */
+async function grapevineVerbs(ctx, suite, { compute, ready }) {
+  const NAMES = ['grapevine-setup-asks-consent-before-anything', 'grapevine-setup-says-the-name-is-forever-before-the-first-start', 'grapevine-setup-answers-a-mention-in-the-thread',
+    'grapevine-setup-checks-the-model-key-by-name-only', 'grapevine-setup-never-prints-the-password', 'grapevine-status-shows-services-room-and-reply',
+    'grapevine-off-stops-all-and-leaves-nothing-running', 'grapevine-under-a-long-home-path', 'grapevine-setup-without-compute-says-the-reply'];
+  const root = makeRoot('sophia-gv-');
+  try {
+    const lay = (dir, withCompute) => {
+      const services = path.join(dir, 'services');
+      if (withCompute === null) { fs.mkdirSync(services, { recursive: true }); return services; } // not installed
+      for (const id of ['matrix', 'grapevine']) {
+        fs.mkdirSync(path.join(services, id, 'bin'), { recursive: true });
+        fs.copyFileSync(path.join(ctx.grapevine, 'services', id, 'service.json'), path.join(services, id, 'service.json'));
+      }
+      for (const f of [path.join(services, 'matrix', 'bin', 'grapevine'), path.join(services, 'grapevine', 'bin', 'grapevine')]) fs.writeFileSync(f, `#!/bin/sh\nexec "${ctx.python}" -m grapevine.cli "$@"\n`, { mode: 0o700 });
+      fs.symlinkSync(ctx.tuwunel, path.join(services, 'matrix', 'bin', 'tuwunel'));
+      if (withCompute) fs.symlinkSync(compute, path.join(services, 'choreograph'));
+      return services;
+    };
+    const person = async (name, withCompute, long) => {
+      const dir = path.join(root, name);
+      // Deep enough that the chat socket's path would not fit inside the profile (a Unix socket path is short).
+      const home = long ? path.join(dir, 'a-folder-name-long-enough-that-the-chat-socket-path-would-not-fit', 'inside-the-profile') : path.join(dir, 'home');
+      fs.mkdirSync(home, { recursive: true });
+      const env = toolEnv(dir, home, ctx.engine, { SOPHIA_MCP_NO_UPDATE_CHECK: '1', NO_COLOR: '1', SOPHIA_MCP_GARDEN_BIN: ctx.engine, GARDEN_SERVICES_DIR: lay(dir, withCompute), SOPHIA_MCP_LOCAL_PORT: String(await freePort()) });
+      const outputs = [];
+      const go = async (args, o = {}) => { const r = await sh(ctx.sophia, args, { env, cwd: dir, ...o }); outputs.push(r.stdout, r.stderr); return r; };
+      return { dir, home, profile: path.join(home, 'sophia'), env, go, outputs };
+    };
+
+    // Not installed: no matrix and grapevine service folders. Needs only the engine and sophia.
+    await suite.scenario('grapevine', async (t) => {
+      await t.check('grapevine-not-installed-exits-3', {}, async () => {
+        if (!ctx.engine || !ctx.sophia) skip('needs --engine and --sophia');
+        const p = await person('not-installed', null, false);
+        const before = tree(p.home);
+        const rs = [];
+        for (const v of [['setup', '--allow-grapevine'], ['status'], ['off']]) rs.push([v[0], await p.go(['grapevine', ...v])]);
+        await p.go(['down', '--json']);
+        const bad = rs.filter(([, r]) => r.code !== 3 || !/not installed/i.test(r.stdout + r.stderr));
+        ensure(!bad.length, bad.map(([v, r]) => `grapevine ${v}: ${said(r)}`).join('; '));
+        const after = tree(p.home).split('\n').filter((x) => x && !before.split('\n').includes(x) && !/loopback|selfhost-key|logs|\.lock|profile\.json|graphs$|^sophia$/.test(x));
+        ensure(!after.some((x) => /services\//.test(x)), `files placed: ${after.filter((x) => /services/.test(x)).slice(0, 4).join(', ')}`);
+        return `setup, status and off: exit 3, "${(rs[0][1].stdout + rs[0][1].stderr).trim().split('\n')[0].slice(0, 90)}"`;
+      });
+      if (!ready || !ctx.sophia) { for (const n of NAMES) await t.skip(n, {}, ready ? 'needs --sophia' : 'needs --tuwunel, --grapevine, --python and the archive\'s Compute (see chat-suite)'); return; }
+
+      // The person with Compute, under a long home path, with a dummy model key set by name.
+      const p = await person('owner', true, true);
+      const consent = await p.go(['grapevine', 'setup']);
+      const untouched = !fs.existsSync(path.join(p.profile, 'services'));
+      await t.check('grapevine-setup-asks-consent-before-anything', {}, () => {
+        ensure(consent.code === 2 && untouched, `setup with no consent and no terminal: ${said(consent)}; services folder made: ${!untouched}`);
+        return `exit 2: ${(consent.stdout + consent.stderr).trim().split('\n').find((l) => /\?/.test(l))?.slice(0, 120) ?? said(consent)}`;
+      });
+      const secret = `sk-proof-${crypto.randomUUID()}`;
+      fs.mkdirSync(p.profile, { recursive: true });
+      fs.writeFileSync(path.join(p.profile, 'services.env'), `OPENROUTER_API_KEY=${secret}\n`, { mode: 0o600 });
+      const port = await freePort();
+      const setup = await p.go(['grapevine', 'setup', '--allow-grapevine', '--client-port', String(port), '--model', 'mock:done']);
+      const text = setup.stdout + setup.stderr;
+      await t.check('grapevine-setup-says-the-name-is-forever-before-the-first-start', {}, () => {
+        ensure(setup.code === 0, `setup --allow-grapevine: ${said(setup)}`);
+        const i = text.search(/fixed forever/), j = text.search(/chat server.{0,40}(start|running)|started the chat server/i);
+        ensure(i >= 0, 'setup never says the server name is fixed forever');
+        ensure(j < 0 || i < j, 'it says the name is fixed forever only after the chat server started');
+        return text.split('\n').find((l) => /fixed forever/.test(l)).trim().slice(0, 140);
+      });
+      const ask = setup.code === 0 ? await run(ctx.python, ['-I', path.join(REPO, 'scripts', 'matrix-ask.py'), p.profile, `http://127.0.0.1:${port}`, 'is the fence holding?'], { cwd: p.dir, timeoutMs: 240000 }) : { code: -1, stdout: '' };
+      p.outputs.push(ask.stdout, ask.stderr || '');
+      const asked = parse(ask.stdout.trim().split('\n').slice(-1)[0]);
+      await t.check('grapevine-setup-answers-a-mention-in-the-thread', {}, () => {
+        ensure(asked?.reply, `no reply in the thread from ${asked?.agent ?? 'the Agent'}: ${said(ask)}`);
+        ensure(/^@_grapevine_sophia:/.test(asked.agent), `the reply came from ${asked.agent}`);
+        ensure(asked.reply === MOCK_OUTPUT, `the reply reads ${JSON.stringify(asked.reply).slice(0, 100)} (the mock model says "${MOCK_OUTPUT}")`);
+        return `${asked.agent} answered in the thread: "${asked.reply}"`;
+      });
+      const st = await p.go(['grapevine', 'status']);
+      const sj = await p.go(['grapevine', 'status', '--json']);
+      const status = parse(sj.stdout);
+      await t.check('grapevine-status-shows-services-room-and-reply', {}, () => {
+        const states = Object.fromEntries((status?.services || []).map((x) => [x.service, x.state]));
+        ensure(st.code === 0 && sj.code === 0, `status: ${said(st)} / ${said(sj)}`);
+        ensure(['matrix', 'grapevine', 'choreograph'].every((id) => states[id] === 'running'), `services: ${JSON.stringify(states)}`);
+        ensure(String(status.room ?? '').startsWith('!') && /_grapevine_sophia/.test(JSON.stringify(status)), `room ${status.room}; agent ${JSON.stringify(status.agent ?? status.mention)}`);
+        ensure(status.localOnly === true && /127\.0\.0\.1 only, federation off/.test(st.stdout), `localOnly ${status.localOnly}; the text: ${st.stdout.trim().slice(0, 160)}`);
+        ensure(status.modelBacked === true || /model-backed/.test(st.stdout), `whether replies are model-backed: ${JSON.stringify(status.modelBacked)}`);
+        return `three services running; room ${status.room.slice(0, 12)}…; model-backed ${status.modelBacked}; "127.0.0.1 only, federation off"`;
+      });
+      const pw = readJson(path.join(p.profile, 'services', 'matrix', 'owner.json'))?.password;
+      const off = await p.go(['grapevine', 'off']);
+      await p.go(['down', '--json']);
+      await sleep(1000);
+      await t.check('grapevine-off-stops-all-and-leaves-nothing-running', {}, () => {
+        const left = procsUnder(p.dir);
+        ensure(off.code === 0, `off: ${said(off)}`);
+        ensure(!fs.existsSync(path.join(p.profile, 'services', 'grapevine.grant.json')), 'the grant was not withdrawn');
+        ensure(/stays on disk/i.test(off.stdout), `off does not list what stays on disk: ${off.stdout.trim().slice(0, 120)}`);
+        ensure(!left.length, `still running: ${left.map((x) => `${x.pid} ${(x.cmd || []).join(' ').slice(0, 60)}`).join('; ')}`);
+        return 'exit 0; the three services stopped, the grant withdrawn, what stays on disk listed; nothing running';
+      });
+      await t.check('grapevine-setup-checks-the-model-key-by-name-only', {}, () => {
+        const hits = p.outputs.filter((o) => o.includes(secret)).length;
+        ensure(status?.modelKeySet === true, `status .modelKeySet is ${JSON.stringify(status?.modelKeySet)} with OPENROUTER_API_KEY set`);
+        ensure(!hits, `the key's value appears in ${hits} output(s)`);
+        return `modelKeySet true; the value is in none of ${p.outputs.length / 2} commands' output`;
+      });
+      await t.check('grapevine-setup-never-prints-the-password', {}, () => {
+        ensure(pw, 'setup: no owner.json password to look for');
+        const hits = p.outputs.filter((o) => o.includes(pw)).length;
+        ensure(!hits, `the owner's first password appears in ${hits} output(s)`);
+        return `the password is in none of ${p.outputs.length / 2} commands' output`;
+      });
+      await t.check('grapevine-under-a-long-home-path', {}, () => {
+        const bytes = Buffer.byteLength(path.join(p.profile, 'services', 'matrix'));
+        ensure(bytes > 100, `setup: the matrix folder path is only ${bytes} bytes`);
+        ensure(setup.code === 0 && asked?.reply, 'local chat did not work under the long home');
+        return `the matrix folder path is ${bytes} bytes; setup, a reply and off all worked`;
+      });
+
+      // Without Compute: the setup says what the reply will be.
+      const q = await person('no-compute', false, false);
+      const s2 = await q.go(['grapevine', 'setup', '--allow-grapevine', '--client-port', String(await freePort())]);
+      await q.go(['grapevine', 'off']); await q.go(['down', '--json']);
+      await t.check('grapevine-setup-without-compute-says-the-reply', {}, () => {
+        const out = s2.stdout + s2.stderr;
+        ensure(s2.code === 0, `setup without Compute: ${said(s2)}`);
+        ensure(/Compute.{0,80}not (installed|running)/.test(out) && /(answers each mention|can't answer right now)/.test(out), `it does not say what the reply will be: ${out.trim().slice(-240)}`);
+        return out.split('\n').find((l) => /answers each mention|can't answer/.test(l))?.trim().slice(0, 160);
+      });
+    });
+  } finally { await reap(root); fs.rmSync(root, { recursive: true, force: true }); }
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const a = parseArgs(process.argv.slice(2));
   const t0 = Date.now();
   const r = (k) => a[k] && path.resolve(a[k]);
-  const s = await runChat({ engine: r('engine'), tuwunel: r('tuwunel'), grapevine: r('grapevine'), python: a.python && path.resolve(a.python), archiveDir: r('engine-archive-dir') });
+  const s = await runChat({ engine: r('engine'), sophia: r('sophia'), tuwunel: r('tuwunel'), grapevine: r('grapevine'), python: a.python && path.resolve(a.python), archiveDir: r('engine-archive-dir') });
   printMatrix(s.sorted());
   console.log(`chat suite wall-clock ${((Date.now() - t0) / 1000).toFixed(1)} s`);
   process.exit(s.sorted().some((x) => x.result === 'fail' || x.result === 'error') ? 1 : 0);

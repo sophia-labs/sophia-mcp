@@ -74,7 +74,9 @@ export async function runCommands(ctx) {
       const ranSuites = new Set((ctx.records || []).map((r) => r.suite));
       // A proof in a suite this run skipped as a whole, or did not run at all
       // (--only), cannot be checked here: it is named, not failed.
-      const notHere = all0.filter((x) => !x.r && (skippedSuites.has(suiteOf(x.p)) || !ranSuites.has(suiteOf(x.p))));
+      // So is a row that skipped in a suite whose inputs this run lacks (it says so with its own <suite>-suite skip,
+      // as chat does when it runs only the rows that need no chat inputs). Any other skip still counts as not passing.
+      const notHere = all0.filter((x) => (!x.r || x.r.result === 'skip') && (skippedSuites.has(suiteOf(x.p)) || !ranSuites.has(suiteOf(x.p))));
       const all = all0.filter((x) => !notHere.includes(x));
       const missing = all.filter((x) => !x.r), red = all.filter((x) => x.r && x.r.result !== 'pass');
       ensure(!missing.length && !red.length,

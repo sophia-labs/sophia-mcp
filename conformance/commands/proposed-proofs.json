@@ -211,6 +211,24 @@
       "travel/restore-as-with-the-archive-id-taken-refuses-and-changes-nothing",
       "travel/restore-as-keeps-every-note",
       "travel/restore-as-leaves-no-original-and-no-engine-running"
+    ],
+    "grapevine setup": [
+      "chat/grapevine-setup-asks-consent-before-anything",
+      "chat/grapevine-setup-says-the-name-is-forever-before-the-first-start",
+      "chat/grapevine-setup-answers-a-mention-in-the-thread",
+      "chat/grapevine-setup-checks-the-model-key-by-name-only",
+      "chat/grapevine-setup-never-prints-the-password",
+      "chat/grapevine-setup-without-compute-says-the-reply",
+      "chat/grapevine-under-a-long-home-path",
+      "chat/grapevine-not-installed-exits-3"
+    ],
+    "grapevine status": [
+      "chat/grapevine-status-shows-services-room-and-reply",
+      "chat/grapevine-not-installed-exits-3"
+    ],
+    "grapevine off": [
+      "chat/grapevine-off-stops-all-and-leaves-nothing-running",
+      "chat/grapevine-not-installed-exits-3"
     ]
   }
 }

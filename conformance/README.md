@@ -220,7 +220,7 @@ This suite reads `sophia commands --json` (schema `sophia.commands/1`). Without 
 
 The checks:
 - `manifest-parses-with-schema`
-- `every-proof-names-a-passing-check`
+- `every-proof-names-a-passing-check` A proof in a suite this run skipped or did not run is named but not failed. So is a row that skipped in a suite whose own `<suite>-suite` skip says the run lacks its inputs. Any other skip counts as not passing.
 - `every-verb-has-a-proof`: a standing rule with no label. It fails the moment any verb lacks a proof.
 - `help-names-exactly-the-manifest-verbs`: `sophia --help` and each group's `--help`.
 - `json-verbs-print-json`: runs only the verbs in `SAFE_JSON_VERBS`, which neither start nor change anything in an empty HOME: `home`, `status`, `doctor`, `door ls`, `logs`.
@@ -346,6 +346,19 @@ Rows, from what the run saw:
 - `chat-without-consent-grapevine-does-not-start`: stopped, and it says what to run.
 - `chat-supervisor-restarts-matrix`, `-grapevine` and `-compute`: after a SIGKILL there is a new pid, and the Agent answers again.
 - `chat-leaves-nothing-running`
+
+`sophia grapevine setup | status | off`, driven as a person would, in throwaway homes (scenario `grapevine`):
+- `grapevine-not-installed-exits-3`: with no matrix and grapevine service folders, all three verbs exit 3 saying local chat is not installed, and nothing is placed. It needs only `--engine` and `--sophia`.
+- The rest need the chat inputs. One home has Compute, a home path deep enough that the chat socket would not fit inside the profile, and a dummy `OPENROUTER_API_KEY` set by name in `services.env`:
+  - `grapevine-setup-asks-consent-before-anything`: exit 2, nothing made.
+  - `grapevine-setup-says-the-name-is-forever-before-the-first-start`
+  - `grapevine-setup-answers-a-mention-in-the-thread`: through `scripts/matrix-ask.py`, with the mock model's output.
+  - `grapevine-status-shows-services-room-and-reply`
+  - `grapevine-off-stops-all-and-leaves-nothing-running`
+  - `grapevine-setup-checks-the-model-key-by-name-only`: `.modelKeySet` is true, and the key's value is in no command's output.
+  - `grapevine-setup-never-prints-the-password`
+  - `grapevine-under-a-long-home-path`
+- A second home without Compute: `grapevine-setup-without-compute-says-the-reply`.
 
 No demonstration covers local Matrix chat, so these rows are unmapped. Ten (one ride suite on both chat hosts) is the vehicle client's chat host, not this.
 
