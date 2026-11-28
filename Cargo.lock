@@ -1308,17 +1308,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "sophia-home"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "sophia-mcp"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "async-trait",
  "clap",
  "flate2",
+ "libc",
  "reqwest",
  "serde",
  "serde_json",
  "sha2",
+ "sophia-home",
  "tar",
  "thiserror",
  "tokio",

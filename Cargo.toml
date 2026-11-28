@@ -1,6 +1,11 @@
+[workspace]
+members = [".", "crates/sophia-home"]
+# `cargo test` / `cargo clippy` at the root cover both crates (CI runs them bare).
+default-members = [".", "crates/sophia-home"]
+
 [package]
 name = "sophia-mcp"
-version = "0.6.2"
+version = "0.7.0"
 edition = "2021"
 rust-version = "1.85"
 description = "Stdio MCP server that proxies Claude Code (and other MCP clients) to a Mnemosyne/garden backend. Tools are autopopulated from the backend, never hardcoded."
@@ -50,6 +55,10 @@ async-trait = "0.1"
 sha2 = "0.10"
 flate2 = "1"
 tar = "0.4"
+sophia-home = { path = "crates/sophia-home", version = "0.1.0" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 wiremock = "0.6"
