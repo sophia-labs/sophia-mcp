@@ -1925,6 +1925,11 @@ fn graph_backup_and_restore_carry_the_whole_folder() {
         "{v}"
     );
     assert!(!b.sophia_home().join("graphs/trip").exists());
+    let staging = b.sophia_home().join(".graph-staging");
+    assert!(
+        !staging.exists() || std::fs::read_dir(&staging).unwrap().next().is_some(),
+        "a refused restore leaves no empty .graph-staging"
+    );
 
     let (c, v) = b_out(&["graph", "restore", &out_s, "--json"]);
     assert_eq!(c, 0, "{v}");

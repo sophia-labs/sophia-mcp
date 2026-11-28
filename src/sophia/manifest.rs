@@ -150,7 +150,10 @@ pub const COMMANDS: &[Spec] = &[
         hosts: LD,
         json: true,
         exit_codes: C0134,
-        proofs: &[],
+        proofs: &[
+            "recovery/doc-history-marks-the-wipe",
+            "recovery/doc-read-at-prints-exactly-the-lost-text",
+        ],
         example: "sophia doc history d1 --json",
     },
     Spec {
@@ -159,7 +162,12 @@ pub const COMMANDS: &[Spec] = &[
         hosts: LD,
         json: true,
         exit_codes: C0134,
-        proofs: &[],
+        proofs: &[
+            "recovery/doc-restore-without-yes-previews-and-changes-nothing",
+            "recovery/doc-restore-yes-brings-the-text-back",
+            "recovery/restoring-an-empty-snapshot-is-refused",
+            "recovery/restore-then-pull-holds-on-the-newest-engine",
+        ],
         example: "sophia doc restore d1 --at snapshot-1795894460149-e50a8d04 --yes --revision 3",
     },
     Spec {
@@ -494,7 +502,11 @@ pub const COMMANDS: &[Spec] = &[
         hosts: LD,
         json: true,
         exit_codes: C0134,
-        proofs: &[],
+        proofs: &[
+            "verbs/chat-without-vehicle-exits-3-with-one-line",
+            "verbs/chat-dispatches-to-vehicle-bound-to-door-and-graph",
+            "verbs/chat-on-the-owner-key-door-passes-the-home-not-the-key",
+        ],
         example: "sophia chat sessions --json",
     },
     Spec {
@@ -503,7 +515,10 @@ pub const COMMANDS: &[Spec] = &[
         hosts: LD,
         json: true,
         exit_codes: C0134,
-        proofs: &[],
+        proofs: &[
+            "verbs/ride-without-vehicle-exits-3-with-one-line",
+            "verbs/ride-dispatches-to-vehicle-ride-bound-to-door-and-graph",
+        ],
         example: "sophia ride --new --client-id agent-7",
     },
     Spec {
@@ -685,7 +700,11 @@ mod tests {
     #[test]
     fn help_comes_from_the_manifest() {
         let mut cmd = apply(super::super::SophiaCli::command());
-        let chat = cmd.find_subcommand_mut("chat").unwrap();
+        let chat = cmd
+            .find_subcommand_mut("graph")
+            .unwrap()
+            .find_subcommand_mut("backup")
+            .unwrap();
         assert!(
             chat.get_about()
                 .unwrap()

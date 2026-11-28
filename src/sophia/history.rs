@@ -423,7 +423,8 @@ pub async fn run_restore(
             // The removal moves the revision by one, or not at all (an
             // engine may count clearing an empty note as no change).
             let r = revision.as_u64();
-            let moved_ok = matches!((r, after.as_u64()), (Some(r), Some(a)) if a == r || a == r + 1);
+            let moved_ok =
+                matches!((r, after.as_u64()), (Some(r), Some(a)) if a == r || a == r + 1);
             if !moved_ok || !now.trim().is_empty() {
                 bail!("refused: {id} changed while the restore cleared it (revision {revision} -> {after}); nothing of the snapshot was written. Preview again: sophia doc restore {id} --at {snap} --graph {}", t.graph);
             }

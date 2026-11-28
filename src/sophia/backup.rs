@@ -429,6 +429,9 @@ pub fn restore(a: &super::GraphRestoreArgs) -> anyhow::Result<Outcome> {
         Ok(seen)
     })();
     let _ = fs::remove_dir_all(&staging);
+    // Leave no empty `.graph-staging` behind (the engine's own, with its
+    // locks, is not empty and stays).
+    let _ = fs::remove_dir(home.join(".graph-staging"));
     let n = result?;
     Ok(Outcome::ok(
         json!({"graph": id, "home": home.display().to_string(), "file": a.file.display().to_string(),
