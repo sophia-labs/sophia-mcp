@@ -351,7 +351,9 @@ The rows:
 - `doc restore` without `--yes` previews and changes nothing.
 - An empty snapshot is refused.
 - `--yes` restores the text.
-- An edit made after the preview is not silently replaced. This row is red under the open label `restore-overwrites-concurrent-edit`.
+- The preview exits 2 and its `.confirm` ends with `--yes --revision <n>`.
+- Running that command after an edit exits 1 with "refused, nothing written", and the edit is kept. The row carries `restore-overwrites-concurrent-edit`, fixed.
+- `--yes` alone on a note with content exits 1. `--yes` alone on an empty note restores it (`doc-restore-yes-brings-the-text-back`).
 - A pull after restoring holds on the newest engine.
 - `doctor --wiped` is clean after the restores.
 - A note emptied on purpose is not flagged.

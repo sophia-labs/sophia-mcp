@@ -104,19 +104,39 @@ export async function runRecovery(ctx) {
       ensure(r.code === 1, `restoring the empty snapshot: ${said(r)}`);
     });
     await t.check('doc-restore-yes-brings-the-text-back', {}, async () => {
+      // --yes alone, on a note that is empty: the one case it replaces.
       const r = await go(['doc', 'restore', wb.documentId, '--at', snapB, '--yes', ...D, '--json'], E);
       const now = await go(['doc', 'read', wb.documentId, ...D], E);
       ensure(parse(r.stdout)?.applied === true, `restore --yes: ${said(r)}`);
       ensure(now.stdout.trimEnd() === lost.b, `doc read after the restore: ${JSON.stringify(now.stdout)}`);
     });
+    // The confirm: a preview names its revision; --yes --revision <n> writes only while the note is at n.
+    const snapA = (dj?.wiped || []).find((w) => w.documentId === wa.documentId)?.restoreFrom?.snapshotId;
+    let pr;
+    await t.check('doc-restore-preview-names-its-revision-and-the-confirming-command', {}, async () => {
+      ensure(snapA, 'setup: no snapshot for the first note');
+      const r = await go(['doc', 'restore', wa.documentId, '--at', snapA, ...D, '--json'], E);
+      pr = parse(r.stdout);
+      const n = pr?.replaces?.revision;
+      ensure(r.code === 2 && pr, `preview: ${said(r)}`);
+      ensure(Number.isInteger(n) && new RegExp(`--yes --revision ${n}$`).test(String(pr.confirm ?? '').trim()), `.confirm is ${JSON.stringify(pr.confirm)}, revision ${n}`);
+      return `exit 2; .confirm ends with --yes --revision ${n}`;
+    });
+    const editText = 'An edit made after the preview.';
     await t.check('restore-refuses-after-a-concurrent-edit-since-the-preview', { known: 'restore-overwrites-concurrent-edit' }, async () => {
-      // Preview, then someone edits, then --yes: the edit must not be silently replaced.
-      const pr = parse((await go(['doc', 'restore', wa.documentId, '--at', (dj.wiped.find((w) => w.documentId === wa.documentId) || {}).restoreFrom?.snapshotId, ...D, '--json'], E)).stdout);
       ensure(pr?.replaces, 'setup: no preview');
-      await go(['doc', 'write', wa.documentId, ...D], { ...E, input: 'An edit made after the preview.\n' });
-      const r = await go(['doc', 'restore', wa.documentId, '--at', pr.snapshotId, '--yes', ...D, '--json'], E);
+      await go(['doc', 'write', wa.documentId, ...D], { ...E, input: `${editText}\n` });
+      const r = await go(['doc', 'restore', wa.documentId, '--at', snapA, '--yes', '--revision', String(pr.replaces.revision), ...D], E);
       const now = (await go(['doc', 'read', wa.documentId, ...D], E)).stdout;
-      ensure(r.code === 1 && now.includes('An edit made after the preview'), `--yes after a concurrent edit: exit ${r.code}; the note now reads ${JSON.stringify(now.slice(0, 60))} (the preview showed revision ${pr.replaces.revision})`);
+      ensure(r.code === 1 && /refused, nothing written/.test(r.stdout + r.stderr), `the preview's confirm after an edit: ${said(r)}`);
+      ensure(now.includes(editText), `the edit is gone: the note reads ${JSON.stringify(now.slice(0, 60))}`);
+      return `exit 1, refused, nothing written; the edit is kept`;
+    });
+    await t.check('restore-yes-alone-on-a-note-with-content-exits-1', {}, async () => {
+      const r = await go(['doc', 'restore', wa.documentId, '--at', snapA, '--yes', ...D], E);
+      const now = (await go(['doc', 'read', wa.documentId, ...D], E)).stdout;
+      ensure(r.code === 1 && now.includes(editText), `--yes alone on a note with content: ${said(r)}; the note reads ${JSON.stringify(now.slice(0, 60))}`);
+      return said(r);
     });
     // Put the other two back, then a pull, then the doctor.
     for (const w of [wa, wc]) {

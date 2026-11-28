@@ -230,7 +230,9 @@
         "recovery/doctor-ledger-names-the-adopted-identity",
         "recovery/a-repaired-note-is-still-flagged-by-the-default-signal",
         "recovery/restoring-an-empty-snapshot-is-refused",
+        "recovery/doc-restore-preview-names-its-revision-and-the-confirming-command",
         "recovery/restore-refuses-after-a-concurrent-edit-since-the-preview",
+        "recovery/restore-yes-alone-on-a-note-with-content-exits-1",
         "recovery/restore-then-pull-holds-on-the-newest-engine",
         "recovery/order-rule-on-0-1-4-a-restore-does-not-survive-a-pull"
       ],
