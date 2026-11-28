@@ -94,7 +94,7 @@ export async function runWeb(ctx) {
       }
       return seen.join('+') || 'none';
     };
-    let watching = true, lastBanner = '';
+    let watching = true, lastBanner = '', typedOk = false;
     const watchBanners = (async () => {
       while (watching && page) { const b = await banner(); if (b !== lastBanner) { mark('banner', b); lastBanner = b; } await new Promise((r) => setTimeout(r, 200)); }
     })();
@@ -114,7 +114,7 @@ export async function runWeb(ctx) {
       await editor().click();
       await page.keyboard.type(line);
       mark('typed');
-      try { await editor().filter({ hasText: line }).waitFor({ timeout: 5000 }); mark('line.visible'); }
+      try { await editor().filter({ hasText: line }).waitFor({ timeout: 5000 }); mark('line.visible'); typedOk = true; }
       catch {
         mark('line.missing');
         const shot = path.join(root, 'web-typing-failed.png');
@@ -131,6 +131,7 @@ export async function runWeb(ctx) {
     });
     await t.check('line-survives-reload', { known: 'new-note-race' }, async () => {
       ensure(page, 'cannot judge: the app did not load');
+      ensure(typedOk, 'cannot judge: the line was never typed (see note-created-and-line-typed)');
       await page.waitForTimeout(1500); // let the edit flush before the reload
       await page.reload({ waitUntil: 'domcontentloaded' });
       await page.getByText(title, { exact: true }).first().click({ timeout: 20000 });
@@ -139,6 +140,7 @@ export async function runWeb(ctx) {
       } catch { fail(`after reload the note "${title}" does not show the typed line`); }
     });
     await t.check('line-readable-over-mcp', { known: 'new-note-race' }, async () => {
+      ensure(typedOk, 'cannot judge: the line was never typed (see note-created-and-line-typed)');
       const lg = await sophia(['call', 'list_graphs', '{}', '--json']);
       const graphs = (callPayload(lg.stdout)?.graphs || []).map((g) => g.graph_id ?? g.graphId);
       ensure(graphs.length, `list_graphs: ${lg.stdout.trim().slice(0, 120)}`);
