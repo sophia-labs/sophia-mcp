@@ -83,6 +83,8 @@ pub enum Rule {
     ExistingHomeSophia,
     /// The OS application-data profile already exists.
     ExistingAppData,
+    /// `~/.sophia-mcp/profile`, the pre-0.7 sophia-mcp default, already exists.
+    ExistingLegacyMcpProfile,
     /// Nothing else applied: `~/sophia` (not yet created).
     Default,
 }
@@ -97,6 +99,7 @@ impl Rule {
             Rule::GardenProfileDirEnv => "env:GARDEN_PROFILE_DIR",
             Rule::ExistingHomeSophia => "existing:~/sophia",
             Rule::ExistingAppData => "existing:app-data",
+            Rule::ExistingLegacyMcpProfile => "existing:~/.sophia-mcp/profile",
             Rule::Default => "default:~/sophia",
         }
     }
@@ -106,10 +109,13 @@ impl Rule {
         match self {
             Rule::Flag => "set on the command line",
             Rule::SophiaHomeEnv => "set by SOPHIA_HOME",
-            Rule::SophiaMcpProfileDirEnv => "set by SOPHIA_MCP_PROFILE_DIR (legacy name)",
+            Rule::SophiaMcpProfileDirEnv => "set by SOPHIA_MCP_PROFILE_DIR (legacy name; use SOPHIA_HOME)",
             Rule::GardenProfileDirEnv => "set by GARDEN_PROFILE_DIR (legacy name)",
             Rule::ExistingHomeSophia => "~/sophia exists",
             Rule::ExistingAppData => "the OS application-data profile exists",
+            Rule::ExistingLegacyMcpProfile => {
+                "~/.sophia-mcp/profile exists (the sophia-mcp default before 0.7); set SOPHIA_HOME to choose another"
+            }
             Rule::Default => "default; nothing else was set or found",
         }
     }
@@ -168,13 +174,33 @@ pub fn app_data_dir(os: &str, env: Env, home: Option<&Path>) -> Option<PathBuf> 
     }
 }
 
+/// `<home>/.sophia-mcp/profile`: where sophia-mcp before 0.7 kept its
+/// private engine's profile.
+pub fn legacy_mcp_profile_dir(home: &Path) -> PathBuf {
+    home.join(".sophia-mcp").join("profile")
+}
+
+/// Every place a profile is looked for without a flag or env var, in the
+/// resolver's order, labelled: `~/sophia`, the OS application-data profile,
+/// `~/.sophia-mcp/profile`. For a "more than one profile on disk" check.
+pub fn profile_candidates(os: &str, env: Env, home: &Path) -> Vec<(&'static str, PathBuf)> {
+    let mut out = vec![("~/sophia", home.join("sophia"))];
+    if let Some(app) = app_data_dir(os, env, Some(home)) {
+        out.push(("the OS application-data profile", app));
+    }
+    out.push(("~/.sophia-mcp/profile", legacy_mcp_profile_dir(home)));
+    out
+}
+
 /// Resolve the Sophia home. Order:
 /// 1. `flag` (an explicit command-line value);
 /// 2. env `SOPHIA_HOME`;
 /// 3. the legacy env names `SOPHIA_MCP_PROFILE_DIR`, then `GARDEN_PROFILE_DIR`;
 /// 4. `<home>/sophia`, if it exists;
 /// 5. the OS application-data profile ([`app_data_dir`]), if it exists;
-/// 6. `<home>/sophia`.
+/// 6. `<home>/.sophia-mcp/profile` (the pre-0.7 sophia-mcp default), if it
+///    exists;
+/// 7. `<home>/sophia`.
 ///
 /// `os` is a `std::env::consts::OS` value. A leading `~` in a flag or env
 /// value is expanded with `home`; relative paths are made absolute against the
@@ -225,6 +251,13 @@ pub fn resolve(
             });
         }
     }
+    let legacy = legacy_mcp_profile_dir(home);
+    if legacy.is_dir() {
+        return Ok(Resolved {
+            dir: absolute(&legacy)?,
+            rule: Rule::ExistingLegacyMcpProfile,
+        });
+    }
     Ok(Resolved {
         dir: absolute(&home_sophia)?,
         rule: Rule::Default,
@@ -255,21 +288,47 @@ fn absolute(path: &Path) -> Result<PathBuf, ResolveError> {
 
 /// The fields of the discovery record a client needs. The engine writes many
 /// more; unknown fields are ignored. Field names are camelCase on disk.
-#[derive(Clone, PartialEq, Eq, Deserialize)]
+///
+/// Every optional field is read leniently: a value of an unexpected type
+/// reads as absent rather than making the whole record unreadable (an
+/// unreadable record would look like "no engine" and invite a second one).
+#[derive(Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Record {
     pub port: u16,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_u32")]
     pub pid: Option<u32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_string")]
     pub api_url: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_string")]
     pub mcp_url: Option<String>,
     /// The engine's run token. Kept out of `Debug`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_string")]
     pub token: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_string")]
     pub started_at: Option<String>,
+    /// The engine's version (newer engines write it).
+    #[serde(default, deserialize_with = "lenient_string")]
+    pub engine_version: Option<String>,
+    /// The on-disk storage format the engine uses (newer engines write it).
+    #[serde(default, deserialize_with = "lenient_u32")]
+    pub storage_format: Option<u32>,
+    /// The commit the engine was built from (some builds write it).
+    #[serde(default, deserialize_with = "lenient_string")]
+    pub engine_commit: Option<String>,
+}
+
+fn lenient_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::String(s) => Some(s),
+        _ => None,
+    })
+}
+
+fn lenient_u32<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+    Ok(serde_json::Value::deserialize(d)?
+        .as_u64()
+        .and_then(|n| u32::try_from(n).ok()))
 }
 
 impl fmt::Debug for Record {
@@ -281,6 +340,9 @@ impl fmt::Debug for Record {
             .field("mcp_url", &self.mcp_url)
             .field("token", &self.token.as_ref().map(|_| "<redacted>"))
             .field("started_at", &self.started_at)
+            .field("engine_version", &self.engine_version)
+            .field("storage_format", &self.storage_format)
+            .field("engine_commit", &self.engine_commit)
             .finish()
     }
 }
@@ -357,6 +419,34 @@ pub fn pid_alive(pid: u32) -> bool {
         return false;
     }
     pid_alive_os(pid)
+}
+
+/// Does process `pid` hold `<home>/.lock` open, as a serving engine does?
+/// `Some(true)` / `Some(false)` on Linux (from `/proc/<pid>/fd`); `None` when
+/// that cannot be read, and always `None` on other systems. Use it before
+/// signalling a pid taken from a record: a stale record's pid may since have
+/// been reused by an unrelated process.
+pub fn holds_lock(pid: u32, home: &Path) -> Option<bool> {
+    holds_lock_os(pid, home)
+}
+
+#[cfg(target_os = "linux")]
+fn holds_lock_os(pid: u32, home: &Path) -> Option<bool> {
+    let lock = std::fs::canonicalize(home.join(LOCK_FILE)).ok();
+    let fds = std::fs::read_dir(format!("/proc/{pid}/fd")).ok()?;
+    let Some(lock) = lock else {
+        // No lock file at all: nobody holds it.
+        return Some(false);
+    };
+    Some(
+        fds.flatten()
+            .any(|fd| std::fs::read_link(fd.path()).ok().as_deref() == Some(lock.as_path())),
+    )
+}
+
+#[cfg(not(target_os = "linux"))]
+fn holds_lock_os(_pid: u32, _home: &Path) -> Option<bool> {
+    None
 }
 
 #[cfg(target_os = "linux")]
@@ -583,7 +673,43 @@ mod tests {
     }
 
     #[test]
-    fn rule_6_default_is_home_sophia_and_nothing_is_created() {
+    fn rule_6_existing_pre_0_7_profile_after_app_data() {
+        let s = Scratch::new("legacy-mcp");
+        std::fs::create_dir_all(s.0.join(".sophia-mcp/profile")).unwrap();
+        let r = resolve(None, &env_of(&[]), Some(&s.0), "linux").unwrap();
+        assert_eq!(r.dir, s.0.join(".sophia-mcp/profile"));
+        assert_eq!(r.rule, Rule::ExistingLegacyMcpProfile);
+        assert!(r.rule.describe().contains("before 0.7"), "{}", r.rule);
+        // The OS application-data profile comes first.
+        std::fs::create_dir_all(s.0.join(".local/share/sophia")).unwrap();
+        let r = resolve(None, &env_of(&[]), Some(&s.0), "linux").unwrap();
+        assert_eq!(r.rule, Rule::ExistingAppData);
+    }
+
+    #[test]
+    fn a_bare_dot_sophia_mcp_without_profile_is_not_a_home() {
+        let s = Scratch::new("legacy-mcp-bare");
+        std::fs::create_dir_all(s.0.join(".sophia-mcp")).unwrap();
+        let r = resolve(None, &env_of(&[]), Some(&s.0), "linux").unwrap();
+        assert_eq!(r.rule, Rule::Default);
+    }
+
+    #[test]
+    fn profile_candidates_in_resolver_order() {
+        let c = profile_candidates("linux", &env_of(&[]), Path::new("/h"));
+        let paths: Vec<_> = c.iter().map(|(_, p)| p.clone()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                PathBuf::from("/h/sophia"),
+                PathBuf::from("/h/.local/share/sophia"),
+                PathBuf::from("/h/.sophia-mcp/profile")
+            ]
+        );
+    }
+
+    #[test]
+    fn rule_7_default_is_home_sophia_and_nothing_is_created() {
         let s = Scratch::new("default");
         let before = snapshot(&s.0);
         let r = resolve(None, &env_of(&[]), Some(&s.0), "linux").unwrap();
@@ -637,6 +763,7 @@ mod tests {
             Rule::GardenProfileDirEnv,
             Rule::ExistingHomeSophia,
             Rule::ExistingAppData,
+            Rule::ExistingLegacyMcpProfile,
             Rule::Default,
         ];
         let ids: std::collections::BTreeSet<_> = rules.iter().map(|r| r.id()).collect();
@@ -654,6 +781,27 @@ mod tests {
         assert_eq!(r.pid, Some(16008));
         assert_eq!(r.token.as_deref(), Some("sophia-key-abc"));
         assert!(!format!("{r:?}").contains("sophia-key-abc"));
+        assert_eq!(r.engine_version, None);
+        assert_eq!(r.storage_format, None);
+    }
+
+    #[test]
+    fn record_reads_the_newer_engine_version_fields() {
+        let raw = br#"{"port":1,"pid":2,"engineVersion":"0.1.4","storageFormat":1,"engineCommit":"04239410cd1f"}"#;
+        let r = Record::parse(raw).unwrap();
+        assert_eq!(r.engine_version.as_deref(), Some("0.1.4"));
+        assert_eq!(r.storage_format, Some(1));
+        assert_eq!(r.engine_commit.as_deref(), Some("04239410cd1f"));
+    }
+
+    #[test]
+    fn unexpected_field_types_read_as_absent_not_as_an_unreadable_record() {
+        let raw = br#"{"port":1,"pid":"x","storageFormat":"v2","engineVersion":7,"token":null}"#;
+        let r = Record::parse(raw).unwrap();
+        assert_eq!(
+            (r.pid, r.storage_format, r.engine_version, r.token),
+            (None, None, None, None)
+        );
     }
 
     #[test]
@@ -685,6 +833,19 @@ mod tests {
         assert_eq!(read_owner_key(&s.0).unwrap(), None);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn holds_lock_sees_an_open_lock_file() {
+        let s = Scratch::new("holds-lock");
+        let me = std::process::id();
+        assert_eq!(holds_lock(me, &s.0), Some(false), "no lock file");
+        let lock = std::fs::File::create(s.0.join(LOCK_FILE)).unwrap();
+        assert_eq!(holds_lock(me, &s.0), Some(true));
+        drop(lock);
+        assert_eq!(holds_lock(me, &s.0), Some(false));
+        assert_eq!(holds_lock(u32::MAX, &s.0), None, "no such process");
+    }
+
     #[test]
     fn liveness_needs_both_a_live_pid_and_an_open_port() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -704,10 +865,7 @@ mod tests {
         let rec = |pid: Option<u32>, port: u16| Record {
             port,
             pid,
-            api_url: None,
-            mcp_url: None,
-            token: None,
-            started_at: None,
+            ..Default::default()
         };
         // Our own pid never counts (the engine's rule); a missing pid never counts.
         assert!(!rec(Some(std::process::id()), open).is_live());

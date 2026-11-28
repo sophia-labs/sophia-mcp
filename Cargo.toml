@@ -25,6 +25,10 @@ path = "src/lib.rs"
 name = "sophia-mcp"
 path = "src/main.rs"
 
+[[bin]]
+name = "sophia"
+path = "src/bin/sophia.rs"
+
 [features]
 default = []
 # LocalGarden via SUBPROCESS (spawn the prebuilt `gardend` binary). This is the

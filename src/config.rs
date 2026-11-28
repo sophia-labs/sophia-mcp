@@ -24,8 +24,8 @@ pub struct Cli {
     /// Backend selector. Either the literal `local` (start + proxy to a headless
     /// garden on this machine) or a URL to an existing backend's MCP endpoint
     /// (e.g. `https://gw.example` with `--owner` + `--graph`, or
-    /// `http://127.0.0.1:8086/mcp`). Defaults to `local`. Env `SOPHIA_URL`
-    /// (or the older `SOPHIA_MCP_BACKEND`; `SOPHIA_URL` wins).
+    /// `http://127.0.0.1:8086/mcp`). Defaults to `local`. Env `SOPHIA_DOOR`
+    /// (or the older `SOPHIA_MCP_BACKEND`; `SOPHIA_DOOR` wins).
     #[arg(long, default_value = "local", env = "SOPHIA_MCP_BACKEND")]
     pub backend: String,
 
@@ -183,11 +183,12 @@ pub struct Cli {
     #[arg(long, env = "SOPHIA_MCP_GARDEN_BIN")]
     pub garden_bin: Option<PathBuf>,
 
-    /// Port for a LOCAL engine this client starts. `0` = OS-assigned (the
-    /// port is read from the engine's discovery record). Ignored when an
-    /// engine already serves the home.
-    #[arg(long, default_value_t = 0, env = "SOPHIA_MCP_LOCAL_PORT")]
-    pub local_port: u16,
+    /// Port for a LOCAL engine this client starts. Unset: the engine's
+    /// usual 7674 if nothing listens there, else an OS-assigned port. `0` =
+    /// OS-assigned. Ignored when an engine already serves the home.
+    /// (`--ephemeral` with it unset: OS-assigned.)
+    #[arg(long, env = "SOPHIA_MCP_LOCAL_PORT")]
+    pub local_port: Option<u16>,
 
     /// Seconds to wait for a LOCAL engine to come up (discovery record and
     /// `/health`) before giving up.
@@ -252,7 +253,7 @@ pub enum Command {
 
 /// Env names that override their older equivalents (`SOPHIA_MCP_BACKEND`,
 /// `SOPHIA_MCP_TOKEN`).
-pub const ENV_SOPHIA_URL: &str = "SOPHIA_URL";
+pub const ENV_SOPHIA_DOOR: &str = "SOPHIA_DOOR";
 pub const ENV_SOPHIA_TOKEN: &str = "SOPHIA_TOKEN";
 
 impl Cli {
@@ -288,7 +289,7 @@ impl Cli {
             || std::env::var_os(HEADERS_ENV).is_some()
     }
 
-    /// Parse the real command line, then apply `SOPHIA_URL` / `SOPHIA_TOKEN`
+    /// Parse the real command line, then apply `SOPHIA_DOOR` / `SOPHIA_TOKEN`
     /// (see [`Cli::apply_env_names`]).
     pub fn parse_with_env() -> Self {
         let matches = Cli::command().get_matches();
@@ -297,14 +298,14 @@ impl Cli {
         cli
     }
 
-    /// `SOPHIA_URL` stands for `--backend` and `SOPHIA_TOKEN` for `--token`.
+    /// `SOPHIA_DOOR` stands for `--backend` and `SOPHIA_TOKEN` for `--token`.
     /// A flag on the command line wins; otherwise the new name wins over the
     /// older `SOPHIA_MCP_BACKEND` / `SOPHIA_MCP_TOKEN`.
     pub fn apply_env_names(&mut self, matches: &ArgMatches, env: sophia_home::Env) {
         let from_cli = |id: &str| matches.value_source(id) == Some(ValueSource::CommandLine);
         if !from_cli("backend") {
-            if let Some(url) = env(ENV_SOPHIA_URL) {
-                self.backend = url;
+            if let Some(door) = env(ENV_SOPHIA_DOOR) {
+                self.backend = door;
             }
         }
         if !from_cli("token") {
@@ -579,11 +580,11 @@ mod tests {
     }
 
     #[test]
-    fn sophia_url_and_token_stand_for_backend_and_token() {
+    fn sophia_door_and_token_stand_for_backend_and_token() {
         let cli = cli_with_env(
             &["sophia-mcp"],
             &[
-                ("SOPHIA_URL", "http://127.0.0.1:9/mcp"),
+                ("SOPHIA_DOOR", "http://127.0.0.1:9/mcp"),
                 ("SOPHIA_TOKEN", "t"),
             ],
         );
@@ -592,11 +593,11 @@ mod tests {
     }
 
     #[test]
-    fn flags_beat_sophia_url_and_token() {
+    fn flags_beat_sophia_door_and_token() {
         let cli = cli_with_env(
             &["sophia-mcp", "--backend", "local", "--token", "flag"],
             &[
-                ("SOPHIA_URL", "http://127.0.0.1:9/mcp"),
+                ("SOPHIA_DOOR", "http://127.0.0.1:9/mcp"),
                 ("SOPHIA_TOKEN", "env"),
             ],
         );

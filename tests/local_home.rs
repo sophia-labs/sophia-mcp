@@ -219,7 +219,7 @@ impl Client {
             .env("SOPHIA_MCP_LOG", "info")
             .env("NO_COLOR", "1")
             .env_remove("SOPHIA_HOME")
-            .env_remove("SOPHIA_URL")
+            .env_remove("SOPHIA_DOOR")
             .env_remove("SOPHIA_TOKEN")
             .env_remove("SOPHIA_MCP_BACKEND")
             .env_remove("SOPHIA_MCP_PROFILE_DIR")
