@@ -122,11 +122,22 @@ pub async fn run_update(check_only: bool) -> anyhow::Result<()> {
         update::UpdateOutcome::Available { latest } => {
             println!("{}", update::notice(&latest, current));
         }
-        update::UpdateOutcome::Installed { latest, path } => {
-            println!(
-                "sophia-mcp updated {current} -> {latest} at {} (restart MCP clients to pick it up)",
-                path.display()
-            );
+        update::UpdateOutcome::Installed {
+            latest,
+            replaced,
+            skipped,
+        } => {
+            for r in &replaced {
+                println!(
+                    "{} updated {current} -> {latest} at {}",
+                    r.name,
+                    r.path.display()
+                );
+            }
+            for s in &skipped {
+                println!("not updated: {s}");
+            }
+            println!("(restart MCP clients to pick it up)");
         }
     }
     Ok(())

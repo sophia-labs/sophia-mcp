@@ -192,54 +192,179 @@ pub fn extract_binary(tarball: &[u8], bin_name: &str) -> anyhow::Result<Vec<u8>>
     bail!("tarball does not contain {bin_name}")
 }
 
-/// Atomically replace the executable at `exe` with `bytes`, after proving the
-/// new binary runs here and reports `expected_version` from `--version`.
-pub fn replace_executable(exe: &Path, bytes: &[u8], expected_version: &str) -> anyhow::Result<()> {
+/// The two binaries a release carries, side by side.
+pub const PAIR: [&str; 2] = ["sophia-mcp", "sophia"];
+
+fn exe_name(name: &str) -> String {
+    if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_string()
+    }
+}
+
+/// Which of the pair a path is, by its file name (`sophia-mcp…` before
+/// `sophia…`); `None` for a renamed binary.
+pub fn identity_of(exe: &Path) -> Option<&'static str> {
+    let stem = exe.file_stem()?.to_str()?;
+    if stem == "sophia-mcp" {
+        Some("sophia-mcp")
+    } else if stem == "sophia" {
+        Some("sophia")
+    } else {
+        None
+    }
+}
+
+/// One binary of the pair to replace, and what happened to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Replaced {
+    pub name: String,
+    pub path: PathBuf,
+}
+
+/// Replace the release's binaries that are installed side by side with the
+/// running one, each with its own bytes from the archive.
+///
+/// - The running binary (`exe`) is always one of them, by its file name. A
+///   renamed binary is refused: it cannot be told which of the two it is.
+/// - The other binary is replaced only when it sits in the same directory.
+///   When it is elsewhere, or absent, it is left alone and named in
+///   `skipped`: update it with its own `update`.
+/// - Every new binary is staged beside its target and must run and report
+///   `<name> <version>` from `--version` before anything is replaced; if one
+///   fails, nothing is replaced and the stages are removed.
+/// - Then each target is moved aside, its stage renamed into place (atomic
+///   per file), and the old copies removed; if a rename fails, the old
+///   copies are put back, so the old pair keeps running.
+pub fn replace_pair(
+    exe: &Path,
+    tarball: &[u8],
+    expected_version: &str,
+) -> anyhow::Result<(Vec<Replaced>, Vec<String>)> {
     let exe = std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
-    let dir = exe
-        .parent()
-        .ok_or_else(|| anyhow!("{} has no parent directory", exe.display()))?;
-    let staged = dir.join(format!(".{BIN_NAME}.update-{}", std::process::id()));
-    std::fs::write(&staged, bytes).with_context(|| {
-        format!(
-            "writing {} (is the install dir writable?)",
-            staged.display()
+    let me = identity_of(&exe).ok_or_else(|| {
+        anyhow!(
+            "{} is neither `sophia` nor `sophia-mcp` by name; update refuses to guess which binary of the release it is",
+            exe.display()
         )
     })?;
-    let result = (|| {
+    let dir = exe
+        .parent()
+        .ok_or_else(|| anyhow!("{} has no parent directory", exe.display()))?
+        .to_path_buf();
+    let mut targets = Vec::new();
+    let mut skipped = Vec::new();
+    for name in PAIR {
+        let path = if name == me {
+            exe.clone()
+        } else {
+            dir.join(exe_name(name))
+        };
+        if name != me && !path.is_file() {
+            skipped.push(format!(
+                "{name}: not beside {} (left as it is; update it with its own `update`)",
+                exe.display()
+            ));
+            continue;
+        }
+        match extract_binary(tarball, name) {
+            Ok(bytes) => targets.push((name, path, bytes)),
+            Err(_) if name != me => skipped.push(format!(
+                "{name}: the release does not carry it (left as it is)"
+            )),
+            Err(e) => return Err(e.context(format!("the release does not carry {name}"))),
+        }
+    }
+    let pid = std::process::id();
+    let mut staged: Vec<(&str, PathBuf, PathBuf)> = Vec::new();
+    let cleanup = |staged: &[(&str, PathBuf, PathBuf)]| {
+        for (_, _, s) in staged {
+            let _ = std::fs::remove_file(s);
+        }
+    };
+    for (name, path, bytes) in &targets {
+        let stage = dir.join(format!(".{name}.update-{pid}"));
+        if let Err(e) = std::fs::write(&stage, bytes) {
+            cleanup(&staged);
+            return Err(anyhow!(e).context(format!(
+                "writing {} (is the install dir writable?)",
+                stage.display()
+            )));
+        }
+        staged.push((name, path.clone(), stage.clone()));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))?;
+            std::fs::set_permissions(&stage, std::fs::Permissions::from_mode(0o755))?;
         }
-        let out = std::process::Command::new(&staged)
+        let out = std::process::Command::new(&stage)
             .arg("--version")
-            .output()
-            .context("running the downloaded binary")?;
-        let reported = String::from_utf8_lossy(&out.stdout);
-        if !out.status.success() || !reported.contains(expected_version) {
+            .stdin(std::process::Stdio::null())
+            .output();
+        let reported = out
+            .as_ref()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default();
+        let ok = out.as_ref().is_ok_and(|o| o.status.success())
+            && reported.split_whitespace().next() == Some(*name)
+            && reported.contains(expected_version);
+        if !ok {
+            cleanup(&staged);
             bail!(
-                "downloaded binary did not report version {expected_version} (got {:?})",
-                reported.trim()
+                "the downloaded {name} did not report \"{name} {expected_version}\" (got {reported:?}); nothing was replaced"
             );
         }
-        std::fs::rename(&staged, &exe).with_context(|| format!("replacing {}", exe.display()))
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&staged);
     }
-    result
+    // Move the old ones aside, then the new ones in.
+    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut replaced = Vec::new();
+    for (name, path, stage) in &staged {
+        let old = dir.join(format!(".{name}.old-{pid}"));
+        let step = std::fs::rename(path, &old)
+            .map(|()| moved.push((path.clone(), old.clone())))
+            .and_then(|()| std::fs::rename(stage, path));
+        if let Err(e) = step {
+            for (orig, old) in moved.iter().rev() {
+                let _ = std::fs::rename(old, orig);
+            }
+            cleanup(&staged);
+            return Err(anyhow!(e).context(format!(
+                "replacing {} (the old binaries were put back)",
+                path.display()
+            )));
+        }
+        replaced.push(Replaced {
+            name: name.to_string(),
+            path: path.clone(),
+        });
+    }
+    for (_, old) in moved {
+        let _ = std::fs::remove_file(old);
+    }
+    Ok((replaced, skipped))
 }
 
 /// Outcome of `sophia-mcp update [--check]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateOutcome {
-    UpToDate { latest: String },
-    Available { latest: String },
-    Installed { latest: String, path: PathBuf },
+    UpToDate {
+        latest: String,
+    },
+    Available {
+        latest: String,
+    },
+    Installed {
+        latest: String,
+        /// The binaries replaced, each with its own bytes.
+        replaced: Vec<Replaced>,
+        /// The ones left alone, and why.
+        skipped: Vec<String>,
+    },
 }
 
-/// `sophia-mcp update [--check]`: check (and unless `check_only`, install).
+/// `sophia-mcp update [--check]` (also `sophia mcp update`): check, and
+/// unless `check_only`, install with [`replace_pair`].
 pub async fn run_update(
     base: &str,
     exe: &Path,
@@ -260,11 +385,12 @@ pub async fn run_update(
     }
     let target = current_target()
         .ok_or_else(|| anyhow!("no release builds for this platform; build from source"))?;
-    let bytes = download_verified(base, &manifest, target, timeout).await?;
-    replace_executable(exe, &bytes, &manifest.version)?;
+    let tarball = download_verified_archive(base, &manifest, target, timeout).await?;
+    let (replaced, skipped) = replace_pair(exe, &tarball, &manifest.version)?;
     Ok(UpdateOutcome::Installed {
         latest: manifest.version,
-        path: exe.to_path_buf(),
+        replaced,
+        skipped,
     })
 }
 

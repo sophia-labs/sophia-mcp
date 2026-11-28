@@ -141,7 +141,7 @@ pub const COMMANDS: &[Spec] = &[
     },
     Spec {
         path: &["mcp", "update"],
-        summary: "Replace the sophia-mcp binary with the newest release (checksum-verified)",
+        summary: "Replace sophia and sophia-mcp, side by side, each with its own binary from the newest release (checksum-verified, atomic per file; the old pair stays if anything fails)",
         hosts: NONE,
         json: false,
         exit_codes: C01,
