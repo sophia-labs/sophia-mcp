@@ -418,14 +418,16 @@ pub struct GraphRestoreArgs {
 pub enum GrapevineVerb {
     /// Turn local chat on: the chat server (its name is fixed forever at the
     /// first start), the chat graph, Sophia Compute (keeping run records only
-    /// with your consent), and Grapevine with your consent. Safe to run again.
+    /// with your consent), and Grapevine with your consent (and, by a third
+    /// consent, agent sessions). Safe to run again.
     Setup(GrapevineSetupArgs),
     /// The three services, the chat server's own account (room, owner,
-    /// address, homeserver version), whether replies are model-backed and
+    /// address, homeserver version), whether replies are model-backed, how
+    /// Grapevine replies now and whether agent sessions are allowed, and
     /// whether run records are kept.
     Status(GrapevineArgs),
-    /// Stop the three services (Grapevine's grant and the run records'
-    /// consent withdrawn) and say what stays on disk.
+    /// Stop the three services (Grapevine's grant, agent sessions with it,
+    /// and the run records' consent withdrawn) and say what stays on disk.
     Off(GrapevineArgs),
 }
 
@@ -457,6 +459,20 @@ pub struct GrapevineSetupArgs {
     /// The same question: no (the chat server runs; nothing answers).
     #[arg(long = "no-grapevine")]
     pub decline: bool,
+    /// Your answer to the agent-sessions question (asked once Grapevine is
+    /// allowed): "Let people in this chat ask your agents to act for you on
+    /// the graph `grapevine`, with your authority and within each agent's
+    /// mode? This opens nothing else in Sophia Compute and no other graph,
+    /// and it does not let the chat bridge change who it acts as or edit
+    /// your settings.": yes (a chat thread becomes one continuing
+    /// conversation). Without either flag and without a terminal, the
+    /// earlier answer stands.
+    #[arg(long = "allow-agent-sessions", conflicts_with = "no_sessions")]
+    pub allow_sessions: bool,
+    /// The same question: no (the plain grapevine grant: each mention is
+    /// answered on its own).
+    #[arg(long = "no-agent-sessions")]
+    pub no_sessions: bool,
     /// Your answer to the second question, "Sophia Compute can keep a record
     /// of each Agent run in the graph `grapevine`: who answered, when, with
     /// which model, how many turns. Never the text of a message. Keep run

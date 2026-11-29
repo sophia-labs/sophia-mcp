@@ -54,6 +54,13 @@ pub const RECORDS_QUESTION: &str = "Sophia Compute can keep a record of each Age
 pub const COMPUTE_GRANT: &str = "compute";
 /// What the chat server's status route answers with.
 pub const MATRIX_STATUS_SCHEMA: &str = "sophia.grapevine.matrix-status.v1";
+pub const SESSIONS_QUESTION: &str = "Let people in this chat ask your agents to act for you on the graph `grapevine`, with your authority and within each agent's mode? This opens nothing else in Sophia Compute and no other graph, and it does not let the chat bridge change who it acts as or edit your settings.";
+/// Grapevine's grant: the conversation into the graph, a reply per mention.
+pub const GRAPEVINE_GRANT: &str = "grapevine";
+/// The same, and a chat thread may drive the owner's agent session.
+pub const SESSIONS_GRANT: &str = "grapevine-sessions";
+const NO_SESSIONS_ENGINE: &str = "this engine cannot continue conversations (it does not offer Grapevine the grapevine-sessions grant): each mention is answered on its own";
+const NO_SESSIONS_GRAPEVINE: &str = "this Grapevine cannot continue conversations (it does not take the grapevine-sessions grant): it runs on the plain grapevine grant, and each mention is answered on its own";
 const NO_RECORDS_ENGINE: &str = "not kept: this engine cannot keep them (it offers Sophia Compute no `compute` grant); chat works without them";
 const WAIT: Duration = Duration::from_secs(120);
 
@@ -325,6 +332,35 @@ fn records_words(settings: &Value, reply: &str) -> (&'static str, String) {
     }
 }
 
+/// Whether the owner has let chat threads drive agent sessions.
+fn sessions_allowed(settings: &Value) -> bool {
+    row(settings, "grapevine")["grant"]["grant"] == SESSIONS_GRANT
+}
+
+/// The consent to agent sessions, in words, for setup.
+fn sessions_words(state: &str) -> String {
+    match state {
+        "on" => "allowed: a chat thread can be one continuing conversation with an agent, which acts for you on the graph `grapevine` within its mode (`sophia grapevine status` says how replies go right now)".into(),
+        "off" => "not allowed: each mention is answered on its own (`sophia grapevine setup --allow-agent-sessions` allows them)".into(),
+        "grapevine" => format!("not available: {NO_SESSIONS_GRAPEVINE}"),
+        _ => format!("not available: {NO_SESSIONS_ENGINE}"),
+    }
+}
+
+/// How Grapevine says it replies (`/healthz`: `replies`, `replies_reason`).
+fn replies_now(h: &Value) -> String {
+    let why = h["replies_reason"]
+        .as_str()
+        .map(|r| format!(" ({r})"))
+        .unwrap_or_default();
+    match h["replies"].as_str() {
+        Some("sessions") => format!("each thread is one continuing conversation{why}"),
+        Some("operations") => format!("each mention is answered on its own{why}"),
+        Some(other) => format!("{other}{why}"),
+        None => "this Grapevine does not say how it replies".into(),
+    }
+}
+
 /// Yes, no, or (no flag, no terminal) not answered.
 fn answer(yes: bool, no: bool, question: &str) -> anyhow::Result<Option<bool>> {
     if yes {
@@ -470,6 +506,12 @@ async fn setup(a: &super::GrapevineSetupArgs) -> anyhow::Result<Outcome> {
         ));
     };
     // None (no flag, no terminal): the earlier answer stands.
+    // Asked only when Grapevine runs: it is Grapevine's grant.
+    let sessions = if consent {
+        answer(a.allow_sessions, a.no_sessions, SESSIONS_QUESTION)?
+    } else {
+        None
+    };
     let records = answer(a.keep_records, a.no_records, RECORDS_QUESTION)?;
     let e = engine(&a.common, &a.engine).await?;
     let (_, _, compute_installed) = require_installed(&e).await?;
@@ -712,43 +754,57 @@ async fn setup(a: &super::GrapevineSetupArgs) -> anyhow::Result<Outcome> {
     out["runRecords"] =
         json!({"state": records_state, "words": records_said, "asked": records.is_some()});
 
-    // 5. Grapevine, with the consent given above.
+    // 5. Grapevine, with the consent given above: the grapevine-sessions
+    // grant when agent sessions are allowed (or were, and the question was
+    // not asked), else the plain grapevine grant, which replaces it.
+    let mut sessions_state = "off";
     if consent {
         say(json_out, "4. Starting Grapevine (you allowed it) …");
+        let want = sessions.unwrap_or_else(|| sessions_allowed(&settings));
         // The engine records the consent, restarts Grapevine if it changed
         // (a running one holds the token it started with), and starts it.
-        let started = enable(&e, "grapevine", Some(("grapevine", &graphs[..]))).await?;
-        if started.to_string().contains("starts after matrix") {
-            bail!("the chat server is not healthy yet: wait for it, then run this again");
-        }
-        let ready = until("Grapevine", || async {
-            let s = e.status("grapevine").await?;
-            needs_owner(&s, "Grapevine")?;
-            if s["state"] == "unavailable" {
-                bail!(
-                    "{}",
-                    s["reason"].as_str().unwrap_or("Grapevine is unavailable")
+        let mut grant = if want {
+            SESSIONS_GRANT
+        } else {
+            GRAPEVINE_GRANT
+        };
+        let mut started = match enable(&e, "grapevine", Some((grant, &graphs[..]))).await {
+            Err(err) if want && grant_refused(&err) => {
+                say(
+                    json_out,
+                    &format!("   Agent sessions: {NO_SESSIONS_ENGINE}."),
                 );
+                out["agentSessionsRefused"] = json!(err.to_string());
+                sessions_state = "unavailable";
+                grant = GRAPEVINE_GRANT;
+                grapevine_ready(&e).await?
             }
-            if s["state"] == "stopped"
-                && e.logs("grapevine", 50)
-                    .await
-                    .iter()
-                    .any(|l| l.contains("has not been given its grant"))
-            {
-                bail!("the consent was not recorded: run this again");
+            r => {
+                if r?.to_string().contains("starts after matrix") {
+                    bail!("the chat server is not healthy yet: wait for it, then run this again");
+                }
+                grapevine_ready(&e).await?
             }
-            let (code, h) = e.get("/services/grapevine/healthz").await?;
-            Ok((code == 200 && h["ready"] == json!(true)).then_some(h))
-        })
-        .await;
-        if let Err(err) = ready {
-            bail!(
-                "Grapevine did not become ready ({err})\n{}",
-                last_lines(&e.logs("grapevine", 20).await, 20)
+        };
+        if !started && grant == SESSIONS_GRANT {
+            // This Grapevine does not take the grapevine-sessions grant:
+            // the plain grant, said plainly.
+            say(
+                json_out,
+                &format!("   Agent sessions: {NO_SESSIONS_GRAPEVINE}."),
             );
+            sessions_state = "grapevine";
+            grant = GRAPEVINE_GRANT;
+            enable(&e, "grapevine", Some((grant, &graphs[..]))).await?;
+            started = grapevine_ready(&e).await?;
         }
-        out["grapevine"] = json!({"state": "running", "ready": true, "grant": {"grant": "grapevine", "graphs": [GRAPH]}});
+        if !started {
+            bail!("the consent was not recorded: run this again");
+        }
+        if want && sessions_state == "off" {
+            sessions_state = "on";
+        }
+        out["grapevine"] = json!({"state": "running", "ready": true, "grant": {"grant": grant, "graphs": [GRAPH]}});
     } else {
         e.control("service_disable", json!({"serviceId": "grapevine"}))
             .await?;
@@ -758,9 +814,57 @@ async fn setup(a: &super::GrapevineSetupArgs) -> anyhow::Result<Outcome> {
     // 6. Tell the person, from the chat server's own status.
     let (model_backed, words) = reply_words(&reply, key, compute);
     out["replies"] = json!({"modelBacked": model_backed, "words": words});
-    let (text, info) = tell(&e, &m, consent, &words, &records_said);
+    let mut sessions_said = sessions_words(sessions_state);
+    if consent && sessions.is_none() {
+        sessions_said.push_str(
+            " (not asked: no terminal; answer with --allow-agent-sessions or --no-agent-sessions)",
+        );
+    }
+    out["agentSessions"] =
+        json!({"state": sessions_state, "words": sessions_said, "asked": sessions.is_some()});
+    let (text, info) = tell(&e, &m, consent, &words, &records_said, &sessions_said);
     out["chat"] = info;
     Ok(Outcome::ok(out, text))
+}
+
+/// Wait for Grapevine, just enabled with a grant, to be ready. `Ok(false)`: it
+/// stopped saying it has not been given its grant (a Grapevine that does
+/// not take this grant, or a consent not recorded).
+async fn grapevine_ready(e: &Engine) -> anyhow::Result<bool> {
+    let ready = until("Grapevine", || async {
+        let s = e.status("grapevine").await?;
+        needs_owner(&s, "Grapevine")?;
+        if s["state"] == "unavailable" {
+            bail!(
+                "{}",
+                s["reason"].as_str().unwrap_or("Grapevine is unavailable")
+            );
+        }
+        let (code, h) = e.get("/services/grapevine/healthz").await?;
+        if code == 200 && h["ready"] == json!(true) {
+            return Ok(Some(json!(true)));
+        }
+        // Its last words, when it stopped: the grant it was given is not one
+        // it takes (or no consent was recorded).
+        if s["state"] == "stopped" {
+            let logs = e.logs("grapevine", 5).await;
+            if logs
+                .iter()
+                .any(|l| l.contains("has not been given its grant"))
+            {
+                return Ok(Some(json!(false)));
+            }
+        }
+        Ok(None)
+    })
+    .await;
+    match ready {
+        Ok(v) => Ok(v == json!(true)),
+        Err(err) => bail!(
+            "Grapevine did not become ready ({err})\n{}",
+            last_lines(&e.logs("grapevine", 20).await, 20)
+        ),
+    }
 }
 
 /// Where chat is reachable, as the chat server reports it.
@@ -785,7 +889,14 @@ fn reach_words(m: &Value) -> (bool, String) {
 }
 
 /// What the person needs to use chat: never the password.
-fn tell(e: &Engine, m: &Value, consent: bool, replies: &str, records: &str) -> (String, Value) {
+fn tell(
+    e: &Engine,
+    m: &Value,
+    consent: bool,
+    replies: &str,
+    records: &str,
+    sessions: &str,
+) -> (String, Value) {
     let name = m["serverName"].as_str().unwrap_or("?");
     let user = m["ownerUserId"].as_str().unwrap_or("?");
     let client = m["client"]["url"].as_str().unwrap_or("?");
@@ -801,6 +912,7 @@ fn tell(e: &Engine, m: &Value, consent: bool, replies: &str, records: &str) -> (
     if consent {
         t.push(format!("In the space Sophia, the room General: mention {agent} to ask the Agent. It answers in a thread."));
         t.push(format!("Replies: {replies}."));
+        t.push(format!("Agent sessions: {sessions}."));
     } else {
         t.push("Grapevine is off (you did not allow it): the chat server runs, but nothing answers in it and nothing is written into the graph.".into());
     }
@@ -868,10 +980,31 @@ async fn status(a: &super::GrapevineArgs) -> anyhow::Result<Outcome> {
     let (model_backed, words) = reply_words(&reply, key, running["choreograph"]);
     let consented = row(&settings, "grapevine")["grant"].is_object();
     let (records_state, records_said) = records_words(&settings, &reply);
+    // How Grapevine replies now, as its health says; the consent from the
+    // engine's settings.
+    let allowed = sessions_allowed(&settings);
+    let health = if running["grapevine"] {
+        match e.get("/services/grapevine/healthz").await {
+            Ok((200, h)) => h,
+            _ => Value::Null,
+        }
+    } else {
+        Value::Null
+    };
+    let conversations = if !consented {
+        "none: Grapevine has no consent".to_string()
+    } else if health.is_null() {
+        "not known while Grapevine is not answering".to_string()
+    } else {
+        replies_now(&health)
+    };
     let mut code = 0;
     let mut out = json!({"home": e.profile.display().to_string(), "services": rows,
         "consent": consented, "modelBacked": model_backed && consented, "replies": words,
         "modelKeySet": key, "runRecords": {"state": records_state, "words": records_said},
+        "agentSessions": {"allowed": allowed, "grant": row(&settings, "grapevine")["grant"]["grant"],
+            "replies": health.get("replies"), "repliesReason": health.get("replies_reason"),
+            "words": conversations},
         "serverName": null, "client": null, "room": null, "space": null, "owner": null,
         "agent": null, "homeserver": null, "localOnly": null});
     let reach = match &matrix {
@@ -936,6 +1069,17 @@ async fn status(a: &super::GrapevineArgs) -> anyhow::Result<Outcome> {
             format!("not model-backed: {words}")
         }
     ));
+    text.push(format!("conversations: {conversations}"));
+    if consented {
+        text.push(format!(
+            "agent sessions: {}",
+            if allowed {
+                "allowed (Grapevine holds the grapevine-sessions grant on the graph `grapevine`)"
+            } else {
+                "not allowed (the plain grapevine grant; `sophia grapevine setup --allow-agent-sessions` allows them)"
+            }
+        ));
+    }
     text.push(format!("run records: {records_said}"));
     text.push(format!("reach: {reach}"));
     Ok(Outcome::result(code, out, text.join("\n")))
@@ -967,7 +1111,7 @@ async fn off(a: &super::GrapevineArgs) -> anyhow::Result<Outcome> {
         (p.clone(), "*.autostart, matrix.env and ../services.env: your settings (services.env holds the model key)"),
     ];
     let mut text = vec![
-        "Chat is off: Grapevine (its grant withdrawn), Sophia Compute (no run records kept from now on) and the chat server are stopped and will not start with the engine.".to_string(),
+        "Chat is off: Grapevine (its grant withdrawn, agent sessions with it), Sophia Compute (no run records kept from now on) and the chat server are stopped and will not start with the engine.".to_string(),
         "What stays on disk:".to_string(),
     ];
     if records_left {
@@ -1048,6 +1192,25 @@ mod tests {
         assert!(records_words(&json!({"services": []}), "agent")
             .1
             .contains("not installed"));
+    }
+
+    #[test]
+    fn how_grapevine_replies_is_said_from_its_health() {
+        assert!(
+            replies_now(&json!({"replies": "sessions", "replies_reason": "r"}))
+                .starts_with("each thread is one continuing conversation (r)")
+        );
+        assert_eq!(
+            replies_now(
+                &json!({"replies": "operations", "replies_reason": "Sophia Compute is not running"})
+            ),
+            "each mention is answered on its own (Sophia Compute is not running)"
+        );
+        assert!(replies_now(&json!({"ready": true})).contains("does not say"));
+        let s = |g: &str| json!({"services": [{"serviceId": "grapevine", "grant": {"grant": g, "graphs": ["grapevine"]}}]});
+        assert!(sessions_allowed(&s("grapevine-sessions")));
+        assert!(!sessions_allowed(&s("grapevine")));
+        assert!(grant_refused(&anyhow!("service_enable: grapevine's manifest requests the grapevine grant, not grapevine-sessions (grant_not_requested)")));
     }
 
     #[test]
