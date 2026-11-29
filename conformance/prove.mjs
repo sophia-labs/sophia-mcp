@@ -7,6 +7,7 @@
 //        [--target laptop] [--only home,engine,door,cli] [--door-target auto|bare,adapter,native]
 //        [--vehicle <vehicle>] [--engine-archive-dir <unpacked release>] [--network]
 //        [--json out.jsonl] [--keep] [--verbose] [--allow-known-red]
+//        [--compute-service <built choreograph service folder>] (the session suite: over a minute, only when given)
 //
 // --verbose also prints, under each demonstration, what its checks do not cover.
 // --network: the fresh suite lets `sophia up` fetch the released engine from GitHub
@@ -43,6 +44,7 @@ import { runUpdate } from './update/suite.mjs';
 import { runTokens } from './tokens/suite.mjs';
 import { runIntegrity } from './integrity/suite.mjs';
 import { runRecovery } from './recovery/suite.mjs';
+import { runSession } from './session/suite.mjs';
 import { Engine, portRetries } from './lib/engine.mjs';
 import { brief, callTool } from './lib/mcp-http.mjs';
 import { cleanEnv, describeProc, freePort, listProcs, makeRoot, procsUnder, reap, run, sleep } from './lib/proc.mjs';
@@ -50,7 +52,7 @@ import { Suite, isRed, parseArgs, printMatrix } from './lib/runner.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const a = parseArgs(process.argv.slice(2));
-const usage = 'usage: node conformance/prove.mjs --engine <gardend> --mcp <sophia-mcp> [--sophia <sophia>] [--target laptop] [--only home,engine,door,cli] [--door-target auto|bare,adapter,native] [--vehicle <vehicle>] [--engine-archive-dir <dir>] [--ride-suite-dir <vehicle>/conformance/ride-host] [--onboarding-archive <tar.gz>] [--ui-dir <built ui>] [--tuwunel <tuwunel> --grapevine <checkout> --python <python>] [--old-engine <older gardend>] [--ops-old-engine <gardend before c4bae66>] [--network] [--json out.jsonl] [--keep] [--verbose] [--allow-known-red | --allow-open-red] [--serial | --jobs <n>]';
+const usage = 'usage: node conformance/prove.mjs --engine <gardend> --mcp <sophia-mcp> [--sophia <sophia>] [--target laptop] [--only home,engine,door,cli] [--door-target auto|bare,adapter,native] [--vehicle <vehicle>] [--engine-archive-dir <dir>] [--ride-suite-dir <vehicle>/conformance/ride-host] [--onboarding-archive <tar.gz>] [--ui-dir <built ui>] [--tuwunel <tuwunel> --grapevine <checkout> --python <python>] [--compute-service <built choreograph service folder>] [--old-engine <older gardend>] [--ops-old-engine <gardend before c4bae66>] [--network] [--json out.jsonl] [--keep] [--verbose] [--allow-known-red | --allow-open-red] [--serial | --jobs <n>]';
 if (!a.engine || !a.mcp) { console.error(usage); process.exit(2); }
 const target = a.target || 'laptop';
 if (target !== 'laptop') { console.error(`--target ${target}: only the laptop target can run here (cf-local and cf-real need a deployment)`); process.exit(2); }
@@ -67,7 +69,7 @@ const oldEngine = a['old-engine'] ? path.resolve(a['old-engine']) : archiveDir &
 const allowKnownRed = Boolean(a['allow-known-red']);
 const allowOpenRed = Boolean(a['allow-open-red']);
 for (const f of [engine, mcp]) if (!fs.existsSync(f)) { console.error(`not found: ${f}`); process.exit(2); }
-const only = new Set(String(a.only || 'home,engine,integrity,recovery,ops,chat,door,tokens,cli,ride,ride-host,web,fresh,travel,verbs,daily,update,commands').split(','));
+const only = new Set(String(a.only || 'home,engine,integrity,recovery,ops,chat,session,door,tokens,cli,ride,ride-host,web,fresh,travel,verbs,daily,update,commands').split(','));
 const root = makeRoot('sophia-prove-');
 const t00 = Date.now();
 
@@ -170,6 +172,8 @@ const tasks = [
   ['integrity', async () => [await runIntegrity({ engine, oldEngine, root: path.join(root, 'integrity') })]],
   ['recovery', async () => [await runRecovery({ engine, oldEngine, sophia, root: path.join(root, 'recovery') })]],
   ['chat', async () => [await runChat({ engine, sophia, archiveDir, tuwunel: a.tuwunel && path.resolve(a.tuwunel), grapevine: a.grapevine && path.resolve(a.grapevine), python: a.python && path.resolve(a.python) })]],
+  // Waits over a minute by nature (a 75 s idle); it runs only with --compute-service, and starts first.
+  ['session', async () => runSession({ engine, computeService: a['compute-service'] && path.resolve(a['compute-service']), archiveDir, root: path.join(root, 'session') })],
   ['ops', async () => [await runOps({ engine, oldEngine: a['ops-old-engine'] ? path.resolve(a['ops-old-engine']) : oldEngine, archiveDir, grapevine: a.grapevine && path.resolve(a.grapevine), python: a.python && path.resolve(a.python), root: path.join(root, 'ops') })]],
   ['update', async () => [await runUpdate({ sophia, mcp, root: path.join(root, 'update') })]],
   ['fresh', async () => { const f = await runFresh({ sophia, mcp, engine, network: Boolean(a.network), root: path.join(root, 'fresh') }); if (f.mode) notes.push(`fresh: ${f.mode}` + (f.firstGraphSeconds ? `; install start to first graph ${f.firstGraphSeconds.toFixed(1)} s` : '')); return [f]; }],
@@ -178,7 +182,7 @@ const tasks = [
 
 const slots = new Array(tasks.length);
 // Start the longest suites first so they overlap the rest; print in task order.
-const LONG = ['daily', 'ride-host[worker]', 'chat', 'travel', 'integrity', 'ops', 'web', 'web[fixed-ui]', 'fresh', 'recovery', 'cli'];
+const LONG = ['session', 'daily', 'ride-host[worker]', 'chat', 'travel', 'integrity', 'ops', 'web', 'web[fixed-ui]', 'fresh', 'recovery', 'cli'];
 const startOrder = tasks.map((_, i) => i).sort((x, y) => (LONG.indexOf(tasks[x][0]) + 1 || 99) - (LONG.indexOf(tasks[y][0]) + 1 || 99) || x - y);
 let next = 0;
 const tWall = Date.now();

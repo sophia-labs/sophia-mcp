@@ -226,6 +226,15 @@
       "status": "fixed",
       "fixedIn": "engine >= b6e11a4",
       "what": "duplicate_graph and duplicate_graph_from_folder left the copy's :projection:api empty: published Operations were not carried, so a restore under a new id (`sophia graph restore --as`) lost them (50cd76d)"
+    },
+    "session-continuation-lost": {
+      "status": "open",
+      "what": "Sophia Compute 0.1.4 (the released service): a headed workspace-chat session answers its first message and the first message after it is revived, but a follow_up or prompt to the live session, and a second message to the revived one, get no answer (the command completes, no message.completed follows); two messages sent at once to a passivated session get one answer. Fixed in choreograph 53b0eb9 (session branch), in no release yet"
+    },
+    "answer-unnamed-command": {
+      "status": "fixed",
+      "fixedIn": "choreograph >= 5ea326c (session branch; in no release yet)",
+      "what": "a session's message.completed did not carry the commandId of the command that asked (choreograph 53b0eb9 and the released 0.1.4 Compute)"
     }
   }
 }

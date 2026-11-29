@@ -405,6 +405,23 @@ Rows, from what the run saw:
 
 No demonstration covers local Matrix chat, so these rows are unmapped. Ten (one ride suite on both chat hosts) is the vehicle client's chat host, not this.
 
+## session suite (`session/suite.mjs`; `--compute-service <built choreograph service folder>`, optional `--engine-archive-dir`)
+
+A headed workspace-chat session in Sophia Compute is continued, passivated and revived. The suite runs the Compute seat's driver, `session/session-continue.mjs`, and reads its lines; it does not reimplement Compute's protocol. The driver sends five messages to one session with the mock chat model `mock:text` (no key, 127.0.0.1 only, a throwaway home) and waits 75 s, so the session passivates (`idlePassivateMs` is 60 s) and the next message revives it. With `PILE=1` it sends the two messages after the idle at once. The only changes to the driver: its folders go under `$TMPDIR`, and after each answer it prints an `ANSWER` line naming the asking command and the commandId the answer carries.
+
+Each service runs twice (plain and with `PILE=1`), and all the runs go at once. So the suite takes about 100 s, whatever else runs; `prove.mjs` starts it first, and on a full board it is the longest task. It runs only with `--compute-service`; otherwise it is one skip. The suites:
+- `session[built]`: the service folder given.
+- `session[0.1.4]`: the release archive's Compute, the one people have, when `--engine-archive-dir` is given too. Its continuation rows carry the open label `session-continuation-lost`: the fix (choreograph 53b0eb9) is in no release.
+
+The rows:
+- `session-first-message-answered`: the invocation's first message gets a message.completed. It passes on 0.1.4 too, so it carries no label.
+- `session-follow-up-answered` and `session-prompt-answered`: a follow_up, then a prompt, to the live session.
+- `session-revived-after-idle-answers`: after the idle the session's generation goes up, and messages 4 and 5 (the second to the revived generation) are answered; it does not end faulted or failed.
+- `session-two-messages-to-a-passivated-session-both-answered`: with `PILE=1`, two message.completed.
+- `session-answer-names-its-command` (`answer-unnamed-command`, fixed in choreograph >= 5ea326c, in no release): each message.completed for messages 2 to 5 carries the commandId that asked, and the two sent at once carry cmd-4 and cmd-5. It is red on 53b0eb9 and on 0.1.4.
+
+On 0.1.4, messages 2, 3 and 5 get no answer (the command completes and no message.completed follows), and of the two sent at once only one is answered.
+
 ## verbs suite (`verbs/suite.mjs`; needs `--sophia`)
 
 Small checks for the verbs no other suite proves:
