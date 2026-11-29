@@ -221,6 +221,11 @@
     "testimony-agent-listed": {
       "status": "open",
       "what": "an agt:Agent filed only as testimony in :projection:session (the session vocab takes Agent records) is listed by agent_status as an agent of the graph, and `status` accepts a body report for it; agent_self_image skips that graph as rdf_authority says every reader does"
+    },
+    "duplicate-drops-operations": {
+      "status": "fixed",
+      "fixedIn": "engine >= b6e11a4",
+      "what": "duplicate_graph and duplicate_graph_from_folder left the copy's :projection:api empty: published Operations were not carried, so a restore under a new id (`sophia graph restore --as`) lost them (50cd76d)"
     }
   }
 }

@@ -39,6 +39,12 @@ function servicesDir(root, names, archiveDir) {
   return d;
 }
 
+/** Publish one Operation (the workflow vocab's current-state class) into a graph's :projection:api, as the owner. */
+const publishOp = (e, g, id) => e.post(`/emporium/ingest/${g}`, { vocab: 'workflow', payload: { kind: 'generic', records: [
+  { kind: 'Operation', localId: id, operationId: id, method: 'POST', path: `/${id}`, summary: id }] } });
+/** The Operation subjects in a graph's :projection:api, by SPARQL through the door. */
+const opsIn = async (e, g) => ((await e.post(`${e.door(g)}/api/sparql/query`, { query: `SELECT ?s WHERE { GRAPH <urn:mnemosyne:local:graph:${g}:projection:api> { ?s a <http://mnemosyne.dev/workflow#Operation> } }` })).json?.rows ?? []).map((b) => String(b.s));
+
 /** An engine on a profile of its own, with the helpers the rows need. */
 async function open(bin, root, name, envExtra = {}, profile = path.join(root, 'profile')) {
   const eng = new Engine({ bin, root, home: path.join(root, 'home'), profile, name, envExtra });
@@ -519,6 +525,7 @@ INSERT DATA { GRAPH <urn:mnemosyne:local:graph:${G}:user:rdf> { <${wfUri}> a wf:
       const rp = (await e.mcp('create_restore_point', { graphId: S, label: 'first' })).payload;
       const rpId = rp?.restorePointId ?? rp?.restore_point_id;
       await e.mcp('write_document', { graphId: S, document_id: 'a', content: 'second version' });
+      const pubS = await publishOp(e, S, 'ops.summarize');
       await sleep(1200); // creation times are milliseconds: let a stamped-now time differ
       const dup = async (id, preserve) => (await e.mcp('duplicate_graph', { source_graph_id: S, new_graph_id: id, ...(preserve === undefined ? {} : { preserveCreatedAt: preserve }) }));
       const plain = await dup('ops-copy-plain');
@@ -538,6 +545,13 @@ INSERT DATA { GRAPH <urn:mnemosyne:local:graph:${G}:user:rdf> { <${wfUri}> a wf:
         ensure(cp && cp !== src, `the default stamps now: source ${src}, copy ${cp}`);
         ensure(String(kept.payload?.createdAt) === src, `the answer's .createdAt is ${kept.payload?.createdAt}`);
         return `true keeps ${src}; the default stamps ${cp}`;
+      });
+      await t.check('duplicate-carries-published-operations', { known: 'duplicate-drops-operations' }, async () => {
+        ensure(pubS.status === 200, `setup: publishing an Operation in ${S}: HTTP ${pubS.status} ${pubS.text.slice(0, 100)}`);
+        const src = await opsIn(e, S), cp = await opsIn(e, 'ops-copy-plain');
+        ensure(src.length === 1, `setup: ${S} holds ${src.length} Operations`);
+        ensure(cp.length === 1 && cp[0].includes(':ops-copy-plain:projection:api:operation:ops.summarize'), `the copy's :projection:api holds ${JSON.stringify(cp)}`);
+        return `the copy holds ${cp[0].replace(/^<|>$/g, '')}`;
       });
       await t.check('restore-as-restores-to-carried-point', { known: 'duplicate-drops-restore-points' }, async () => {
         const p = await points('ops-copy-kept');
@@ -608,6 +622,7 @@ INSERT DATA { GRAPH <urn:mnemosyne:local:graph:${G}:user:rdf> { <${wfUri}> a wf:
       await e.mcp('write_document', { graphId: G, document_id: 'b', content: 'beta note' });
       const rp0 = (await e.mcp('create_restore_point', { graphId: G, label: 'first' })).payload; const rpId = rp0?.restorePointId ?? rp0?.restore_point_id;
       await e.mcp('write_document', { graphId: G, document_id: 'a', content: 'alpha, second version' });
+      const pubG = await publishOp(e, G, 'notes.summarize');
       const bk = await control('backup_graph', { graphId: G, dir: path.join(droot, 'backup') });
       const folder = bk.payload?.path;
       const hashes = (dir) => { const out = {}; const walk = (d) => { for (const x of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, x.name); if (x.isDirectory()) walk(p); else if (x.isFile()) out[path.relative(dir, p)] = crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'); } }; walk(dir); return out; };
@@ -663,6 +678,14 @@ INSERT DATA { GRAPH <urn:mnemosyne:local:graph:${G}:user:rdf> { <${wfUri}> a wf:
         const live = await read(G, 'a');
         ensure(now.includes('alpha, first version') && live.includes('third version'), `after restoring the copy to "first": the copy reads ${now.slice(0, 60)}, the live graph ${live.slice(0, 60)}`);
         return `2 documents as backed up (not the live graph's later writes), the restore point "first" with its id, createdAt kept; restoring the copy to it reads "first version" while the live graph reads its third; the answer names no path`;
+      });
+      await t.check('folder-dup-carries-published-operations', { known: 'duplicate-drops-operations' }, async () => {
+        need();
+        ensure(made && !made.error, 'cannot judge: no copy was made');
+        ensure(pubG.status === 200, `setup: publishing an Operation: HTTP ${pubG.status} ${pubG.text.slice(0, 100)}`);
+        const cp = await opsIn(e, 'ops-notes-restored');
+        ensure(cp.length === 1 && cp[0].includes(':ops-notes-restored:projection:api:operation:notes.summarize'), `the copy's :projection:api holds ${JSON.stringify(cp)} (the source ${JSON.stringify(await opsIn(e, G))})`);
+        return `the copy from the folder holds ${cp[0].replace(/^<|>$/g, '')}`;
       });
       await t.check('folder-dup-source-unchanged', { known: 'folder-dup-absent' }, () => {
         need();

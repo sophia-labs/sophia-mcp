@@ -326,6 +326,8 @@
         "ops/folder-dup-refusals-by-reason",
         "ops/folder-dup-carries-docs-and-restore-points",
         "ops/folder-dup-source-unchanged",
+        "ops/folder-dup-carries-published-operations",
+        "ops/duplicate-carries-published-operations",
         "travel/backup-while-running-is-one-point-in-time",
         "travel/backup-while-running-restores-every-note-it-holds",
         "travel/backup-while-running-keeps-the-restore-point",
@@ -338,6 +340,7 @@
         "travel/restore-as-keeps-every-note",
         "travel/restore-as-keeps-createdAt",
         "travel/restore-as-keeps-the-restore-point-and-restoring-to-it-works",
+        "travel/restore-as-carries-published-operations",
         "travel/restore-as-leaves-no-original-and-no-engine-running",
         "travel/restore-as-from-folder-a-refused-copy-leaves-nothing",
         "travel/restore-as-without-an-engine-places-nothing"
@@ -347,7 +350,7 @@
       "notCovered": [
         "which is which: graph backup and graph restore are the local way a graph travels whole (the counted rows); graph export and graph import are the v0 that works through a door and loses things (the note)",
         "restore --as now works beside the live graph the archive came from, on an engine with duplicate_graph_from_folder (gardend >= 5126bf8; the travel restore-as-beside-* rows and ops folder-dup-*); an older engine still needs the archive's own id free, and its rows (restore-as-on-an-engine-without-from-folder-needs-the-id-free, restore-as-says-what-is-left-when-a-step-fails) are not counted here",
-        "published Operations are not carried by a restore under a new id (duplicate_graph_from_folder, like duplicate_graph, leaves the copy's projection:api empty); the engine seat is fixing it, and no row checks it yet",
+        "published Operations are carried by a restore under a new id on engines from b6e11a4 (travel/restore-as-carries-published-operations, ops folder-dup- and duplicate-carries-published-operations); older engines leave the copy's projection:api empty",
         "move with one writer: nothing checks that the source stops accepting writes once the graph has moved",
         "the fence: an old incarnation refused after the move",
         "any hosted target (cf-local, cf-real) as source or destination",

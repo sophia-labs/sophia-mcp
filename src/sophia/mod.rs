@@ -405,8 +405,8 @@ pub struct GraphRestoreArgs {
     pub file: PathBuf,
     /// Restore it under this id instead, beside the graph it came from if
     /// that is here: the engine copies it from a temporary folder (restore
-    /// points and creation time kept). Not carried yet: Operations published
-    /// in the graph (an engine gap). An engine too old to copy from a folder
+    /// points and creation time kept, and Operations published in the graph
+    /// on engines from b6e11a4). An engine too old to copy from a folder
     /// needs the archive's own id free here.
     #[arg(long = "as", value_name = "GRAPH")]
     pub as_graph: Option<String>,
