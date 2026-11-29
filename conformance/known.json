@@ -219,8 +219,9 @@
       "what": "a run-record for a workflow with no document link made a run document whose id began with a dash"
     },
     "testimony-agent-listed": {
-      "status": "open",
-      "what": "an agt:Agent filed only as testimony in :projection:session (the session vocab takes Agent records) is listed by agent_status as an agent of the graph, and `status` accepts a body report for it; agent_self_image skips that graph as rdf_authority says every reader does"
+      "status": "fixed",
+      "fixedIn": "engine >= c047347",
+      "what": "an agt:Agent filed only as testimony in :projection:session (the session vocab takes Agent records) was listed by agent_status as an agent of the graph, and `status` accepted a body report for it; agent_self_image already skipped that graph as rdf_authority says every reader does"
     },
     "duplicate-drops-operations": {
       "status": "fixed",
@@ -243,7 +244,7 @@
     },
     "declined-runs-filed-later": {
       "status": "open",
-      "what": "Sophia Compute (the released 0.1.4 and the session builds): a run made while the owner had declined run records is filed in the graph once the owner later consents (two agt:Sessions after one consented reply). A defect in Compute, which its seat is fixing"
+      "what": "Sophia Compute, the released 0.1.4: a run made while the owner had declined run records is filed in the graph once the owner later consents (two agt:Sessions after one consented reply). Fixed in choreograph 669624c, which is in no release: a run's records are filed only under the consent it started with"
     }
   }
 }
