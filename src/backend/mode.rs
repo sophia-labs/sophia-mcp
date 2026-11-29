@@ -585,6 +585,10 @@ impl Backend for ModeBackend {
     fn take_notifications(&self) -> Option<mpsc::UnboundedReceiver<Value>> {
         self.notify_rx.lock().ok()?.take()
     }
+
+    async fn shutdown(&self) {
+        self.inner.shutdown().await
+    }
 }
 
 fn is_control_tool(name: &str) -> bool {

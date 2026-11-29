@@ -1,0 +1,250 @@
+{
+  "about": "Known-defect labels a check can carry. `open`: the defect is expected to show today; a check carrying it that passes is news (an unexpected pass). `fixed`: the defect is gone from the tools named in `fixedIn`; the label stays on its checks so a run against older tools still explains its red, and prove.mjs prints such red as 'older than <fixedIn>'.",
+  "labels": {
+    "D1": {
+      "status": "fixed",
+      "fixedIn": "sophia-mcp >= 0.7.0",
+      "what": "engine and client defaulted to different homes"
+    },
+    "D2": {
+      "status": "fixed",
+      "fixedIn": "sophia-mcp >= 0.7.0",
+      "what": "a client on a served profile deleted the live record and failed"
+    },
+    "D3": {
+      "status": "fixed",
+      "fixedIn": "sophia-mcp >= 0.7.0",
+      "what": "a SIGKILLed client left an engine the next client could not use"
+    },
+    "D4": {
+      "status": "fixed",
+      "fixedIn": "engine >= db8a792",
+      "what": "the engine did not serve the hosted shapes (/o/{owner}/g/{graph}/..., /control/mcp, /me/capabilities)"
+    },
+    "D5": {
+      "status": "fixed",
+      "fixedIn": "engine >= db8a792",
+      "what": "read-only and authoring tokens could not enter MCP"
+    },
+    "split-home": {
+      "status": "fixed",
+      "fixedIn": "engine >= db8a792",
+      "what": "a bare `gardend serve` used ~/.local/share/sophia while `sophia` used ~/sophia"
+    },
+    "engine-round-1": {
+      "status": "fixed",
+      "fixedIn": "engine >= db8a792",
+      "what": "unknown verb booted an engine; no `cell` verb; no record version fields; --profile read as a grant"
+    },
+    "ride-home": {
+      "status": "fixed",
+      "fixedIn": "vehicle ride build of round 5 (and 0b45f3d)",
+      "what": "vehicle defaulted to 127.0.0.1:7674 and ~/sophia/selfhost-key.json"
+    },
+    "uninstall-leftovers": {
+      "status": "fixed",
+      "fixedIn": "sophia >= 9ffdd2e",
+      "what": "`sophia uninstall` leaves ~/.cache/sophia-mcp/update-check.json"
+    },
+    "door-services": {
+      "status": "fixed",
+      "fixedIn": "engine >= fcfe1ea",
+      "what": "through the door address, GET /o/{owner}/g/{graph}/services/vehicle/... is refused: 'operation GET /services/{service_id}/{*path} is disabled in a single-graph gardend cell'"
+    },
+    "new-note-race": {
+      "status": "open",
+      "what": "web UI (release 0.1.4): a new note is created with MCP source_push, the app then GETs /documents/<graph>/<doc>/blob before the engine can serve it, gets 404, shows 'Deleted remotely' and never opens the note's socket; load-dependent (conformance/web/repro-new-note.mjs). The board's web journey runs the released 0.1.4 UI, so these rows pass or fail with machine load: an unexpected pass is not news. web[fixed-ui] (--ui-dir) runs the same journey against the fixed UI, unlabelled."
+    },
+    "travel-lossy": {
+      "status": "open",
+      "what": "v0 travel loses folders, history, restore points, artifacts and createdAt: the engine has no archive export, so `sophia graph export` carries the engine's RDF dump and `sophia graph import` rebuilds the graph from its projections by calling tools"
+    },
+    "export-leaks-paths": {
+      "status": "fixed",
+      "what": "the export file names absolute paths of the source machine (localPath, ydocStatePath)",
+      "fixedIn": "engine >= 33c8211"
+    },
+    "archive-import-false-failure": {
+      "status": "open",
+      "what": "POST /graphs/import of the bundled onboarding archive ends with job status failed (after about 26-42 s) although the graph arrives"
+    },
+    "update-swaps-binaries": {
+      "status": "fixed",
+      "fixedIn": "sophia >= 5070b7c",
+      "what": "`sophia mcp update` replaces the running `sophia` executable with the release's `sophia-mcp` binary (it updates its own path with the sophia-mcp bytes), so `sophia --version` then reports sophia-mcp"
+    },
+    "control-create": {
+      "status": "fixed",
+      "fixedIn": "engine >= 33c8211",
+      "what": "the control plane offered no create_graph, so `sophia graph new` through a grammar door could not create (exit 3)"
+    },
+    "create-identity-window": {
+      "status": "fixed",
+      "fixedIn": "engine >= e267925",
+      "what": "a source_push create with a client-minted identity wrote the document before publishing the identity; a read in between made the engine mint its own, and the create then failed for good while the push answered 'accepted'"
+    },
+    "create-resend-wipes": {
+      "status": "fixed",
+      "fixedIn": "engine >= e267925",
+      "what": "every re-send of a stuck create re-ran the create's empty document.write, wiping content written since"
+    },
+    "recreate-resend-wipes": {
+      "status": "fixed",
+      "fixedIn": "engine >= 7dff886",
+      "what": "a re-sent stuck recreate deleted and rewrote the live document, wiping content written since"
+    },
+    "pull-rewipes": {
+      "status": "fixed",
+      "fixedIn": "engine >= e267925",
+      "what": "the released engine re-runs a stuck create on every source_pull (and on any push), emptying the note"
+    },
+    "stuck-create-repair": {
+      "status": "fixed",
+      "fixedIn": "engine >= 9a20b5e",
+      "what": "no repair: a re-sent stuck create was not applied, so the client's identity was never adopted and the note stayed under a foreign one"
+    },
+    "pull-budget-counts-store": {
+      "status": "fixed",
+      "fixedIn": "engine >= 6d07207",
+      "what": "the offline pull refused (source_bundle_too_large) once the graph's store passed the budget, although the bundle itself is small: 40 one-line notes"
+    },
+    "restore-overwrites-concurrent-edit": {
+      "status": "fixed",
+      "fixedIn": "sophia >= 2904711",
+      "what": "`sophia doc restore --yes` reads the document's revision again at write time, so an edit made after the preview is replaced without a refusal (expectedRevision guards only the instant between that read and the write)"
+    },
+    "refused-effect-unnamed": {
+      "status": "fixed",
+      "fixedIn": "engine >= 0b927f5",
+      "what": "a re-sent create whose effect was refused (its identity was named by another client) carried no effectErrorCode or effectRetryable in its receipt, and the engine re-ran it on later pushes and pulls"
+    },
+    "backup-carries-source-path": {
+      "status": "fixed",
+      "what": "a graph backup carries the source machine's home path inside graph.json and a few RDF triples",
+      "fixedIn": "engine >= c4bae66"
+    },
+    "push-replays-every-projection": {
+      "status": "fixed",
+      "fixedIn": "engine >= a714d11",
+      "what": "every document-only push replayed every projection of the graph: creates slowed and the store grew with the graph (675 ms a create at 40 notes)"
+    },
+    "repair-waits-for-hosted-room": {
+      "status": "fixed",
+      "fixedIn": "engine >= 6e71e7e",
+      "what": "the repair waited for a hosted room rather than for connected editors: it adopted while an editor held the old identity, or never after the editor left; the adoption record had no atMs or ledgerRevision"
+    },
+    "write-splits-marks": {
+      "status": "fixed",
+      "fixedIn": "engine >= c2e51a7",
+      "what": "a full XML write over content split a mark into one-letter marks (bold, italic, code, strike, underline)"
+    },
+    "xml-write-keeps-empty-block": {
+      "status": "fixed",
+      "fixedIn": "engine >= c2e51a7",
+      "what": "a full XML write over a note holding only an empty block kept that block (and so a block id twice); writes and inserts naming an id twice, or a present id, stored it twice"
+    },
+    "delete-blocks-ignores-revision": {
+      "status": "fixed",
+      "fixedIn": "engine >= c2e51a7",
+      "what": "delete_blocks applied with a stale expectedRevision"
+    },
+    "snapshot-restore-inexact": {
+      "status": "fixed",
+      "fixedIn": "engine >= c2e51a7",
+      "what": "a snapshot could not be written back exactly: read_document_at_snapshot gave no tiptapXml (before ee7fa71), and the write split marks (before c2e51a7)"
+    },
+    "create-crash-loses-identity": {
+      "status": "fixed",
+      "fixedIn": "engine >= 3877581",
+      "what": "an engine that crashed between a create's write and its identity publication left the document without the requested identity: after restart a reader minted another"
+    },
+    "insert-drops-held-id-silently": {
+      "status": "fixed",
+      "fixedIn": "engine >= 24701eb",
+      "what": "insert_blocks with an id the document already holds answered inserted 0 with no warning, whether the text was the same or other"
+    },
+    "ingest-authors-derived-class": {
+      "status": "fixed",
+      "fixedIn": "engine >= 7fd8383",
+      "what": "generic ingest took a class's own store_target as its sink for any class, so a caller could author a derived class (garden-pdf-source PdfOriginal) that only the engine derives (02b0cb7, 52e88b8)"
+    },
+    "capabilities-omit-grant": {
+      "status": "fixed",
+      "fixedIn": "engine >= e5466ee",
+      "what": "/me/capabilities and list_graphs did not name a token's grant (52e88b8: role viewer and graphs only)"
+    },
+    "door-sparql-unbound": {
+      "status": "fixed",
+      "fixedIn": "engine >= b38b22e",
+      "what": "SPARQL query and update under a bound address /o/<owner>/g/<graph>/api/sparql/... were disabled in a single-graph cell"
+    },
+    "backup-graph-absent": {
+      "status": "fixed",
+      "fixedIn": "engine >= d74cc39",
+      "what": "no backup_graph on the control plane: a graph could be backed up only with its engine stopped"
+    },
+    "duplicate-drops-restore-points": {
+      "status": "fixed",
+      "fixedIn": "engine >= 7f57b32",
+      "what": "duplicate_graph dropped the source's restore points and ignored preserveCreatedAt (always stamped now)"
+    },
+    "folder-dup-absent": {
+      "status": "fixed",
+      "fixedIn": "engine >= 5126bf8",
+      "what": "no duplicate_graph_from_folder on the control plane: `sophia graph restore --as` could not restore beside the graph the archive came from (the archive's own id had to be free)"
+    },
+    "operation-failure-stack": {
+      "status": "fixed",
+      "fixedIn": "engine >= adfb62d",
+      "what": "a failed Operation's error.message carried the workflow's whole stack trace, with the machine paths of Compute's files, and no error.cause or runId (7f57b32)"
+    },
+    "needs-owner-restarts": {
+      "status": "fixed",
+      "fixedIn": "engine >= 0b90b14",
+      "what": "a service that cannot run until the owner acts (exit 78, last line `needs-owner: <why>`) was restarted in a loop, its status said only 'restarting' (7f57b32)"
+    },
+    "settings-routes-absent": {
+      "status": "fixed",
+      "fixedIn": "engine >= 50cd76d",
+      "what": "no service settings on the control plane (service_enable, service_disable, service_env_set, service_env_unset, service_grant_consent, service_grant_withdraw, service_settings): only the `gardend service` verbs could change them"
+    },
+    "runs-lane-absent": {
+      "status": "fixed",
+      "fixedIn": "engine >= b690fc0",
+      "what": "no runs lane: no `compute` grant profile (member + emporium.ingest.runs), so Sophia Compute could not file its runs' records (wf:Run, agt:Session, ...) with the owner's consent"
+    },
+    "run-doc-id-leading-dash": {
+      "status": "fixed",
+      "fixedIn": "engine >= b690fc0",
+      "what": "a run-record for a workflow with no document link made a run document whose id began with a dash"
+    },
+    "testimony-agent-listed": {
+      "status": "fixed",
+      "fixedIn": "engine >= c047347",
+      "what": "an agt:Agent filed only as testimony in :projection:session (the session vocab takes Agent records) was listed by agent_status as an agent of the graph, and `status` accepted a body report for it; agent_self_image already skipped that graph as rdf_authority says every reader does"
+    },
+    "duplicate-drops-operations": {
+      "status": "fixed",
+      "fixedIn": "engine >= b6e11a4",
+      "what": "duplicate_graph and duplicate_graph_from_folder left the copy's :projection:api empty: published Operations were not carried, so a restore under a new id (`sophia graph restore --as`) lost them (50cd76d)"
+    },
+    "session-continuation-lost": {
+      "status": "open",
+      "what": "Sophia Compute 0.1.4 (the released service): a headed workspace-chat session answers its first message and the first message after it is revived, but a follow_up or prompt to the live session, and a second message to the revived one, get no answer (the command completes, no message.completed follows); two messages sent at once to a passivated session get one answer. Fixed in choreograph 53b0eb9 (session branch), in no release yet"
+    },
+    "answer-unnamed-command": {
+      "status": "fixed",
+      "fixedIn": "choreograph >= 5ea326c (session branch; in no release yet)",
+      "what": "a session's message.completed did not carry the commandId of the command that asked (choreograph 53b0eb9 and the released 0.1.4 Compute)"
+    },
+    "grapevine-grant-unfenced": {
+      "status": "fixed",
+      "fixedIn": "engine >= 2f81013",
+      "what": "the grapevine grant held rdf.update on its whole graph: its token could write the owner's :user:rdf (conduct rules), the projections, the default graph, drop every graph and reach the full /emporium/ingest"
+    },
+    "declined-runs-filed-later": {
+      "status": "open",
+      "what": "Sophia Compute, the released 0.1.4: a run made while the owner had declined run records is filed in the graph once the owner later consents (two agt:Sessions after one consented reply). Fixed in choreograph 669624c, which is in no release: a run's records are filed only under the consent it started with"
+    }
+  }
+}

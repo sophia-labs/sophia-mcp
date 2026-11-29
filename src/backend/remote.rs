@@ -439,11 +439,13 @@ pub(crate) async fn post_rpc(
 /// raw body dump.
 pub(crate) fn rpc_result(reply: HttpReply, method: &str) -> anyhow::Result<Value> {
     if !reply.status.is_success() {
-        return Err(anyhow!(
-            "backend returned HTTP {} for {method}: {}",
-            reply.status,
-            redact_body(&reply.body)
-        ));
+        return Err(super::UpstreamError {
+            http_status: Some(reply.status.as_u16()),
+            rpc_code: None,
+            method: method.to_string(),
+            message: redact_body(&reply.body),
+        }
+        .into());
     }
     let resp: JsonRpcResponse = serde_json::from_str(&reply.body).with_context(|| {
         format!(
@@ -452,11 +454,13 @@ pub(crate) fn rpc_result(reply: HttpReply, method: &str) -> anyhow::Result<Value
         )
     })?;
     if let Some(err) = resp.error {
-        return Err(anyhow!(
-            "backend JSON-RPC error {} for {method}: {}",
-            err.code,
-            err.message
-        ));
+        return Err(super::UpstreamError {
+            http_status: None,
+            rpc_code: Some(err.code),
+            method: method.to_string(),
+            message: err.message,
+        }
+        .into());
     }
     Ok(resp.result.unwrap_or(Value::Null))
 }

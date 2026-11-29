@@ -68,6 +68,14 @@ fn handle(mut stream: TcpStream, root: &Path) {
 
 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Removes a temporary directory when the test ends.
+struct Cleanup(PathBuf);
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 fn tempdir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "sophia-mcp-update-{tag}-{}-{}",
@@ -134,9 +142,11 @@ fn fake_installed_exe(dir: &Path) -> PathBuf {
 #[tokio::test]
 async fn check_then_install_replaces_the_binary_after_verifying_its_checksum() {
     let root = tempdir("release");
+    let _cleanup_root = Cleanup(root.clone());
     publish_release(&root, "9.9.9", false);
     let base = serve(root);
     let install = tempdir("install");
+    let _cleanup_install = Cleanup(install.clone());
     let exe = fake_installed_exe(&install);
 
     let checked = update::run_update(&base, &exe, "0.5.0", true)
@@ -177,9 +187,11 @@ async fn check_then_install_replaces_the_binary_after_verifying_its_checksum() {
 #[tokio::test]
 async fn checksum_mismatch_refuses_and_leaves_the_binary_alone() {
     let root = tempdir("corrupt");
+    let _cleanup_root = Cleanup(root.clone());
     publish_release(&root, "9.9.9", true);
     let base = serve(root);
     let install = tempdir("install-corrupt");
+    let _cleanup_install = Cleanup(install.clone());
     let exe = fake_installed_exe(&install);
     let err = update::run_update(&base, &exe, "0.5.0", false)
         .await
@@ -192,6 +204,7 @@ async fn checksum_mismatch_refuses_and_leaves_the_binary_alone() {
 #[test]
 fn update_check_subcommand_reports_a_newer_release() {
     let root = tempdir("cli");
+    let _cleanup_root = Cleanup(root.clone());
     publish_release(&root, "9.9.9", false);
     let base = serve(root);
     let out = Command::new(env!("CARGO_BIN_EXE_sophia-mcp"))
@@ -216,9 +229,11 @@ fn update_check_subcommand_reports_a_newer_release() {
 #[test]
 fn startup_check_writes_only_to_stderr_and_only_once_a_day() {
     let root = tempdir("stdout");
+    let _cleanup_root = Cleanup(root.clone());
     publish_release(&root, "9.9.9", false);
     let base = serve(root);
     let cache = tempdir("cache");
+    let _cleanup_cache = Cleanup(cache.clone());
 
     let run = |expect_notice: bool| {
         let mut child = Command::new(env!("CARGO_BIN_EXE_sophia-mcp"))
@@ -272,4 +287,166 @@ fn startup_check_writes_only_to_stderr_and_only_once_a_day() {
     run(true);
     assert!(cache.join("update-check.json").exists());
     run(false);
+}
+
+/// A release carrying both binaries (`names` -> what each one's `--version`
+/// prints), like the release workflow writes.
+fn publish_pair(root: &Path, version: &str, prints: &[(&str, &str)]) {
+    let target = update::current_target().unwrap();
+    let top = format!("sophia-mcp-v{version}-{target}");
+    let asset = format!("{top}.tar.gz");
+    let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
+        Vec::new(),
+        flate2::Compression::default(),
+    ));
+    for (name, says) in prints {
+        let script = format!("#!/bin/sh\necho '{says}'\n");
+        let mut h = tar::Header::new_gnu();
+        h.set_size(script.len() as u64);
+        h.set_mode(0o755);
+        h.set_cksum();
+        tar.append_data(&mut h, format!("{top}/{name}"), script.as_bytes())
+            .unwrap();
+    }
+    let tarball = tar.into_inner().unwrap().finish().unwrap();
+    let digest: String = Sha256::digest(&tarball)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let dir = root.join(format!("releases/download/v{version}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(&asset), &tarball).unwrap();
+    std::fs::write(dir.join("SHA256SUMS"), format!("{digest}  {asset}\n")).unwrap();
+    let latest = root.join("releases/latest/download");
+    std::fs::create_dir_all(&latest).unwrap();
+    std::fs::write(
+        latest.join("release.json"),
+        serde_json::json!({"name": "sophia-mcp", "version": version, "assets": {target: asset}})
+            .to_string(),
+    )
+    .unwrap();
+}
+
+#[cfg(unix)]
+fn installed(dir: &Path, name: &str, says: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let p = dir.join(name);
+    std::fs::write(&p, format!("#!/bin/sh\necho '{says}'\n")).unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    p
+}
+
+#[cfg(unix)]
+fn says(p: &Path) -> String {
+    String::from_utf8_lossy(&Command::new(p).output().unwrap().stdout)
+        .trim()
+        .to_string()
+}
+
+/// `sophia mcp update` run from `sophia` replaces both binaries side by
+/// side, each with its own bytes; from either one the result is the same.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_update_replaces_each_binary_of_the_pair_with_its_own() {
+    for runner in ["sophia", "sophia-mcp"] {
+        let root = tempdir("pair");
+        let _c = Cleanup(root.clone());
+        publish_pair(
+            &root,
+            "9.9.9",
+            &[
+                ("sophia-mcp", "sophia-mcp 9.9.9"),
+                ("sophia", "sophia 9.9.9"),
+            ],
+        );
+        let base = serve(root.clone());
+        let install = tempdir("pair-install");
+        let _c2 = Cleanup(install.clone());
+        let s = installed(&install, "sophia", "sophia 0.7.0");
+        let m = installed(&install, "sophia-mcp", "sophia-mcp 0.7.0");
+        let exe = if runner == "sophia" { &s } else { &m };
+        let out = update::run_update(&base, exe, "0.7.0", false)
+            .await
+            .unwrap();
+        let UpdateOutcome::Installed {
+            replaced, skipped, ..
+        } = out
+        else {
+            panic!("{out:?}")
+        };
+        assert_eq!(replaced.len(), 2, "{replaced:?}");
+        assert!(skipped.is_empty(), "{skipped:?}");
+        assert_eq!(says(&s), "sophia 9.9.9", "run from {runner}");
+        assert_eq!(says(&m), "sophia-mcp 9.9.9", "run from {runner}");
+        assert_eq!(
+            std::fs::read_dir(&install).unwrap().count(),
+            2,
+            "no staging or backup left"
+        );
+    }
+}
+
+/// Only one of the two installed: it alone is replaced and the other is
+/// named as skipped. A stage that reports the wrong name: nothing changes.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_lone_binary_is_updated_alone_and_a_bad_stage_changes_nothing() {
+    let root = tempdir("lone");
+    let _c = Cleanup(root.clone());
+    publish_pair(
+        &root,
+        "9.9.9",
+        &[
+            ("sophia-mcp", "sophia-mcp 9.9.9"),
+            ("sophia", "sophia 9.9.9"),
+        ],
+    );
+    let base = serve(root.clone());
+    let install = tempdir("lone-install");
+    let _c2 = Cleanup(install.clone());
+    let s = installed(&install, "sophia", "sophia 0.7.0");
+    let out = update::run_update(&base, &s, "0.7.0", false).await.unwrap();
+    let UpdateOutcome::Installed {
+        replaced, skipped, ..
+    } = out
+    else {
+        panic!()
+    };
+    assert_eq!(
+        replaced.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+        vec!["sophia"]
+    );
+    assert!(
+        skipped[0].starts_with("sophia-mcp: not beside"),
+        "{skipped:?}"
+    );
+    assert!(!install.join("sophia-mcp").exists());
+    assert_eq!(says(&s), "sophia 9.9.9");
+
+    // The release's sophia claims to be sophia-mcp: refused before any rename.
+    let bad = tempdir("bad");
+    let _c3 = Cleanup(bad.clone());
+    publish_pair(
+        &bad,
+        "9.9.8",
+        &[
+            ("sophia-mcp", "sophia-mcp 9.9.8"),
+            ("sophia", "sophia-mcp 9.9.8"),
+        ],
+    );
+    let base = serve(bad.clone());
+    let dir = tempdir("bad-install");
+    let _c4 = Cleanup(dir.clone());
+    let s = installed(&dir, "sophia", "sophia 0.7.0");
+    let m = installed(&dir, "sophia-mcp", "sophia-mcp 0.7.0");
+    let err = update::run_update(&base, &m, "0.7.0", false)
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{err:#}").contains("nothing was replaced"),
+        "{err:#}"
+    );
+    assert_eq!(says(&s), "sophia 0.7.0");
+    assert_eq!(says(&m), "sophia-mcp 0.7.0");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "no stage left");
 }

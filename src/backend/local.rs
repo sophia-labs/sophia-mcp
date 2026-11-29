@@ -1,19 +1,30 @@
 //! `LocalGarden` — the out-of-the-box hero backend.
 //!
-//! Spawns the prebuilt headless `gardend` binary as a subprocess (configured
-//! ENTIRELY by env vars — gardend takes no CLI args), waits for its `/health`,
-//! discovers the loopback port + token, then delegates every MCP call to a
-//! [`RemoteHttp`] pointed at `http://127.0.0.1:<port>/mcp`.
+//! One engine per Sophia home. `--backend local` resolves the home (see the
+//! `sophia-home` crate), then:
+//!
+//! 1. **attach**: if `<home>/loopback.json` names a live engine (its pid is
+//!    alive and its port accepts a TCP connect), proxy to it, authenticated
+//!    with the owner key from `<home>/selfhost-key.json` (falling back to the
+//!    record's token);
+//! 2. **start**: otherwise run `gardend serve --profile <home> --port <port>`
+//!    as a detached process that outlives this client, wait for a live
+//!    record, and attach. If another client's engine wins the race, attach to
+//!    that one.
+//!
+//! sophia-mcp never writes or removes the discovery record: only the engine
+//! does. A stale record (dead pid) is left for the new engine to overwrite.
+//! The shared engine is left running when this client exits.
+//!
+//! `--ephemeral` keeps the old behaviour: a private engine (plain `gardend`,
+//! configured by `GARDEN_*` env) owned by this client and stopped on exit
+//! with SIGTERM, a bounded wait, then a kill. It refuses a home that a live
+//! engine already serves.
 //!
 //! Why subprocess and not an in-process garden Cargo dependency: the in-process
-//! entrypoint (`garden_lib::headless::setup`) needs a Tauri MockRuntime
-//! `AppHandle` minted via `generate_context!`, dragging garden's entire
-//! tauri-build apparatus + heavy deps (oxigraph, candle, fastembed/onnxruntime,
-//! turso, yrs) into a tool meant to be near-zero-friction. The whole rest of the
-//! system already treats gardend as a process/image (the platform-next gateway
-//! runs the `gardend` container and never links it). sophia-mcp mirrors that. The
-//! in-process variant is scaffolded behind the `local-garden-lib` feature in
-//! `local_lib.rs` with the exact blocker.
+//! entrypoint needs a Tauri MockRuntime `AppHandle`, dragging garden's entire
+//! build into a tool meant to be near-zero-friction. The in-process variant is
+//! scaffolded behind the `local-garden-lib` feature in `local_lib.rs`.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -21,188 +32,413 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Context};
 use async_trait::async_trait;
-use serde::Deserialize;
 use serde_json::Value;
+use sophia_home::Record;
 use tokio::process::{Child, Command};
 use tokio::time::{sleep, Instant};
 
 use super::{AuthHeaders, Backend, RemoteHttp};
 
-/// Subset of gardend's `loopback.json` manifest sophia-mcp needs (see garden
-/// `src-tauri/src/loopback_state.rs`). Field names are camelCase on the wire.
-///
-/// `token` is `Option`: sophia-mcp mints its own token and injects it into
-/// gardend's environment *before* spawning it (see `start()` below), so it
-/// already knows the token without ever reading it back from disk. Garden's
-/// manifest DTO is moving toward secret-free (a parallel workstream drops
-/// `token` from what it writes to `loopback.json`), and this proxy must not
-/// fail to deserialize — with a misleading timeout, no less — on that day.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LoopbackManifest {
-    port: u16,
-    api_url: String,
-    mcp_url: String,
-    // Deliberately unused in production: `start()` always prefers the
-    // self-minted token (see the `bearer` field below) and never reads this
-    // one back. Kept only so deserialization keeps accepting a manifest that
-    // still carries `token` (today) or has dropped it (Garden's secret-free
-    // future) — exercised directly by `tests::manifest_without_token_field_parses`
-    // and `tests::legacy_manifest_with_token_field_still_parses`.
-    #[allow(dead_code)]
-    token: Option<String>,
-    // Garden's on-disk manifest DTO (`loopback_state.rs::LoopbackManifest`)
-    // always writes `pid: u32` (non-optional there). `Option` here purely so
-    // an older/foreign manifest missing it still parses — `wait_for_manifest`
-    // treats a missing pid as "trust it" (no gate), matching pre-fix
-    // behavior when this field can't be checked.
-    pid: Option<u32>,
-}
+/// How long `shutdown` waits for an ephemeral engine after SIGTERM before it
+/// kills it.
+pub const EPHEMERAL_STOP_GRACE: Duration = Duration::from_secs(10);
 
-/// Options for launching the local headless garden.
+/// After a `gardend serve` we started exits with a failure while no engine
+/// holds the home's lock, how long to keep looking for another engine's
+/// record before giving up.
+const FAILED_START_GRACE: Duration = Duration::from_secs(2);
+
+/// Options for the local backend.
 pub struct LocalGardenOptions {
-    /// Profile/data dir (`GARDEN_PROFILE_DIR`). Created on first run by gardend.
-    pub profile_dir: PathBuf,
+    /// The Sophia home (the engine's profile directory).
+    pub home: PathBuf,
     /// Explicit `gardend` binary path, or `None` to auto-discover.
     pub garden_bin: Option<PathBuf>,
-    /// Loopback port (`GARDEN_LOOPBACK_PORT`). `0` = OS-assigned.
-    pub port: u16,
-    /// How long to wait for `/health` to come up.
+    /// Port for an engine this client starts; `None` = not given (see
+    /// [`choose_start_port`]); `0` = OS-assigned. Ignored when attaching (the
+    /// record says where the engine is).
+    pub port: Option<u16>,
+    /// How long to wait for an engine to come up (record + `/health`).
     pub health_timeout: Duration,
-    /// Per-request ceiling for the steady-state proxy client to gardend's
-    /// loopback, once it's up (distinct from `health_timeout`, which only
-    /// bounds the BOOT wait). Same `--request-timeout` value the gateway
-    /// backend uses — see `remote::build_client`.
+    /// Per-request ceiling for the steady-state proxy client.
     pub request_timeout: Duration,
+    /// Run a private engine owned by this client (the pre-0.7 behaviour).
+    pub ephemeral: bool,
+    /// A client token to attach with (`--token` / `SOPHIA_TOKEN`), e.g. one
+    /// minted by `sophia token new` for an agent. `None`: the home's owner
+    /// key. Ignored by `--ephemeral`, which mints its own.
+    pub token: Option<String>,
+}
+
+/// How this client reached its engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Attachment {
+    /// An engine was already serving the home.
+    Attached { pid: Option<u32> },
+    /// This client started the shared engine; it stays up after we exit.
+    Started { pid: u32 },
+    /// A private engine owned by this client (`--ephemeral`).
+    Ephemeral { pid: u32 },
 }
 
 pub struct LocalGarden {
-    /// Kept alive for the lifetime of the proxy; dropping it kills gardend.
-    _child: Child,
+    /// The private engine, `--ephemeral` only. Taken by `shutdown`.
+    child: tokio::sync::Mutex<Option<Child>>,
     remote: RemoteHttp,
-    /// Resolved loopback MCP endpoint; exposed via [`LocalGarden::mcp_url`] for
-    /// diagnostics.
-    #[allow(dead_code)]
     mcp_url: String,
+    attachment: Attachment,
 }
 
 impl LocalGarden {
-    /// Spawn gardend, wait for readiness, and build the inner proxy.
+    /// Attach to the home's engine or start one (`opts.ephemeral`: start a
+    /// private one), wait for readiness, and build the inner proxy.
     pub async fn start(opts: LocalGardenOptions) -> anyhow::Result<Self> {
-        let bin = resolve_gardend_bin(opts.garden_bin.as_deref())?;
-        std::fs::create_dir_all(&opts.profile_dir).with_context(|| {
-            format!(
-                "create sophia-mcp profile dir {}",
-                opts.profile_dir.display()
-            )
-        })?;
-
-        // We generate a fixed token so we don't have to race gardend's manifest
-        // write for it — but we STILL read the manifest to learn the chosen port
-        // when port == 0 (OS-assigned), which is the default. gardend is driven
-        // purely by env; no CLI args.
-        let token = uuid::Uuid::new_v4().simple().to_string();
-
-        // A restart against a reused profile dir finds the PRIOR (now-dead)
-        // gardend's loopback.json still sitting on disk — gardend never
-        // deletes its own manifest on exit. Clear it before spawning so
-        // `wait_for_manifest` below can only ever observe the manifest the
-        // child we're about to spawn writes, never a stale one pointing at a
-        // dead port. Without this, wait_for_manifest returns instantly (the
-        // file already exists), sophia-mcp connects to the dead prior
-        // process's port, and wait_for_health times out — every restart,
-        // deterministically, until someone manually deletes loopback.json.
-        let manifest_path = opts.profile_dir.join("loopback.json");
-        clear_stale_manifest(&manifest_path)?;
-
-        tracing::info!(
-            binary = %bin.display(),
-            profile = %opts.profile_dir.display(),
-            "starting headless gardend"
-        );
-
-        let child = Command::new(&bin)
-            .env("GARDEN_PROFILE_DIR", &opts.profile_dir)
-            .env("GARDEN_LOOPBACK_HOST", "127.0.0.1")
-            .env("GARDEN_LOOPBACK_PORT", opts.port.to_string())
-            .env("GARDEN_LOOPBACK_TOKEN", &token)
-            // gardend logs to stderr; let it flow to sophia-mcp's stderr (stdout is the
-            // MCP channel and must stay clean). Deliberately NOT Stdio::inherit()
-            // for stdout: sophia-mcp's own stdout IS the stdio JSON-RPC channel to
-            // its client, so inheriting it would hand gardend a direct line to
-            // corrupt that channel with any stray write (a panic message, a
-            // leftover println!, a library that defaults to stdout logging).
-            // Stdio::null() discards it unconditionally rather than trusting that
-            // gardend never writes there.
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::inherit())
-            .kill_on_drop(true)
-            .spawn()
-            .with_context(|| format!("spawn gardend at {}", bin.display()))?;
-
-        // Belt-and-suspenders on top of the deletion above: gate on the
-        // spawned child's own pid (Garden's on-disk manifest DTO always
-        // writes `pid`; only its HTTP-facing DTO drops it). If some other
-        // write still raced onto this path between the clear and the spawn,
-        // wait_for_manifest keeps polling past a pid mismatch instead of
-        // trusting it.
-        let expected_pid = child.id();
-
-        // Discover the loopback endpoint from the manifest gardend writes into
-        // the profile dir. When port is fixed (non-zero) we already know it, but
-        // reading the manifest also confirms gardend booted far enough to bind.
-        let manifest = wait_for_manifest(&manifest_path, opts.health_timeout, expected_pid)
-            .await
-            .context("waiting for gardend loopback manifest (loopback.json)")?;
-
-        let mcp_url = manifest.mcp_url.clone();
-        tracing::info!(port = manifest.port, mcp_url = %mcp_url, "gardend loopback manifest found");
-
-        let remote = RemoteHttp::new(
-            mcp_url.clone(),
-            AuthHeaders {
-                // Use the token we minted and handed gardend via
-                // GARDEN_LOOPBACK_TOKEN above — we already know it, so we never
-                // need to trust the disk manifest for it. manifest.token is
-                // deliberately ignored here, not consulted as a fallback: we
-                // always have our own token by construction, so a fallback
-                // read would be unreachable code that misleads a reader into
-                // thinking manifest.token might still be used. It stays
-                // `Option` purely so deserialization doesn't fail on the day
-                // Garden's manifest DTO drops the field entirely.
-                bearer: Some(token.clone()),
-                // gardend's origin_ok requires a loopback / null Origin.
-                origin: Some("http://127.0.0.1".to_string()),
-                ..Default::default()
-            },
-            opts.request_timeout,
-            // Always `http://127.0.0.1:<port>/mcp` — always loopback, by
-            // construction, never a real "insecure http" exposure. `true`
-            // here just means "this specific, hardcoded loopback URL never
-            // needs the global --allow-insecure-http flag to proceed", not
-            // that this connection is actually insecure.
-            true,
-        )?;
-
-        // Poll /health until ready (the manifest can land a beat before the
-        // server is serving requests).
-        wait_for_health(&manifest.api_url, opts.health_timeout)
-            .await
-            .context("waiting for gardend /health")?;
-
-        Ok(Self {
-            _child: child,
-            remote,
-            mcp_url,
-        })
+        if opts.ephemeral {
+            Self::start_ephemeral(&opts).await
+        } else {
+            Self::attach_or_start(&opts).await
+        }
     }
 
-    /// The resolved loopback MCP endpoint (`http://127.0.0.1:<port>/mcp`).
-    #[allow(dead_code)]
+    /// Attach to the engine serving `opts.home` if one is live; never start
+    /// one. `Ok(None)` when no engine is live.
+    pub async fn attach_only(opts: &LocalGardenOptions) -> anyhow::Result<Option<Self>> {
+        match sophia_home::live_record(&opts.home) {
+            Some(record) => {
+                let how = Attachment::Attached { pid: record.pid };
+                Self::attach(opts, record, how).await.map(Some)
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// The loopback MCP endpoint (`http://127.0.0.1:<port>/mcp`).
     pub fn mcp_url(&self) -> &str {
         &self.mcp_url
     }
+
+    /// How this client reached its engine.
+    pub fn attachment(&self) -> Attachment {
+        self.attachment
+    }
+
+    async fn attach_or_start(opts: &LocalGardenOptions) -> anyhow::Result<Self> {
+        let home = &opts.home;
+        if let Some(record) = sophia_home::live_record(home) {
+            tracing::info!(home = %home.display(), pid = ?record.pid, port = record.port, "attaching to the engine serving this home");
+            if let (Some(f), Some(d)) = (
+                record.storage_format,
+                crate::cli_state::data_dir_for_process(),
+            ) {
+                crate::cli_state::update_note(&d, home, |n| n.storage_format = Some(f));
+            }
+            let how = Attachment::Attached { pid: record.pid };
+            return Self::attach(opts, record, how).await;
+        }
+        match sophia_home::read_record(home) {
+            Ok(Some(stale)) => tracing::info!(
+                pid = ?stale.pid,
+                port = stale.port,
+                "discovery record is stale (no live engine); starting one, which replaces it"
+            ),
+            Ok(None) => {}
+            Err(e) => tracing::warn!("discovery record unreadable ({e}); starting an engine"),
+        }
+
+        let bin = resolve_gardend_bin(opts.garden_bin.as_deref())?;
+        let data = crate::cli_state::data_dir_for_process();
+        let engine_format = guard_storage_format(&bin, home, data.as_deref())?;
+        let port = choose_start_port(opts.port, port_is_free);
+        let log = data.as_deref().map(|d| crate::cli_state::log_path(d, home));
+        tracing::info!(binary = %bin.display(), home = %home.display(), port, log = ?log, "starting the shared engine (gardend serve); it keeps running after this client exits");
+        let mut child = spawn_serve(&bin, home, port, log.as_deref())?;
+        let child_pid = child.id();
+
+        let deadline = Instant::now() + opts.health_timeout;
+        let mut failed_at: Option<(Instant, std::process::ExitStatus)> = None;
+        let record = loop {
+            if let Some(record) = sophia_home::live_record(home) {
+                break record;
+            }
+            if failed_at.is_none() {
+                if let Some(status) = child.try_wait().context("checking gardend serve")? {
+                    if status.success() {
+                        // `serve` exits 0 when another engine already serves
+                        // the home: its record is about to read live.
+                        tracing::debug!("gardend serve exited 0: another engine serves this home");
+                    } else {
+                        tracing::debug!(%status, "gardend serve exited; another engine may hold the home");
+                        failed_at = Some((Instant::now(), status));
+                    }
+                }
+            }
+            if let Some((at, status)) = failed_at {
+                // Lost a race: the winner holds the profile lock while it
+                // boots, so keep waiting for its record. No lock means no
+                // engine is coming.
+                if !home.join(sophia_home::LOCK_FILE).exists() && at.elapsed() >= FAILED_START_GRACE
+                {
+                    return Err(anyhow!(
+                        "gardend serve for {} exited ({status}) and no engine is serving it. Run `{} serve --profile {} --port {}` by hand to see why.",
+                        home.display(),
+                        bin.display(),
+                        home.display(),
+                        port
+                    ));
+                }
+            }
+            if Instant::now() >= deadline {
+                return Err(anyhow!(
+                    "timed out after {:?} waiting for an engine to serve {} (no live {})",
+                    opts.health_timeout,
+                    home.display(),
+                    sophia_home::RECORD_FILE
+                ));
+            }
+            sleep(Duration::from_millis(150)).await;
+        };
+
+        // Reap our `serve` child whenever it exits (now, if it lost the race;
+        // or long after, if it is the engine). Dropping a std Child neither
+        // kills nor waits, so the engine outlives this process either way.
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+
+        let how = if record.pid == Some(child_pid) {
+            if let Some(d) = &data {
+                crate::cli_state::update_note(d, home, |n| {
+                    n.started_pid = Some(child_pid);
+                    n.storage_format = engine_format.or(n.storage_format);
+                });
+            }
+            Attachment::Started { pid: child_pid }
+        } else {
+            tracing::info!(pid = ?record.pid, "another client's engine won the start; attaching to it");
+            Attachment::Attached { pid: record.pid }
+        };
+        Self::attach(opts, record, how).await
+    }
+
+    async fn attach(
+        opts: &LocalGardenOptions,
+        record: Record,
+        attachment: Attachment,
+    ) -> anyhow::Result<Self> {
+        let owner_key = match &opts.token {
+            Some(_) => None,
+            None => sophia_home::read_owner_key(&opts.home).unwrap_or_else(|e| {
+                tracing::warn!("cannot read {}: {e}", sophia_home::KEY_FILE);
+                None
+            }),
+        };
+        let chosen = match &opts.token {
+            Some(token) => Some(token.clone()),
+            None => choose_token(owner_key, record.token.clone()),
+        };
+        let token = chosen.ok_or_else(|| {
+            anyhow!(
+                "the engine serving {} left no credential: no {} and no token in {}",
+                opts.home.display(),
+                sophia_home::KEY_FILE,
+                sophia_home::RECORD_FILE
+            )
+        })?;
+        // Always the loopback port the liveness test connected to; the
+        // record's own URLs may name a public base.
+        let api_url = format!("http://127.0.0.1:{}", record.port);
+        let mcp_url = format!("{api_url}/mcp");
+        wait_for_health(&api_url, opts.health_timeout)
+            .await
+            .context("waiting for the engine's /health")?;
+        let remote = loopback_client(&mcp_url, token, opts.request_timeout)?;
+        Ok(Self {
+            child: tokio::sync::Mutex::new(None),
+            remote,
+            mcp_url,
+            attachment,
+        })
+    }
+
+    async fn start_ephemeral(opts: &LocalGardenOptions) -> anyhow::Result<Self> {
+        let home = &opts.home;
+        if let Some(record) = sophia_home::live_record(home) {
+            return Err(anyhow!(
+                "--ephemeral: an engine (pid {}) already serves {}; one engine per home. Drop --ephemeral to attach to it, or pick another home.",
+                record.pid.map(|p| p.to_string()).unwrap_or_else(|| "?".into()),
+                home.display()
+            ));
+        }
+        let bin = resolve_gardend_bin(opts.garden_bin.as_deref())?;
+        guard_storage_format(
+            &bin,
+            home,
+            crate::cli_state::data_dir_for_process().as_deref(),
+        )?;
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        tracing::info!(binary = %bin.display(), home = %home.display(), "starting a private engine (--ephemeral); it stops when this client exits");
+
+        let child = Command::new(&bin)
+            .env("GARDEN_PROFILE_DIR", home)
+            .env("GARDEN_LOOPBACK_HOST", "127.0.0.1")
+            .env("GARDEN_LOOPBACK_PORT", opts.port.unwrap_or(0).to_string())
+            .env("GARDEN_LOOPBACK_TOKEN", &token)
+            // stdout is the MCP channel: never hand it to the engine.
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            // Backstop only: `shutdown` stops it gracefully first.
+            .kill_on_drop(true)
+            .spawn()
+            .with_context(|| format!("spawn gardend at {}", bin.display()))?;
+        let pid = child
+            .id()
+            .ok_or_else(|| anyhow!("gardend exited at once"))?;
+
+        // Any record already on disk is stale (checked above) and is left
+        // alone: only the engine writes it. Wait for the one whose pid is our
+        // child's.
+        let manifest_path = home.join(sophia_home::RECORD_FILE);
+        let record = wait_for_manifest(&manifest_path, opts.health_timeout, Some(pid))
+            .await
+            .context("waiting for gardend's discovery record (loopback.json)")?;
+        let api_url = format!("http://127.0.0.1:{}", record.port);
+        let mcp_url = format!("{api_url}/mcp");
+        let remote = loopback_client(&mcp_url, token, opts.request_timeout)?;
+        wait_for_health(&api_url, opts.health_timeout)
+            .await
+            .context("waiting for gardend /health")?;
+        Ok(Self {
+            child: tokio::sync::Mutex::new(Some(child)),
+            remote,
+            mcp_url,
+            attachment: Attachment::Ephemeral { pid },
+        })
+    }
+}
+
+/// The port `gardend serve` binds by default.
+pub const ENGINE_DEFAULT_PORT: u16 = 7674;
+
+/// The port for an engine this client starts: the one given; else
+/// [`ENGINE_DEFAULT_PORT`] if `is_free` says nothing holds it (so the
+/// browser link stays the one people know); else `0`, OS-assigned.
+pub fn choose_start_port(given: Option<u16>, is_free: impl Fn(u16) -> bool) -> u16 {
+    match given {
+        Some(port) => port,
+        None if is_free(ENGINE_DEFAULT_PORT) => ENGINE_DEFAULT_PORT,
+        None => 0,
+    }
+}
+
+/// Nothing accepts connections on 127.0.0.1:`port` and it can be bound.
+fn port_is_free(port: u16) -> bool {
+    !sophia_home::port_accepts(port, Duration::from_millis(200))
+        && std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
+}
+
+/// The owner key, unless the record carries a different token: the record is
+/// written by the running engine for this run, so when the two disagree (an
+/// engine started with its own `GARDEN_LOOPBACK_TOKEN`) the record's token is
+/// the one that engine accepts. With no owner key, the record's token.
+fn choose_token(owner_key: Option<String>, record_token: Option<String>) -> Option<String> {
+    let record_token = record_token.filter(|t| !t.trim().is_empty());
+    match (owner_key, record_token) {
+        (Some(key), Some(token)) if key != token => {
+            tracing::debug!("owner key differs from the engine's run token; using the run token");
+            Some(token)
+        }
+        (Some(key), _) => Some(key),
+        (None, token) => token,
+    }
+}
+
+fn loopback_client(
+    mcp_url: &str,
+    token: String,
+    request_timeout: Duration,
+) -> anyhow::Result<RemoteHttp> {
+    RemoteHttp::new(
+        mcp_url.to_string(),
+        AuthHeaders {
+            bearer: Some(token),
+            // gardend's origin_ok requires a loopback / null Origin.
+            origin: Some("http://127.0.0.1".to_string()),
+            ..Default::default()
+        },
+        request_timeout,
+        // Always `http://127.0.0.1:<port>/mcp`, by construction.
+        true,
+    )
+}
+
+/// Start `gardend serve --profile <home> --port <port>` detached: its own
+/// process group (session on Unix), no inherited stdio, so it survives this
+/// client and the terminal or MCP host that started it.
+/// Refuse to start `bin` on `home` when their storage formats are known to
+/// differ (see `crate::cli_state::storage_check`). Returns the engine's
+/// format, if it reports one.
+fn guard_storage_format(
+    bin: &Path,
+    home: &Path,
+    data: Option<&Path>,
+) -> anyhow::Result<Option<u32>> {
+    let engine = crate::cli_state::engine_storage_format(bin);
+    let known = crate::cli_state::home_storage_format(data, home);
+    crate::cli_state::storage_check(engine, known, bin, home).map_err(|m| anyhow!(m))?;
+    Ok(engine)
+}
+
+/// `log`: where the engine's stdout and stderr go (a file outside the home,
+/// under sophia's data directory), or nowhere when `None` or unopenable.
+fn spawn_serve(
+    bin: &Path,
+    home: &Path,
+    port: u16,
+    log: Option<&Path>,
+) -> anyhow::Result<std::process::Child> {
+    let (out, err) = match log.map(crate::cli_state::open_log) {
+        Some(Ok(f)) => match f.try_clone() {
+            Ok(g) => (Stdio::from(f), Stdio::from(g)),
+            Err(_) => (Stdio::null(), Stdio::null()),
+        },
+        Some(Err(e)) => {
+            tracing::warn!("cannot open the engine log: {e}; its output is discarded");
+            (Stdio::null(), Stdio::null())
+        }
+        None => (Stdio::null(), Stdio::null()),
+    };
+    let mut cmd = std::process::Command::new(bin);
+    cmd.arg("serve")
+        .arg("--profile")
+        .arg(home)
+        .arg("--port")
+        .arg(port.to_string())
+        // The flags decide; an inherited token would make the engine run
+        // with a key that is not the home's owner key.
+        .env_remove("GARDEN_PROFILE_DIR")
+        .env_remove("GARDEN_LOOPBACK_PORT")
+        .env_remove("GARDEN_LOOPBACK_TOKEN")
+        .env("GARDEN_LOOPBACK_HOST", "127.0.0.1")
+        .stdin(Stdio::null())
+        .stdout(out)
+        .stderr(err);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // A new process group: a Ctrl-C or a group kill aimed at this client
+        // does not reach the shared engine.
+        cmd.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+    }
+    cmd.spawn()
+        .with_context(|| format!("spawn {} serve", bin.display()))
 }
 
 #[async_trait]
@@ -216,6 +452,41 @@ impl Backend for LocalGarden {
     async fn call_tool(&self, params: Value) -> anyhow::Result<Value> {
         self.remote.call_tool(params).await
     }
+
+    /// `--ephemeral`: SIGTERM, wait up to [`EPHEMERAL_STOP_GRACE`], then kill.
+    /// A shared engine is left running.
+    async fn shutdown(&self) {
+        let Some(mut child) = self.child.lock().await.take() else {
+            return;
+        };
+        stop_child(&mut child, EPHEMERAL_STOP_GRACE).await;
+    }
+}
+
+/// Stop a child: SIGTERM (Unix), wait up to `grace`, then kill and reap.
+async fn stop_child(child: &mut Child, grace: Duration) {
+    #[cfg(unix)]
+    {
+        if let Some(pid) = child.id() {
+            // SAFETY: plain kill(2) on our own child's pid, which is not yet
+            // reaped (`id()` is Some only until `wait` completes).
+            let rc = unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+            if rc == 0 {
+                match tokio::time::timeout(grace, child.wait()).await {
+                    Ok(Ok(status)) => {
+                        tracing::info!(pid, %status, "private engine stopped");
+                        return;
+                    }
+                    Ok(Err(e)) => tracing::warn!(pid, "waiting for the private engine: {e}"),
+                    Err(_) => tracing::warn!(
+                        pid,
+                        "private engine ignored SIGTERM for {grace:?}; killing it"
+                    ),
+                }
+            }
+        }
+    }
+    let _ = child.kill().await;
 }
 
 /// Find the `gardend` binary: explicit `--garden-bin` (env `SOPHIA_MCP_GARDEN_BIN`,
@@ -229,12 +500,63 @@ impl Backend for LocalGarden {
 /// resolution logic with temp-dir fixtures instead of mutating real process
 /// state (`current_dir` is process-global and unsafe to change under
 /// parallel tests).
-fn resolve_gardend_bin(explicit: Option<&Path>) -> anyhow::Result<PathBuf> {
+pub fn resolve_gardend_bin(explicit: Option<&Path>) -> anyhow::Result<PathBuf> {
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf));
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    resolve_gardend_bin_from(explicit, exe_dir.as_deref(), &cwd)
+    let bin = resolve_gardend_bin_from(explicit, exe_dir.as_deref(), &cwd)?;
+    // The bare `gardend` fallback means "on PATH". When it is not there, an
+    // engine `sophia up` fetched earlier is used instead.
+    if bin == Path::new("gardend")
+        && find_on_path("gardend", &std::env::var_os("PATH").unwrap_or_default()).is_none()
+    {
+        if let Some(fetched) = crate::engines::engines_dir_for_process()
+            .as_deref()
+            .and_then(crate::engines::newest_installed)
+        {
+            return Ok(fetched);
+        }
+    }
+    Ok(bin)
+}
+
+/// Search `path_var` (a `PATH` value) for an executable file named `name`
+/// (`name.exe` too on Windows).
+pub fn find_on_path(name: &str, path_var: &std::ffi::OsStr) -> Option<PathBuf> {
+    let names: Vec<String> = if cfg!(windows) {
+        vec![format!("{name}.exe"), name.to_string()]
+    } else {
+        vec![name.to_string()]
+    };
+    std::env::split_paths(path_var)
+        .flat_map(|dir| names.iter().map(move |n| dir.join(n)))
+        .find(|cand| is_executable(cand))
+}
+
+fn is_executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path)
+            .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
+}
+
+/// Where `gardend` would come from, as a real file: the result of
+/// [`resolve_gardend_bin`] (which includes a fetched engine), with its bare
+/// `gardend` fallback searched on `PATH`. `None` when there is none.
+pub fn locate_gardend(explicit: Option<&Path>) -> Option<PathBuf> {
+    let bin = resolve_gardend_bin(explicit).ok()?;
+    if bin.components().count() > 1 || bin.is_file() {
+        return Some(bin);
+    }
+    find_on_path("gardend", &std::env::var_os("PATH").unwrap_or_default())
 }
 
 /// Pure discovery logic. Resolution order:
@@ -283,65 +605,32 @@ fn resolve_gardend_bin_from(
     Ok(PathBuf::from("gardend"))
 }
 
-/// Remove a possibly-stale `loopback.json` left over from a prior gardend
-/// process before spawning a new one. gardend never deletes its own manifest
-/// on exit, so restarting sophia-mcp against a reused profile dir otherwise
-/// finds the dead process's manifest still on disk — `wait_for_manifest`
-/// would read it immediately (the file already exists), latch onto its
-/// now-dead port, and time out in `wait_for_health` waiting for a server
-/// that will never answer. An absent file is not an error (the common case:
-/// a fresh profile dir, or a profile whose manifest was already cleaned up).
-fn clear_stale_manifest(manifest_path: &Path) -> anyhow::Result<()> {
-    match std::fs::remove_file(manifest_path) {
-        Ok(()) => {
-            tracing::debug!(
-                path = %manifest_path.display(),
-                "removed stale loopback manifest from a prior run before spawning"
-            );
-            Ok(())
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e).with_context(|| {
-            format!(
-                "removing stale loopback manifest {}",
-                manifest_path.display()
-            )
-        }),
-    }
-}
-
-/// Wait for gardend to write its loopback manifest. `expected_pid`, when
-/// `Some` (the normal case: the pid of the child we just spawned), gates
-/// acceptance: a manifest whose own `pid` field is present and does NOT
-/// match is treated as not-yet-ours and polling continues, rather than
-/// trusted — belt-and-suspenders on top of [`clear_stale_manifest`] in case
-/// some other write still raced onto this path. A manifest with no `pid`
-/// field, or a `None` `expected_pid` (e.g. a caller that never spawned a
-/// child), skips the gate entirely and is accepted as before.
+/// Wait for the engine to write its discovery record. `expected_pid`, when
+/// `Some`, gates acceptance: a record whose `pid` is present and does NOT
+/// match (a stale record from an earlier run) is not ours, and polling
+/// continues. A record with no `pid`, or a `None` `expected_pid`, is accepted.
 async fn wait_for_manifest(
     path: &Path,
     timeout: Duration,
     expected_pid: Option<u32>,
-) -> anyhow::Result<LoopbackManifest> {
+) -> anyhow::Result<Record> {
     let deadline = Instant::now() + timeout;
     loop {
-        if path.exists() {
-            match std::fs::read_to_string(path) {
-                Ok(body) => match serde_json::from_str::<LoopbackManifest>(&body) {
-                    Ok(m) => match (m.pid, expected_pid) {
-                        (Some(got), Some(want)) if got != want => {
-                            tracing::debug!(
-                                manifest_pid = got,
-                                expected_pid = want,
-                                "manifest present but pid mismatch — not ours yet, still waiting"
-                            );
-                        }
-                        _ => return Ok(m),
-                    },
-                    Err(e) => tracing::debug!("manifest not yet parseable: {e}"),
+        match std::fs::read(path) {
+            Ok(body) => match Record::parse(&body) {
+                Ok(m) => match (m.pid, expected_pid) {
+                    (Some(got), Some(want)) if got != want => {
+                        tracing::debug!(
+                            manifest_pid = got,
+                            expected_pid = want,
+                            "record present but pid mismatch — not ours yet, still waiting"
+                        );
+                    }
+                    _ => return Ok(m),
                 },
-                Err(e) => tracing::debug!("manifest not yet readable: {e}"),
-            }
+                Err(e) => tracing::debug!("record not yet parseable: {e}"),
+            },
+            Err(e) => tracing::debug!("record not yet readable: {e}"),
         }
         if Instant::now() >= deadline {
             return Err(anyhow!(
@@ -520,97 +809,75 @@ mod tests {
         assert_eq!(resolved, PathBuf::from("gardend"));
     }
 
-    // ---- manifest parsing ----
+    // ---- discovery record parsing ----
 
     #[test]
-    fn manifest_without_token_field_parses() {
-        let json = r#"{
-            "port": 8086,
-            "apiUrl": "http://127.0.0.1:8086",
-            "mcpUrl": "http://127.0.0.1:8086/mcp"
-        }"#;
-        let manifest: LoopbackManifest = serde_json::from_str(json)
-            .expect("manifest without `token` must still parse (Garden is going secret-free)");
-        assert_eq!(manifest.port, 8086);
-        assert_eq!(manifest.token, None);
+    fn record_without_token_field_parses() {
+        let json = br#"{"port": 8086, "apiUrl": "http://127.0.0.1:8086", "mcpUrl": "http://127.0.0.1:8086/mcp"}"#;
+        let record = Record::parse(json).expect("a record without `token` must parse");
+        assert_eq!(record.port, 8086);
+        assert_eq!(record.token, None);
+    }
+
+    // ---- the port for an engine this client starts ----
+
+    #[test]
+    fn a_given_port_is_used_as_is() {
+        assert_eq!(choose_start_port(Some(4321), |_| true), 4321);
+        assert_eq!(choose_start_port(Some(0), |_| true), 0);
     }
 
     #[test]
-    fn legacy_manifest_with_token_field_still_parses() {
-        let json = r#"{
-            "port": 8086,
-            "apiUrl": "http://127.0.0.1:8086",
-            "mcpUrl": "http://127.0.0.1:8086/mcp",
-            "token": "abc123"
-        }"#;
-        let manifest: LoopbackManifest =
-            serde_json::from_str(json).expect("legacy manifest with `token` must still parse");
-        assert_eq!(manifest.token.as_deref(), Some("abc123"));
+    fn unset_port_is_7674_when_free_else_os_assigned() {
+        // No real socket is touched: the probe is injected.
+        assert_eq!(choose_start_port(None, |p| p == ENGINE_DEFAULT_PORT), 7674);
+        assert_eq!(choose_start_port(None, |_| false), 0);
     }
 
-    // ---- restart bug: stale loopback.json must not survive a fresh spawn ----
-    //
-    // Found by Worker E's context-free clean-clone evaluation: restarting
-    // `sophia-mcp --backend local` against a profile dir that already has a
-    // loopback.json from a prior (now-dead) run failed every time, because
-    // wait_for_manifest had no freshness check and latched onto the dead
-    // process's port. See demi/rounds/2026-09-22-oss-remediation/receipts/
-    // worker-C1.md for the real end-to-end repro transcripts (a genuine
-    // gardend binary, restarted twice against the same profile dir).
+    // ---- which credential to send ----
 
     #[test]
-    fn clear_stale_manifest_removes_a_pre_existing_manifest() {
-        let scratch = ScratchDir::new("clear-stale-present");
-        let manifest_path = scratch.touch("loopback.json");
-        std::fs::write(
-            &manifest_path,
-            br#"{"port":9999,"apiUrl":"http://127.0.0.1:9999","mcpUrl":"http://127.0.0.1:9999/mcp","pid":424242}"#,
-        )
-        .expect("write a stale manifest fixture");
-        assert!(
-            manifest_path.exists(),
-            "fixture setup: file must exist first"
+    fn owner_key_is_used_when_the_record_agrees_or_has_no_token() {
+        assert_eq!(
+            choose_token(Some("k".into()), Some("k".into())).as_deref(),
+            Some("k")
         );
-
-        clear_stale_manifest(&manifest_path)
-            .expect("clearing a pre-existing manifest must succeed");
-
-        assert!(
-            !manifest_path.exists(),
-            "a stale manifest from a prior run must be removed before the next spawn"
+        assert_eq!(choose_token(Some("k".into()), None).as_deref(), Some("k"));
+        assert_eq!(
+            choose_token(Some("k".into()), Some("  ".into())).as_deref(),
+            Some("k")
         );
     }
 
     #[test]
-    fn clear_stale_manifest_is_a_noop_when_nothing_is_there() {
-        let scratch = ScratchDir::new("clear-stale-absent");
-        let manifest_path = scratch.path().join("loopback.json");
-        assert!(
-            !manifest_path.exists(),
-            "fixture setup: nothing should be there yet"
+    fn record_token_is_the_fallback_and_wins_a_disagreement() {
+        assert_eq!(choose_token(None, Some("t".into())).as_deref(), Some("t"));
+        assert_eq!(
+            choose_token(Some("k".into()), Some("t".into())).as_deref(),
+            Some("t")
         );
-
-        clear_stale_manifest(&manifest_path)
-            .expect("clearing an absent manifest must succeed (no-op), not error");
+        assert_eq!(choose_token(None, None), None);
     }
+
+    // ---- a stale record is never deleted by the client ----
 
     #[tokio::test]
-    async fn wait_for_manifest_ignores_a_pid_mismatched_manifest_and_waits_for_the_matching_one() {
+    async fn wait_for_manifest_ignores_a_pid_mismatched_record_and_leaves_it_on_disk() {
         let scratch = ScratchDir::new("pid-gate");
         let manifest_path = scratch.path().join("loopback.json");
-        // A stale manifest from some other (dead) process, already on disk —
-        // simulates exactly what a reused profile dir looks like pre-fix.
-        std::fs::write(
-            &manifest_path,
-            br#"{"port":9,"apiUrl":"http://127.0.0.1:9","mcpUrl":"http://127.0.0.1:9/mcp","pid":999999}"#,
-        )
-        .expect("write a stale manifest fixture");
+        let stale = br#"{"port":9,"apiUrl":"http://127.0.0.1:9","mcpUrl":"http://127.0.0.1:9/mcp","pid":999999}"#;
+        std::fs::write(&manifest_path, stale).expect("write a stale record fixture");
+
+        // Not ours: times out, and the stale record is still there untouched.
+        let err = wait_for_manifest(&manifest_path, Duration::from_millis(400), Some(1))
+            .await
+            .unwrap_err();
+        assert!(format!("{err}").contains("timed out"), "{err}");
+        assert_eq!(std::fs::read(&manifest_path).unwrap(), stale);
 
         let expected_pid = 424242u32;
         let bg_path = manifest_path.clone();
         tokio::spawn(async move {
-            // Simulate the freshly-spawned child taking a beat to boot and
-            // write its OWN manifest, matching our pid, to the same path.
             sleep(Duration::from_millis(120)).await;
             std::fs::write(
                 &bg_path,
@@ -618,16 +885,11 @@ mod tests {
                     r#"{{"port":18086,"apiUrl":"http://127.0.0.1:18086","mcpUrl":"http://127.0.0.1:18086/mcp","pid":{expected_pid}}}"#
                 ),
             )
-            .expect("write the matching manifest");
+            .expect("write the matching record");
         });
-
-        let manifest =
-            wait_for_manifest(&manifest_path, Duration::from_secs(2), Some(expected_pid))
-                .await
-                .expect("must eventually observe the matching manifest, not the stale one");
-        assert_eq!(
-            manifest.port, 18086,
-            "must have waited past the pid-mismatched stale manifest (port 9) for the real one"
-        );
+        let record = wait_for_manifest(&manifest_path, Duration::from_secs(2), Some(expected_pid))
+            .await
+            .expect("must eventually observe the matching record, not the stale one");
+        assert_eq!(record.port, 18086);
     }
 }

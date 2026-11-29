@@ -1,0 +1,20 @@
+{
+  "about": "Cases for the one home rule (Linux). Each case is a world under a fresh temporary HOME: `dirs` to create, `files` to create, `env` to set ($HOME expands to that HOME; nothing else is set, not even XDG_DATA_HOME, unless named), an optional `flag` (the client's --profile-dir, the engine's --profile). `expect.rule` is the rule id the client prints in `sophia home --json`; `expect.dir` is the home relative to HOME. Every case also expects that resolving creates nothing. Order of the rule: flag > SOPHIA_HOME > SOPHIA_MCP_PROFILE_DIR > GARDEN_PROFILE_DIR > existing ~/sophia > existing app-data ($XDG_DATA_HOME/sophia, else ~/.local/share/sophia) > existing ~/.sophia-mcp/profile > default ~/sophia.",
+  "rules": ["flag", "env:SOPHIA_HOME", "env:SOPHIA_MCP_PROFILE_DIR", "env:GARDEN_PROFILE_DIR", "existing:~/sophia", "existing:app-data", "existing:~/.sophia-mcp/profile", "default:~/sophia"],
+  "cases": [
+    { "name": "empty-home-is-default", "expect": { "rule": "default:~/sophia", "dir": "sophia" } },
+    { "name": "legacy-mcp-profile-beats-default", "dirs": [".sophia-mcp/profile"], "expect": { "rule": "existing:~/.sophia-mcp/profile", "dir": ".sophia-mcp/profile" } },
+    { "name": "app-data-beats-legacy-mcp-profile", "dirs": [".local/share/sophia", ".sophia-mcp/profile"], "expect": { "rule": "existing:app-data", "dir": ".local/share/sophia" } },
+    { "name": "app-data-follows-xdg-data-home", "dirs": ["xdg/sophia"], "env": { "XDG_DATA_HOME": "$HOME/xdg" }, "expect": { "rule": "existing:app-data", "dir": "xdg/sophia" } },
+    { "name": "xdg-set-hides-dot-local-share", "dirs": [".local/share/sophia"], "env": { "XDG_DATA_HOME": "$HOME/xdg" }, "expect": { "rule": "default:~/sophia", "dir": "sophia" } },
+    { "name": "home-sophia-beats-app-data", "dirs": ["sophia", ".local/share/sophia", ".sophia-mcp/profile"], "expect": { "rule": "existing:~/sophia", "dir": "sophia" } },
+    { "name": "a-file-named-sophia-is-not-a-home", "files": ["sophia"], "dirs": [".sophia-mcp/profile"], "expect": { "rule": "existing:~/.sophia-mcp/profile", "dir": ".sophia-mcp/profile" } },
+    { "name": "garden-profile-dir-beats-home-sophia", "dirs": ["sophia"], "env": { "GARDEN_PROFILE_DIR": "$HOME/g" }, "expect": { "rule": "env:GARDEN_PROFILE_DIR", "dir": "g" } },
+    { "name": "sophia-mcp-profile-dir-beats-garden-profile-dir", "env": { "SOPHIA_MCP_PROFILE_DIR": "$HOME/m", "GARDEN_PROFILE_DIR": "$HOME/g" }, "expect": { "rule": "env:SOPHIA_MCP_PROFILE_DIR", "dir": "m" } },
+    { "name": "sophia-home-beats-sophia-mcp-profile-dir", "env": { "SOPHIA_HOME": "$HOME/s", "SOPHIA_MCP_PROFILE_DIR": "$HOME/m" }, "expect": { "rule": "env:SOPHIA_HOME", "dir": "s" } },
+    { "name": "flag-beats-sophia-home", "flag": "$HOME/f", "env": { "SOPHIA_HOME": "$HOME/s" }, "dirs": ["sophia"], "expect": { "rule": "flag", "dir": "f" } },
+    { "name": "blank-env-counts-as-unset", "env": { "SOPHIA_HOME": "  " }, "dirs": [".sophia-mcp/profile"], "expect": { "rule": "existing:~/.sophia-mcp/profile", "dir": ".sophia-mcp/profile" } },
+    { "name": "tilde-in-env-expands-to-home", "env": { "SOPHIA_HOME": "~/tilde" }, "expect": { "rule": "env:SOPHIA_HOME", "dir": "tilde" } },
+    { "name": "env-home-need-not-exist-and-is-not-created", "env": { "SOPHIA_HOME": "$HOME/not/yet" }, "expect": { "rule": "env:SOPHIA_HOME", "dir": "not/yet" } }
+  ]
+}

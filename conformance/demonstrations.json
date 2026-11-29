@@ -1,0 +1,535 @@
+{
+  "about": "The plan's fifteen demonstrations, each mapped per target to the checks that prove it. A check is <suite>/<check>; `door` means that target's native door: on the laptop door[native], the engine itself serving the hosted shapes (door[bare] and the adapter fixture never count). An empty list means no check yet. `notCovered` lists what the mapped checks do not prove; prove.mjs --verbose prints it.",
+  "targets": [
+    "laptop",
+    "cf-local",
+    "cf-real"
+  ],
+  "demonstrations": [
+    {
+      "id": 1,
+      "title": "fresh machine to working Sophia in one install command and `sophia up`",
+      "laptop": [
+        "fresh/install-script-installs-both-binaries",
+        "fresh/doctor-on-the-fresh-machine",
+        "fresh/up-starts-the-engine",
+        "fresh/first-graph-created",
+        "fresh/connect-claude-entry-answers",
+        "fresh/down-stops-the-engine",
+        "fresh/uninstall-leaves-only-the-home",
+        "fresh/tampered-release-refused-and-nothing-left",
+        "cli/doctor-on-clean-home",
+        "cli/up-starts-one-engine",
+        "cli/status-shows-engine",
+        "cli/call-create-graph-then-list"
+      ],
+      "cf-local": [],
+      "cf-real": [],
+      "notCovered": [
+        "the desktop app is not exercised (the browser journey note drives the web UI only)",
+        "the release is built locally from the given binaries and served from 127.0.0.1, not the published GitHub release",
+        "the engine fetch from GitHub runs only with --network; by default the engine is placed on PATH"
+      ],
+      "notes": [
+        {
+          "label": "browser journey (released 0.1.4 UI: passes or fails with machine load)",
+          "checks": [
+            "web/app-loads-with-the-link",
+            "web/note-created-and-line-typed",
+            "web/line-survives-reload",
+            "web/line-readable-over-mcp"
+          ]
+        },
+        {
+          "label": "browser journey, fixed UI (--ui-dir, served by the engine under test)",
+          "checks": [
+            "web[fixed-ui]/app-loads-with-the-link",
+            "web[fixed-ui]/note-created-and-line-typed",
+            "web[fixed-ui]/line-survives-reload",
+            "web[fixed-ui]/line-readable-over-mcp"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "app, two agent clients and the ride client share one engine and nothing unusable is left",
+      "laptop": [
+        "home/live-record-never-removed",
+        "home/engine-plus-two-clients-one-engine",
+        "home/both-clients-list-same-graphs",
+        "home/second-client-shares-engine",
+        "home/no-extra-process-after-clients-exit",
+        "home/after-clients-exit-nothing-unusable-left",
+        "home/client-sigkill-leaves-nothing-unusable",
+        "cli/second-up-attaches-same-pid",
+        "cli/mcp-over-stdio-lists-same-graph",
+        "cli/up-then-bare-serve-same-home",
+        "ride/no-flag-ride-reaches-engine-on-non-default-port",
+        "ride/no-flag-ride-reaches-engine-in-app-data-home"
+      ],
+      "cf-local": [],
+      "cf-real": [],
+      "notCovered": [
+        "the desktop app is not exercised; a bare `gardend serve` stands in (cli/up-then-bare-serve-same-home) and the web UI is a note (browser journey), not counted",
+        "the ride client is probed with one read-only verb (`vehicle sessions --json`), not a chat"
+      ],
+      "notes": [
+        {
+          "label": "browser journey (released 0.1.4 UI: passes or fails with machine load)",
+          "checks": [
+            "web/app-loads-with-the-link",
+            "web/note-created-and-line-typed",
+            "web/line-survives-reload",
+            "web/line-readable-over-mcp"
+          ]
+        },
+        {
+          "label": "browser journey, fixed UI (--ui-dir, served by the engine under test)",
+          "checks": [
+            "web[fixed-ui]/app-loads-with-the-link",
+            "web[fixed-ui]/note-created-and-line-typed",
+            "web[fixed-ui]/line-survives-reload",
+            "web[fixed-ui]/line-readable-over-mcp"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "an agent gets its own viewer token, reads and cannot write",
+      "laptop": [
+        "door/viewer-reads-document",
+        "door/viewer-write-refused",
+        "door/client-set-identity-headers-change-nothing",
+        "door/revoked-token-fails-next-request",
+        "cli/token-new-viewer",
+        "cli/token-revoke-takes-effect",
+        "tokens/limited-token-rest-on-another-graph-403",
+        "tokens/limited-token-mcp-on-another-graph-32004",
+        "tokens/limited-token-lists-only-its-graphs",
+        "tokens/limited-token-me-capabilities-names-its-graphs",
+        "tokens/limited-token-service-path-of-another-graph-403",
+        "tokens/limited-token-workspace-room-of-another-graph-refused",
+        "tokens/limited-token-bare-mcp-tools-leak-nothing",
+        "tokens/expired-token-401",
+        "tokens/api-keys-mint-returns-the-secret-once",
+        "tokens/api-keys-list-never-shows-a-secret",
+        "tokens/api-keys-revoke-then-401",
+        "tokens/api-keys-delete-unknown-404",
+        "tokens/api-keys-member-token-403"
+      ],
+      "cf-local": [
+        "door/viewer-reads-document",
+        "door/viewer-write-refused",
+        "door/client-set-identity-headers-change-nothing",
+        "door/revoked-token-fails-next-request",
+        "tokens/limited-token-rest-on-another-graph-403",
+        "tokens/limited-token-mcp-on-another-graph-32004",
+        "tokens/limited-token-lists-only-its-graphs",
+        "tokens/limited-token-me-capabilities-names-its-graphs",
+        "tokens/limited-token-service-path-of-another-graph-403",
+        "tokens/limited-token-workspace-room-of-another-graph-refused",
+        "tokens/limited-token-bare-mcp-tools-leak-nothing",
+        "tokens/expired-token-401",
+        "tokens/api-keys-mint-returns-the-secret-once",
+        "tokens/api-keys-list-never-shows-a-secret",
+        "tokens/api-keys-revoke-then-401",
+        "tokens/api-keys-delete-unknown-404",
+        "tokens/api-keys-member-token-403"
+      ],
+      "cf-real": [
+        "door/viewer-reads-document",
+        "door/viewer-write-refused",
+        "door/client-set-identity-headers-change-nothing",
+        "door/revoked-token-fails-next-request",
+        "tokens/limited-token-rest-on-another-graph-403",
+        "tokens/limited-token-mcp-on-another-graph-32004",
+        "tokens/limited-token-lists-only-its-graphs",
+        "tokens/limited-token-me-capabilities-names-its-graphs",
+        "tokens/limited-token-service-path-of-another-graph-403",
+        "tokens/limited-token-workspace-room-of-another-graph-refused",
+        "tokens/limited-token-bare-mcp-tools-leak-nothing",
+        "tokens/expired-token-401",
+        "tokens/api-keys-mint-returns-the-secret-once",
+        "tokens/api-keys-list-never-shows-a-secret",
+        "tokens/api-keys-revoke-then-401",
+        "tokens/api-keys-delete-unknown-404",
+        "tokens/api-keys-member-token-403"
+      ],
+      "notCovered": [
+        "the flow an agent itself uses to get a token (the harness or `sophia token new` mints it)"
+      ]
+    },
+    {
+      "id": 4,
+      "title": "one unmodified client works against either door",
+      "laptop": [
+        "door/unmodified-client-through-door",
+        "home/no-flags-client-sees-engine-graph",
+        "cli/connect-claude-writes-a-working-mcp-json",
+        "door/cli-door-add-with-url",
+        "door/cli-door-login-from-stdin-stores-0600",
+        "door/cli-door-login-refuses-a-token-argument",
+        "door/cli-door-graph-ls-via-control-plane",
+        "door/cli-door-call-graph-writes-then-reads",
+        "door/cli-door-call-naming-another-graph-exits-4",
+        "door/cli-door-viewer-reads",
+        "door/cli-door-viewer-write-exits-4",
+        "door/cli-door-graph-new-with-graphs-write-creates",
+        "door/cli-door-graph-new-with-a-member-token-exits-4",
+        "door/cli-door-closed-pipe-exits-0",
+        "door/cli-door-logout-then-graph-ls-fails-plainly",
+        "ride/ride-through-the-door-address"
+      ],
+      "cf-local": [
+        "door/unmodified-client-through-door",
+        "door/cli-door-add-with-url",
+        "door/cli-door-login-from-stdin-stores-0600",
+        "door/cli-door-login-refuses-a-token-argument",
+        "door/cli-door-graph-ls-via-control-plane",
+        "door/cli-door-call-graph-writes-then-reads",
+        "door/cli-door-call-naming-another-graph-exits-4",
+        "door/cli-door-viewer-reads",
+        "door/cli-door-viewer-write-exits-4",
+        "door/cli-door-graph-new-with-graphs-write-creates",
+        "door/cli-door-graph-new-with-a-member-token-exits-4",
+        "door/cli-door-closed-pipe-exits-0",
+        "door/cli-door-logout-then-graph-ls-fails-plainly"
+      ],
+      "cf-real": [
+        "door/unmodified-client-through-door",
+        "door/cli-door-add-with-url",
+        "door/cli-door-login-from-stdin-stores-0600",
+        "door/cli-door-login-refuses-a-token-argument",
+        "door/cli-door-graph-ls-via-control-plane",
+        "door/cli-door-call-graph-writes-then-reads",
+        "door/cli-door-call-naming-another-graph-exits-4",
+        "door/cli-door-viewer-reads",
+        "door/cli-door-viewer-write-exits-4",
+        "door/cli-door-graph-new-with-graphs-write-creates",
+        "door/cli-door-graph-new-with-a-member-token-exits-4",
+        "door/cli-door-closed-pipe-exits-0",
+        "door/cli-door-logout-then-graph-ls-fails-plainly"
+      ],
+      "notCovered": [
+        "the hosted door (cf-local, cf-real): green on the laptop is one door of the two; the same checks are mapped there but cannot run here",
+        "the CLI against a door without the door grammar (an older engine, or the adapter fixture, which has no /me/capabilities): its fallback is not held to a contract",
+        "`sophia door use`, `door ls`, `door rm`, SOPHIA_DOOR, and keychain storage (this machine stores the token in a file)",
+        "a person's sign-in flow: the editor and viewer tokens are minted by the harness",
+        "a real chat through the door: the engine under test has no ride service, so the ride check compares the answers of the two addresses (a session list or a 503), not a conversation"
+      ]
+    },
+    {
+      "id": 5,
+      "title": "kill -9 during an edit loses nothing confirmed",
+      "laptop": [
+        "home/confirmed-edit-survives-kill9",
+        "engine/kill9-leaves-record",
+        "integrity/create-keeps-the-asked-identity-under-reads",
+        "integrity/acknowledged-create-blob-carries-the-identity",
+        "integrity/resent-acknowledged-create-keeps-content",
+        "integrity/resent-stuck-create-keeps-content",
+        "integrity/resent-applied-recreate-keeps-content",
+        "integrity/resent-stuck-recreate-keeps-content",
+        "integrity/a-pull-does-not-wipe-a-note-with-a-stuck-create",
+        "integrity/repair-adopts-the-client-identity",
+        "integrity/repair-does-not-adopt-a-named-identity",
+        "integrity/a-refused-repair-names-its-error-and-is-not-re-run",
+        "integrity/repair-keeps-history-of-a-wiped-note",
+        "integrity/repair-adopts-after-the-editor-leaves-and-fences-it",
+        "integrity/repair-waits-while-an-editor-is-connected",
+        "integrity/offline-pull-admits-what-the-bundle-carries",
+        "integrity/creates-stay-small-as-the-graph-grows",
+        "recovery/doctor-wiped-lists-the-note-with-the-restore-command",
+        "recovery/doc-history-marks-the-wipe",
+        "recovery/doc-read-at-prints-exactly-the-lost-text",
+        "recovery/doc-restore-without-yes-previews-and-changes-nothing",
+        "recovery/doc-restore-yes-brings-the-text-back",
+        "recovery/doctor-wiped-is-clean-after-the-restores",
+        "recovery/a-note-emptied-on-purpose-is-not-flagged",
+        "recovery/doctor-ledger-names-the-adopted-identity",
+        "recovery/a-repaired-note-is-still-flagged-by-the-default-signal",
+        "recovery/restoring-an-empty-snapshot-is-refused",
+        "recovery/doc-restore-preview-names-its-revision-and-the-confirming-command",
+        "recovery/restore-refuses-after-a-concurrent-edit-since-the-preview",
+        "recovery/restore-yes-alone-on-a-note-with-content-exits-1",
+        "recovery/restore-then-pull-holds-on-the-newest-engine",
+        "recovery/order-rule-on-0-1-4-a-restore-does-not-survive-a-pull",
+        "integrity/a-create-survives-a-crash-before-its-identity-is-published",
+        "engine/delete-blocks-refuses-stale-expected-revision",
+        "engine/snapshot-restore-equals-the-snapshot",
+        "recovery/doctor-ledger-places-the-wipe-before-the-repair",
+        "recovery/doc-restore-is-one-xml-write-with-the-snapshot-blocks",
+        "recovery/restore-yes-alone-on-an-empty-note-restores",
+        "recovery/a-repaired-note-emptied-after-its-restore-is-not-flagged",
+        "recovery/doc-read-at-format-xml-exits-3-on-0-1-4"
+      ],
+      "cf-local": [],
+      "cf-real": [],
+      "notCovered": [
+        "a kill during a stream of edits (the kill -9 row lands right after one confirmed write)",
+        "the browser's own offline queue: the integrity rows push creates over MCP as the app does, not through the app",
+        "a stuck create made by racing a fixed engine: the stuck-create row needs --old-engine to build the damage, and skips without it (CI's built-engine job has none)",
+        "updates and moves under a foreign identity: only creates, recreates and their re-sends are checked",
+        "what recovery cannot bring back: live edits made after the last snapshot, and block ids and formatting (a restore writes the snapshot back as markdown, until the engine offers an exact restore)"
+      ]
+    },
+    {
+      "id": 6,
+      "title": "a sleeping graph costs storage only; five requests wake one engine",
+      "laptop": [],
+      "cf-local": [
+        "door/cell-sleeps-when-idle",
+        "door/cell-wakes-on-next-request",
+        "door/stale-incarnation-fenced-after-wake"
+      ],
+      "cf-real": [
+        "door/cell-sleeps-when-idle",
+        "door/cell-wakes-on-next-request",
+        "door/stale-incarnation-fenced-after-wake"
+      ],
+      "notCovered": [
+        "everything: declared hosted skips only; the five-concurrent-requests wake is not written"
+      ]
+    },
+    {
+      "id": 7,
+      "title": "backup, restore, move with one writer",
+      "laptop": [
+        "travel/backup-while-running-uses-the-engine-copy",
+        "travel/backup-leaves-no-temporary-copy",
+        "travel/backup-after-down-matches-its-printed-sha256",
+        "travel/backup-archive-holds-no-lock-or-log-files",
+        "travel/backup-through-a-door-exits-3",
+        "travel/restore-through-a-door-exits-3",
+        "travel/restore-into-another-home",
+        "travel/restore-a-second-time-exits-1",
+        "travel/restore-of-an-archive-with-one-changed-byte-exits-1-and-places-nothing",
+        "travel/restore-of-a-newer-storage-format-exits-1-and-places-nothing",
+        "travel/backup-keeps-documents-folder-and-place",
+        "travel/backup-keeps-document-history",
+        "travel/backup-keeps-the-restore-point",
+        "travel/backup-keeps-the-artifact",
+        "travel/backup-keeps-created-at-and-block-ids",
+        "travel/backup-carries-no-source-path",
+        "ops/moved-home-reads-and-writes",
+        "ops/old-folder-paths-heal-on-save",
+        "ops/backup-is-owner-only",
+        "ops/backup-refuses-existing-dir",
+        "ops/backup-while-running-is-consistent",
+        "ops/backup-copy-restores-whole",
+        "ops/backup-of-old-folder-carries-no-source-path",
+        "ops/duplicate-carries-restore-points",
+        "ops/duplicate-preserve-created-at",
+        "ops/restore-as-restores-to-carried-point",
+        "ops/folder-dup-refusals-by-reason",
+        "ops/folder-dup-carries-docs-and-restore-points",
+        "ops/folder-dup-source-unchanged",
+        "ops/folder-dup-carries-published-operations",
+        "ops/duplicate-carries-published-operations",
+        "travel/backup-while-running-is-one-point-in-time",
+        "travel/backup-while-running-restores-every-note-it-holds",
+        "travel/backup-while-running-keeps-the-restore-point",
+        "travel/backup-while-running-a-write-lands-after-restore",
+        "travel/restore-as-beside-the-live-graph-reads-the-older-copy",
+        "travel/restore-as-beside-leaves-the-live-graph-files-unchanged",
+        "travel/restore-as-from-folder-leaves-no-temporary-folder",
+        "travel/restore-as-with-the-engine-running-leaves-it-running",
+        "travel/restore-as-onto-a-taken-new-id-refuses",
+        "travel/restore-as-keeps-every-note",
+        "travel/restore-as-keeps-createdAt",
+        "travel/restore-as-keeps-the-restore-point-and-restoring-to-it-works",
+        "travel/restore-as-carries-published-operations",
+        "travel/restore-as-leaves-no-original-and-no-engine-running",
+        "travel/restore-as-from-folder-a-refused-copy-leaves-nothing",
+        "travel/restore-as-without-an-engine-places-nothing"
+      ],
+      "cf-local": [],
+      "cf-real": [],
+      "notCovered": [
+        "which is which: graph backup and graph restore are the local way a graph travels whole (the counted rows); graph export and graph import are the v0 that works through a door and loses things (the note)",
+        "restore --as now works beside the live graph the archive came from, on an engine with duplicate_graph_from_folder (gardend >= 5126bf8; the travel restore-as-beside-* rows and ops folder-dup-*); an older engine still needs the archive's own id free, and its rows (restore-as-on-an-engine-without-from-folder-needs-the-id-free, restore-as-says-what-is-left-when-a-step-fails) are not counted here",
+        "published Operations are carried by a restore under a new id on engines from b6e11a4 (travel/restore-as-carries-published-operations, ops folder-dup- and duplicate-carries-published-operations); older engines leave the copy's projection:api empty",
+        "move with one writer: nothing checks that the source stops accepting writes once the graph has moved",
+        "the fence: an old incarnation refused after the move",
+        "any hosted target (cf-local, cf-real) as source or destination",
+        "backup on a schedule"
+      ],
+      "notes": [
+        {
+          "label": "graph export|import (v0: works through a door, loses folders, history, restore points, artifacts and createdAt; the five travel-lossy rows stay labelled)",
+          "checks": [
+            "travel/engine-export-job-returns-the-graph",
+            "travel/engine-export-leaves-source-unchanged",
+            "travel/cli-export-file-matches-printed-sha256",
+            "travel/cli-export-leaves-source-unchanged",
+            "travel/cli-interrupted-export-leaves-no-partial-file",
+            "travel/cli-import-into-another-home-reproduces-the-graph",
+            "travel/cli-import-onto-existing-graph-refused",
+            "travel/travel-folder-and-place-survive",
+            "travel/travel-document-history-survives",
+            "travel/travel-restore-point-survives",
+            "travel/travel-artifact-survives",
+            "travel/travel-created-at-survives",
+            "travel/travel-block-ids-and-formatting-survive",
+            "travel/travel-export-carries-no-absolute-path",
+            "travel/engine-archive-import-ends-succeeded"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "a graph on your own machine answers at the hosted address",
+      "laptop": [
+        "door/catalogue-lists-graphs",
+        "door/activate-answers-ready",
+        "door/mcp-initialize-under-prefix",
+        "door/mcp-tools-list-under-prefix",
+        "door/owner-writes-without-graph-argument",
+        "door/owner-reads-back-without-graph-argument",
+        "door/rest-read-under-prefix",
+        "door/workspace-socket-without-incarnation-428",
+        "door/workspace-socket-wrong-incarnation-409",
+        "door/workspace-socket-syncs",
+        "door/me-capabilities-answers",
+        "door/another-graph-under-prefix-refused",
+        "door/wrong-owner-gives-404",
+        "ride/ride-through-the-door-address",
+        "door/prefixed-rest-naming-another-graph-is-404",
+        "door/door-service-path-same-status-as-bare",
+        "door/door-service-path-naming-another-graph-403",
+        "door/door-service-path-without-a-graph-403",
+        "door/door-service-event-stream-arrives-unbuffered",
+        "door/door-service-long-poll-waits",
+        "tokens/control-plane-offers-list-create-info",
+        "tokens/control-create-graph-answers-its-address",
+        "tokens/control-create-graph-member-32003",
+        "tokens/bound-upload-tool-refused-and-names-the-route",
+        "tokens/bound-upload-multipart-queues-a-job",
+        "tokens/record-instance-id-changes-on-restart"
+      ],
+      "cf-local": [
+        "door/catalogue-lists-graphs",
+        "door/activate-answers-ready",
+        "door/mcp-initialize-under-prefix",
+        "door/mcp-tools-list-under-prefix",
+        "door/owner-writes-without-graph-argument",
+        "door/owner-reads-back-without-graph-argument",
+        "door/rest-read-under-prefix",
+        "door/workspace-socket-without-incarnation-428",
+        "door/workspace-socket-wrong-incarnation-409",
+        "door/workspace-socket-syncs",
+        "door/me-capabilities-answers",
+        "door/another-graph-under-prefix-refused",
+        "door/wrong-owner-gives-404",
+        "door/prefixed-rest-naming-another-graph-is-404",
+        "door/door-service-path-same-status-as-bare",
+        "door/door-service-path-naming-another-graph-403",
+        "door/door-service-path-without-a-graph-403",
+        "door/door-service-event-stream-arrives-unbuffered",
+        "door/door-service-long-poll-waits",
+        "tokens/control-plane-offers-list-create-info",
+        "tokens/control-create-graph-answers-its-address",
+        "tokens/control-create-graph-member-32003",
+        "tokens/bound-upload-tool-refused-and-names-the-route",
+        "tokens/bound-upload-multipart-queues-a-job",
+        "tokens/record-instance-id-changes-on-restart"
+      ],
+      "cf-real": [
+        "door/catalogue-lists-graphs",
+        "door/activate-answers-ready",
+        "door/mcp-initialize-under-prefix",
+        "door/mcp-tools-list-under-prefix",
+        "door/owner-writes-without-graph-argument",
+        "door/owner-reads-back-without-graph-argument",
+        "door/rest-read-under-prefix",
+        "door/workspace-socket-without-incarnation-428",
+        "door/workspace-socket-wrong-incarnation-409",
+        "door/workspace-socket-syncs",
+        "door/me-capabilities-answers",
+        "door/another-graph-under-prefix-refused",
+        "door/wrong-owner-gives-404",
+        "door/prefixed-rest-naming-another-graph-is-404",
+        "door/door-service-path-same-status-as-bare",
+        "door/door-service-path-naming-another-graph-403",
+        "door/door-service-path-without-a-graph-403",
+        "door/door-service-event-stream-arrives-unbuffered",
+        "door/door-service-long-poll-waits",
+        "tokens/control-plane-offers-list-create-info",
+        "tokens/control-create-graph-answers-its-address",
+        "tokens/control-create-graph-member-32003",
+        "tokens/bound-upload-tool-refused-and-names-the-route",
+        "tokens/bound-upload-multipart-queues-a-job",
+        "tokens/record-instance-id-changes-on-restart"
+      ],
+      "notCovered": [
+        "reaching it from another machine (that is demonstration 14)",
+        "a real chat through the door: the engine under test has no ride service, so the ride check compares the answers of the two addresses (a session list or a 503), not a conversation",
+        "the local-service rows use a stand-in service (door/fixtures/services/echo); a real service's own protocol under the door is the ride row"
+      ]
+    },
+    {
+      "id": 9,
+      "title": "add and remove a part leaves no files",
+      "laptop": [],
+      "cf-local": [],
+      "cf-real": []
+    },
+    {
+      "id": 10,
+      "title": "one ride suite on both chat hosts",
+      "laptop": [
+        "ride-host/*",
+        "ride-host[sqlite]/*",
+        "ride-durability[sqlite]/*"
+      ],
+      "cf-local": [
+        "ride-host[worker]/*",
+        "ride-durability[worker]/*"
+      ],
+      "cf-real": [],
+      "notCovered": [
+        "the real hosted conversation host is not exercised: the rows run the vehicle repo's ride-host suite against its reference host (memory, SQLite) and its Durable Object host under the local Workers runtime, not the engine's own chat service nor the deployed one",
+        "a model call: the suite sends no text turns",
+        "cf-real: the Durable Object host deployed on Cloudflare"
+      ]
+    },
+    {
+      "id": 11,
+      "title": "a person signs in by emailed link and edits with another",
+      "laptop": [],
+      "cf-local": [],
+      "cf-real": []
+    },
+    {
+      "id": 12,
+      "title": "every hosted graph and account reachable after the move",
+      "laptop": [],
+      "cf-local": [],
+      "cf-real": []
+    },
+    {
+      "id": 13,
+      "title": "a week's bill within 30% of the model",
+      "laptop": [],
+      "cf-local": [],
+      "cf-real": []
+    },
+    {
+      "id": 14,
+      "title": "expose and publish",
+      "laptop": [],
+      "cf-local": [],
+      "cf-real": []
+    },
+    {
+      "id": 15,
+      "title": "a chat request becomes a shipped change",
+      "laptop": [],
+      "cf-local": [],
+      "cf-real": []
+    }
+  ]
+}

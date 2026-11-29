@@ -1,0 +1,219 @@
+name: conformance
+
+# Black-box conformance: run the scoreboard (conformance/prove.mjs) against
+# two engines, so both truths stay visible.
+#
+# 1. "built engine, only open reds allowed": the engine the crew is building,
+#    sophia-labs/gardend at GARDEND_COMMIT, compiled here with the command its
+#    own src-tauri/build-gardend-headless.sh runs. Only red on a label that is
+#    `open` in conformance/known.json passes; red on a label marked fixed is a
+#    regression and fails the job, as does any harness error or unlabelled red.
+# 2. "released engine, known reds allowed": the newest prebuilt engine on the
+#    gardend `main-latest` prerelease (it predates the door), where every
+#    labelled red passes. It shows what a person with that engine gets. The
+#    commands suite is left out here: its proofs are judged on the built engine.
+#
+# The JSON lines of each run are kept as artifacts either way.
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  # The engine under construction (public; branch claude/trusting-shannon-wh8vif).
+  GARDEND_REPO: sophia-labs/gardend
+  GARDEND_COMMIT: c0473470e67c052402134223264e725064fa358f
+  # The released engine for job 2: one commit of the `main-latest` prerelease.
+  # Assets there are gardend-<sha>-<target>, each with a .sha256 beside it.
+  GARDEND_SHA: c2f6e697419bdaafa6faed3338304b8d7cf40e57
+  GARDEND_TARGET: x86_64-unknown-linux-gnu
+  GARDEND_RELEASE: https://github.com/sophia-labs/gardend/releases/download/main-latest
+
+jobs:
+  build-engine:
+    name: build engine (gardend at the pinned commit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      # A second run of the same commit restores the finished binary and
+      # skips everything below it.
+      - name: Restore the built engine
+        id: engine-cache
+        uses: actions/cache@v4
+        with:
+          path: engine-bin/gardend
+          key: gardend-bin-${{ runner.os }}-${{ env.GARDEND_COMMIT }}
+
+      - name: Checkout the engine
+        if: steps.engine-cache.outputs.cache-hit != 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.GARDEND_REPO }}
+          ref: ${{ env.GARDEND_COMMIT }}
+          path: gardend
+
+      # The packages gardend's own gardend-binaries.yml installs on Linux.
+      - name: Native build dependencies
+        if: steps.engine-cache.outputs.cache-hit != 'true'
+        run: sudo apt-get update && sudo apt-get install -y clang libclang-dev cmake pkg-config libssl-dev
+
+      - name: Install stable Rust
+        if: steps.engine-cache.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@stable
+
+      # Keyed on the commit and the lockfile; a new commit restores the
+      # newest build for the same lockfile, then any earlier one.
+      - name: Cargo cache for the engine
+        if: steps.engine-cache.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            gardend/src-tauri/target
+          key: gardend-target-${{ runner.os }}-${{ env.GARDEND_COMMIT }}-${{ hashFiles('gardend/src-tauri/Cargo.lock') }}
+          restore-keys: |
+            gardend-target-${{ runner.os }}-${{ env.GARDEND_COMMIT }}-
+            gardend-target-${{ runner.os }}-
+
+      # The command src-tauri/build-gardend-headless.sh runs (release build of
+      # the headless example), with --locked as gardend-binaries.yml adds.
+      - name: Build the headless engine
+        if: steps.engine-cache.outputs.cache-hit != 'true'
+        working-directory: gardend/src-tauri
+        run: cargo build --release --locked --no-default-features --features headless --example gardend
+
+      - name: Keep the binary
+        if: steps.engine-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p engine-bin
+          cp gardend/src-tauri/target/release/examples/gardend engine-bin/gardend
+
+      - name: Hand the binary to the prove job
+        uses: actions/upload-artifact@v4
+        with:
+          name: gardend-built
+          path: engine-bin/gardend
+          if-no-files-found: error
+          retention-days: 3
+
+  prove-built:
+    name: built engine, only open reds allowed
+    needs: build-engine
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install pinned stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cargo cache for the client
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-conformance-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-conformance-cargo-
+
+      - name: Install Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build sophia-mcp and sophia
+        run: cargo build --locked
+
+      - name: Fetch the built engine
+        uses: actions/download-artifact@v4
+        with:
+          name: gardend-built
+          path: ${{ runner.temp }}/engine
+
+      - name: Run the scoreboard
+        run: |
+          chmod +x "$RUNNER_TEMP/engine/gardend"
+          "$RUNNER_TEMP/engine/gardend" --version
+          node conformance/prove.mjs \
+            --engine "$RUNNER_TEMP/engine/gardend" \
+            --mcp target/debug/sophia-mcp \
+            --sophia target/debug/sophia \
+            --json "$RUNNER_TEMP/conformance-built.jsonl" \
+            --verbose \
+            --allow-open-red
+
+      - name: Upload the JSON lines
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: conformance-built-jsonl
+          path: ${{ runner.temp }}/conformance-built.jsonl
+          if-no-files-found: warn
+
+  prove-released:
+    name: released engine, known reds allowed
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install pinned stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cargo cache for the client
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-conformance-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-conformance-cargo-
+
+      - name: Install Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build sophia-mcp and sophia
+        run: cargo build --locked
+
+      - name: Fetch and verify the released engine
+        run: |
+          set -euo pipefail
+          name="gardend-${GARDEND_SHA}-${GARDEND_TARGET}"
+          mkdir -p "$RUNNER_TEMP/engine"
+          cd "$RUNNER_TEMP/engine"
+          curl -fsSL --retry 3 -o "$name" "$GARDEND_RELEASE/$name"
+          curl -fsSL --retry 3 -o "$name.sha256" "$GARDEND_RELEASE/$name.sha256"
+          sha256sum -c "$name.sha256"
+          chmod +x "$name"
+          echo "GARDEND_BIN=$RUNNER_TEMP/engine/$name" >> "$GITHUB_ENV"
+
+      - name: Run the scoreboard
+        run: |
+          node conformance/prove.mjs \
+            --engine "$GARDEND_BIN" \
+            --mcp target/debug/sophia-mcp \
+            --sophia target/debug/sophia \
+            --json "$RUNNER_TEMP/conformance-released.jsonl" \
+            --only home,engine,door,cli,ride,web,fresh,travel,verbs \
+            --verbose \
+            --allow-known-red
+
+      - name: Upload the JSON lines
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: conformance-released-jsonl
+          path: ${{ runner.temp }}/conformance-released.jsonl
+          if-no-files-found: warn

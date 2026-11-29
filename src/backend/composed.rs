@@ -212,4 +212,8 @@ impl Backend for ComposedBackend {
         }
         self.primary.call_tool(params).await
     }
+
+    async fn shutdown(&self) {
+        self.primary.shutdown().await
+    }
 }

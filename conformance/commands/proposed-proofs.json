@@ -1,0 +1,252 @@
+{
+  "about": "The proof ids this harness would give each `sophia` verb (sophia.commands/1 `proofs`). door/<check> means the native door. `graph export` and `graph import` are for the verbs HOME is building. A verb with an empty list has no check yet; a proof id is only valid if it exists and passes in the same run, so `commands/...` ids are circular for the `commands` verb and may be dropped. A proof id is valid only if it exists and passes in the same run; the commands suite runs last and cannot prove itself.",
+  "proofs": {
+    "mcp": [
+      "cli/mcp-over-stdio-lists-same-graph",
+      "verbs/sophia-mcp-verb-answers-as-sophia-mcp-does",
+      "home/both-clients-list-same-graphs",
+      "door/unmodified-client-through-door"
+    ],
+    "home": [
+      "home/resolver-client-empty-home-is-default",
+      "home/resolver-cases-cover-every-client-rule"
+    ],
+    "up": [
+      "cli/up-starts-one-engine",
+      "cli/second-up-attaches-same-pid",
+      "cli/up-withholds-key-when-not-a-terminal",
+      "fresh/up-starts-the-engine"
+    ],
+    "down": [
+      "cli/down-stops-engine",
+      "fresh/down-stops-the-engine"
+    ],
+    "status": [
+      "cli/status-shows-engine",
+      "cli/status-after-down-shows-no-engine"
+    ],
+    "call": [
+      "cli/call-create-graph-then-list",
+      "fresh/first-graph-created",
+      "door/cli-door-call-graph-writes-then-reads",
+      "door/cli-door-call-naming-another-graph-exits-4",
+      "door/cli-door-viewer-reads",
+      "door/cli-door-viewer-write-exits-4",
+      "door/cli-door-closed-pipe-exits-0"
+    ],
+    "doctor": [
+      "cli/doctor-on-clean-home",
+      "fresh/doctor-on-the-fresh-machine",
+      "verbs/doctor-json-reports-vehicle",
+      "recovery/doctor-wiped-lists-the-note-with-the-restore-command",
+      "recovery/doctor-wiped-is-clean-after-the-restores"
+    ],
+    "token new": [
+      "cli/token-new-viewer"
+    ],
+    "token ls": [
+      "cli/token-ls-lists-without-secrets"
+    ],
+    "token revoke": [
+      "cli/token-revoke-takes-effect"
+    ],
+    "connect": [
+      "cli/connect-claude-writes-a-working-mcp-json",
+      "fresh/connect-claude-entry-answers"
+    ],
+    "open": [
+      "verbs/open-prints-the-link-and-launches-nothing-when-not-a-terminal",
+      "verbs/open-show-key-prints-the-key-and-still-launches-nothing"
+    ],
+    "logs": [
+      "verbs/logs-tail-without-the-key"
+    ],
+    "uninstall": [
+      "fresh/uninstall-leaves-only-the-home"
+    ],
+    "door add": [
+      "door/cli-door-add-with-url"
+    ],
+    "door ls": [
+      "verbs/door-ls-lists-local-as-default",
+      "verbs/door-ls-shows-url-and-token-state-never-the-token"
+    ],
+    "door use": [
+      "verbs/door-use-moves-the-default-marker",
+      "verbs/door-use-unknown-name-exits-1-and-changes-nothing"
+    ],
+    "door rm": [
+      "verbs/door-rm-forgets-the-door-and-its-token"
+    ],
+    "login": [
+      "door/cli-door-login-from-stdin-stores-0600",
+      "door/cli-door-login-refuses-a-token-argument"
+    ],
+    "logout": [
+      "door/cli-door-logout-then-graph-ls-fails-plainly"
+    ],
+    "graph ls": [
+      "door/cli-door-graph-ls-via-control-plane"
+    ],
+    "graph info": [
+      "verbs/graph-info-local-and-through-the-door"
+    ],
+    "graph new": [
+      "door/cli-door-graph-new-with-graphs-write-creates",
+      "door/cli-door-graph-new-with-a-member-token-exits-4",
+      "verbs/graph-info-local-and-through-the-door"
+    ],
+    "mcp home": [
+      "verbs/mcp-home-agrees-with-home"
+    ],
+    "commands": [
+      "verbs/commands-text-names-every-manifest-verb"
+    ],
+    "skill": [
+      "verbs/skill-writes-skill-md-naming-every-verb"
+    ],
+    "mcp update": [
+      "update/mcp-update-check-reports-the-newer-version",
+      "update/mcp-update-installs-the-verified-release",
+      "update/mcp-update-refuses-a-tampered-archive"
+    ],
+    "graph export": [
+      "travel/cli-export-file-matches-printed-sha256",
+      "travel/cli-export-leaves-source-unchanged",
+      "travel/cli-interrupted-export-leaves-no-partial-file"
+    ],
+    "graph import": [
+      "travel/cli-import-into-another-home-reproduces-the-graph",
+      "travel/cli-import-onto-existing-graph-refused",
+      "travel/travel-block-ids-and-formatting-survive"
+    ],
+    "graph use": [
+      "daily/local-graph-use-sets-the-default",
+      "daily/door-graph-use-sets-the-default",
+      "daily/local-graph-flag-and-env-override-the-default",
+      "daily/door-graph-use-of-an-unlisted-graph-exits-1-stores-nothing",
+      "daily/no-graph-chosen-exits-2-and-lists-graphs"
+    ],
+    "doc ls": [
+      "daily/doc-ls-lists-every-document-across-pages",
+      "daily/doc-ls-folder-lists-only-that-folder",
+      "daily/doc-ls-viewer-can-list"
+    ],
+    "doc read": [
+      "daily/doc-read-prints-the-whole-paged-document-and-nothing-else",
+      "daily/doc-read-closed-pipe-exits-0",
+      "daily/doc-read-missing-id-exits-1",
+      "daily/doc-read-viewer-gets-the-same"
+    ],
+    "doc write": [
+      "daily/doc-write-says-created-then-replaced",
+      "daily/doc-read-pipe-doc-write-is-byte-identical",
+      "daily/doc-write-refuses-nul-bytes",
+      "daily/doc-write-refuses-invalid-utf8",
+      "daily/doc-write-refuses-more-than-8-mib",
+      "daily/doc-write-viewer-exits-4-writes-nothing",
+      "daily/doc-write-xml-naming-an-id-twice-warns"
+    ],
+    "doc append": [
+      "daily/doc-append-lands-last",
+      "daily/doc-append-missing-id-exits-1-pointing-to-doc-write",
+      "daily/doc-append-viewer-exits-4",
+      "daily/adversarial-two-appends-racing",
+      "daily/doc-append-xml-with-a-present-id-inserts-nothing"
+    ],
+    "doc rm": [
+      "daily/doc-rm-needs-yes-then-deletes",
+      "daily/doc-rm-viewer-exits-4"
+    ],
+    "find": [
+      "daily/find-lexical-finds-the-words",
+      "daily/find-semantic-says-whether-the-index-answered",
+      "daily/find-viewer-can-search"
+    ],
+    "query": [
+      "daily/query-json-is-the-engines-sparql-result",
+      "daily/query-zero-rows-without-graph-hints-on-stderr-only"
+    ],
+    "doc history": [
+      "recovery/doc-history-marks-the-wipe",
+      "recovery/doc-read-at-prints-exactly-the-lost-text"
+    ],
+    "doc restore": [
+      "recovery/doc-restore-without-yes-previews-and-changes-nothing",
+      "recovery/doc-restore-yes-brings-the-text-back",
+      "recovery/restoring-an-empty-snapshot-is-refused",
+      "recovery/restore-then-pull-holds-on-the-newest-engine",
+      "recovery/doc-restore-preview-names-its-revision-and-the-confirming-command",
+      "recovery/restore-refuses-after-a-concurrent-edit-since-the-preview",
+      "recovery/restore-yes-alone-on-a-note-with-content-exits-1",
+      "recovery/doc-restore-is-one-xml-write-with-the-snapshot-blocks"
+    ],
+    "chat": [
+      "verbs/chat-without-vehicle-exits-3-with-one-line",
+      "verbs/chat-dispatches-to-vehicle-bound-to-door-and-graph",
+      "verbs/chat-on-the-owner-key-door-passes-the-home-not-the-key"
+    ],
+    "ride": [
+      "verbs/ride-without-vehicle-exits-3-with-one-line",
+      "verbs/ride-dispatches-to-vehicle-ride-bound-to-door-and-graph"
+    ],
+    "graph backup": [
+      "travel/backup-while-running-uses-the-engine-copy",
+      "travel/backup-leaves-no-temporary-copy",
+      "travel/backup-after-down-matches-its-printed-sha256",
+      "travel/backup-archive-holds-no-lock-or-log-files",
+      "travel/backup-through-a-door-exits-3"
+    ],
+    "graph restore": [
+      "travel/restore-into-another-home",
+      "travel/restore-a-second-time-exits-1",
+      "travel/restore-through-a-door-exits-3",
+      "travel/restore-of-an-archive-with-one-changed-byte-exits-1-and-places-nothing",
+      "travel/restore-of-a-newer-storage-format-exits-1-and-places-nothing",
+      "travel/backup-keeps-documents-folder-and-place",
+      "travel/backup-keeps-document-history",
+      "travel/backup-keeps-the-restore-point",
+      "travel/backup-keeps-the-artifact",
+      "travel/backup-keeps-created-at-and-block-ids",
+      "travel/restore-as-beside-the-live-graph-reads-the-older-copy",
+      "travel/restore-as-beside-leaves-the-live-graph-files-unchanged",
+      "travel/restore-as-from-folder-leaves-no-temporary-folder",
+      "travel/restore-as-with-the-engine-running-leaves-it-running",
+      "travel/restore-as-onto-a-taken-new-id-refuses",
+      "travel/restore-as-keeps-every-note",
+      "travel/restore-as-leaves-no-original-and-no-engine-running"
+    ],
+    "grapevine setup": [
+      "chat/grapevine-setup-asks-consent-before-anything",
+      "chat/grapevine-setup-says-the-name-is-forever-before-the-first-start",
+      "chat/grapevine-setup-answers-a-mention-in-the-thread",
+      "chat/grapevine-setup-checks-the-model-key-by-name-only",
+      "chat/grapevine-setup-never-prints-the-password",
+      "chat/grapevine-setup-without-compute-says-the-reply",
+      "chat/grapevine-under-a-long-home-path",
+      "chat/grapevine-settings-on-disk-unchanged-by-the-service-calls",
+      "chat/grapevine-setup-asks-run-records-consent-separately",
+      "chat/grapevine-declining-withdraws-earlier-records-consent",
+      "chat/grapevine-run-records-declined-reply-still-arrives",
+      "chat/grapevine-run-records-kept-with-consent",
+      "chat/grapevine-run-records-unavailable-on-engine-without-compute-grant",
+      "chat/grapevine-reads-no-file-of-the-chat-server",
+      "chat/grapevine-without-the-status-route-says-too-old",
+      "chat/grapevine-not-installed-exits-3"
+    ],
+    "grapevine status": [
+      "chat/grapevine-status-shows-services-room-and-reply",
+      "chat/grapevine-status-shows-the-homeserver-version",
+      "chat/grapevine-status-says-whether-run-records-are-kept",
+      "chat/grapevine-reads-no-file-of-the-chat-server",
+      "chat/grapevine-without-the-status-route-says-too-old",
+      "chat/grapevine-not-installed-exits-3"
+    ],
+    "grapevine off": [
+      "chat/grapevine-off-stops-all-and-leaves-nothing-running",
+      "chat/grapevine-settings-on-disk-unchanged-by-the-service-calls",
+      "chat/grapevine-off-withdraws-run-records-consent",
+      "chat/grapevine-not-installed-exits-3"
+    ]
+  }
+}

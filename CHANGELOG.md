@@ -1,5 +1,91 @@
 # Changelog
 
+## 0.7.0 — 2026-11-28
+
+- **One engine per Sophia home.** `--backend local` no longer starts a
+  private engine of its own. If an engine already serves the home (a
+  `gardend serve` you started, another MCP client, the app), sophia-mcp
+  attaches to it with the owner key from `<home>/selfhost-key.json`. If none
+  does, it starts `gardend serve --profile <home> --port <port>` in the
+  background and attaches; that engine keeps running after sophia-mcp exits.
+  Without `--local-port` it gets port 7674 if nothing listens there, else an
+  OS-assigned port.
+  Two clients starting together end up on the same engine.
+- **The discovery record is the engine's.** sophia-mcp no longer deletes
+  `<home>/loopback.json` before starting (it used to, even while an engine
+  was using it). A stale record is replaced by the next engine.
+- **The home moved.** It is now `--profile-dir`, else `SOPHIA_HOME`, else the
+  older `SOPHIA_MCP_PROFILE_DIR` / `GARDEN_PROFILE_DIR`, else `~/sophia` if it
+  exists, else the engine's default profile if it exists, else the old
+  default `~/.sophia-mcp/profile` if it exists, else `~/sophia`. Existing
+  0.6 users therefore keep their data without setting anything.
+  `sophia-mcp home [--json]` prints the home and the rule that chose it.
+- **`--ephemeral`** keeps the old private engine for those who want it. It is
+  now stopped with SIGTERM, a short wait, then a kill (it used to be killed
+  outright, which orphaned the services it supervised), and it refuses a home
+  an engine already serves.
+- **New env names:** `SOPHIA_HOME`, `SOPHIA_DOOR` (for `--backend`) and
+  `SOPHIA_TOKEN` (for `--token`). The older names still work; the new ones win.
+- **`sophia`, a second binary** (version 0 of the verbs): `sophia up`, `down`,
+  `status`, `call <tool> '<json>'`, `doctor`, `home`, and `sophia mcp` (which
+  is exactly `sophia-mcp`). Every verb takes `--json`; exit codes are 0 done,
+  1 failed, 2 usage. Release tarballs carry both binaries.
+- **`sophia token new|ls|revoke`** (roles viewer/editor/owner = engine grants
+  read-only/member/session-all; a viewer token cannot call MCP tools on
+  today's engine, and `new` says so) and **`sophia connect claude`** (writes
+  `./.mcp.json` with `sophia mcp`, `SOPHIA_HOME` and an editor token;
+  `--print` for any harness). `--backend local` now attaches with
+  `--token` / `SOPHIA_TOKEN` when one is given, instead of the owner key.
+- **`sophia up`** fetches a verified engine release when no `gardend` is
+  installed (`SOPHIA_ENGINE_URL`), withholds the key from the link unless
+  stdout is a terminal or `--show-key` is given, and `--from garden.tar`
+  fills a new home from a take-home archive.
+- **`sophia down` checks the engine's identity** before signalling it: the
+  port must answer `/health`, accept the home's key and report the record's
+  start time (and, on Linux, the pid must hold `.lock`).
+- **Trust roots.** HTTPS clients trust the system's certificate store (or
+  `SSL_CERT_FILE` / `SSL_CERT_DIR`) as well as the compiled-in roots, so the
+  self update, the engine fetch and remote backends work behind a
+  TLS-inspecting proxy. Verification is never turned off.
+- **`scripts/install.sh`**, **`sophia uninstall`** (fetched engines, logs and
+  notes; `--purge --yes` also the home), **`sophia open`** and **`sophia
+  logs`** (a detached engine now logs to sophia's data directory).
+- An engine whose storage format differs from the home's is refused before
+  it starts.
+- `connect` keeps `.mcp.json` out of git and revokes the token of an entry
+  it replaces.
+- **Doors.** `sophia door add|ls|use|rm`, `sophia login|logout` (token from
+  stdin or a file, kept in the OS keychain or an owner-only file),
+  `--door` / `SOPHIA_DOOR` on `graph` and `call`, and `sophia graph
+  ls|info|new`. A door that answers `/me/capabilities` is spoken to through
+  its grammar (control plane, per-graph addresses); an older engine through
+  `/mcp`. New exit codes: 3 not offered by this door, 4 refused by a role or
+  a binding.
+- `sophia call ... | head` no longer panics on a closed pipe.
+- **The daily verbs**: `sophia graph use`, `doc ls|read|write|append|rm`,
+  `find` and `query`, through any door, on the door's default graph or
+  `--graph` / `SOPHIA_GRAPH`. The skill now opens with the daily loop.
+- **`sophia graph export` / `graph import`, v0**: export writes the engine's
+  own export (a TriG dump) untouched, atomically, with a sha256; import
+  rebuilds a graph from it through the engine's tools (documents from their
+  projected XML, the graph's own RDF), or sends an archive to
+  `/graphs/import`; an existing graph is refused. History, restore points,
+  folders, timestamps and artifact files do not travel. Not the planned
+  checkpoint archive.
+- **`sophia commands [--json]`** and **`sophia skill [--out <dir>]`**, from
+  one built-in manifest that also supplies `--help`.
+- Exit codes 3 and 4 come from a typed `UpstreamError` (HTTP status and
+  JSON-RPC code) carried up from the remote layer, never from message text.
+- `sophia mcp --backend <door> --graph <g>` takes the owner from the door's
+  `/me/capabilities` when none is given or stored.
+- `uninstall` also removes the update-check cache and the doors config and
+  stored tokens.
+- The resolver, the record reader and the liveness test live in a small new
+  crate in this repository, `sophia-home` (serde and serde_json only). The
+  record reader also reads `engineVersion`, `storageFormat` and
+  `engineCommit` when a newer engine writes them.
+- Releases build macOS on `macos-15` (`macos-14` runners were retired).
+
 ## 0.6.2 — 2026-10-12
 
 - **Behind Cloudflare Access.** `--cf-access-client-id` /

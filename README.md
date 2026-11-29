@@ -39,6 +39,170 @@ a `SHA256SUMS` file:
 curl -fsSLO https://github.com/sophia-labs/sophia-mcp/releases/latest/download/sophia-mcp-vX.Y.Z-aarch64-apple-darwin.tar.gz
 ```
 
+## The `sophia` command
+
+The same package builds a second binary, `sophia`, for a person (not an
+agent) to run their Sophia. `sophia mcp` is exactly `sophia-mcp`, with the
+same flags; `sophia-mcp` keeps working unchanged.
+
+```bash
+sophia graph use notes        # the default graph for this door
+sophia find heron             # search document text (lexical; --semantic adds the index)
+sophia doc read d1            # the document, markdown, on stdout
+sophia doc write d1 < d1.md   # create or replace (stdin or --file); doc append, doc ls, doc rm --yes
+sophia query 'SELECT ?d ?t WHERE { GRAPH ?g { ?d <http://purl.org/dc/terms/title> ?t } }'
+sophia up          # attach to (or start) the home's engine; print the browser link
+sophia up --from garden.tar   # fill a NEW home from a take-home archive first
+sophia status      # home, engine pid/port/version, number of graphs
+sophia call list_graphs '{}'                         # one MCP tool call
+sophia call create_graph '{"graph_id":"notes","title":"Notes"}'
+sophia down        # stop the engine serving this home (SIGTERM, up to 20 s)
+sophia doctor      # problems, each with a one-line fix
+sophia token new --label laptop --role editor   # viewer | editor | owner
+sophia token ls ; sophia token revoke <id>
+sophia connect claude         # token + ./.mcp.json for Claude Code
+sophia connect <other> --print   # the same JSON for any other harness
+sophia open        # open the link in a browser (prints it when there is no display)
+sophia logs        # the tail of the engine's log
+sophia uninstall   # remove fetched engines and logs; --purge --yes also the home
+sophia door add work https://sophia.example.com   # a door: a name for an address
+sophia login work < token.txt                     # its token (stdin or --token-file)
+sophia graph ls --door work ; sophia graph new notes --title Notes
+sophia call read_document --door work --graph notes '{"document_id":"d1"}'
+sophia graph export notes --out notes.trig   # v0: the engine's own export, untouched
+sophia graph import notes.tar.gz --as notes  # v0: the engine's own import routes
+sophia commands --json        # every verb: the sophia.commands/1 manifest
+sophia skill --out ./skills/sophia   # a SKILL.md for agents, from that manifest
+sophia home        # which home, and why
+sophia mcp         # serve MCP over stdio for an agent
+```
+
+Every verb takes `--json` (one JSON object on stdout) and `--profile-dir`.
+Exit codes: 0 done, 1 failed (a tool error, an error-level doctor finding, an
+engine that would not stop), 2 usage. `down` only signals the pid in a live
+discovery record, and on Linux only when that process holds the home's
+`.lock`. `scripts/sophia-session.sh` runs a whole session against a real
+engine (`SOPHIA_TEST_GARDEND=/path/to/gardend`).
+
+**The key.** The browser link carries the home's owner key, so `sophia up`
+prints it whole only to a terminal or with `--show-key`; otherwise the link
+comes without it (`--json`: `"keyWithheld": true`). `status` and `call`
+never print a key.
+
+**No engine installed?** `sophia up` then fetches the newest engine release
+(`SOPHIA_ENGINE_URL`, default the engine repo's GitHub releases): it reads
+`release.json`, checks the archive against `SHA256SUMS` before unpacking
+(a mismatch is refused), and installs it with its `ui/` and `services/` under
+`~/.local/share/sophia-cli/engines/<version>/` (macOS: `~/Library/Application
+Support/sophia-cli/engines`), outside every home. Later runs use it.
+
+**The commands manifest.** One list inside the binary describes every verb
+(path, summary, hosts, `--json`, exit codes, the conformance checks that
+prove it, an example). `--help` lines come from it (a verb no check
+exercises says `(unproven)`), `sophia commands --json` prints it as
+`sophia.commands/1`, and `sophia skill` writes an agent skill from it. A test
+fails if clap's verbs and the manifest disagree, or if a proof id names a
+check that does not exist in `conformance/`.
+
+**The daily verbs** work through any door and on one graph: `--graph`,
+else `SOPHIA_GRAPH`, else the door's default from `sophia graph use` (shown
+by `status` and `door ls`). With none, they exit 2 and list the door's
+graphs. Each is one engine tool: `doc ls` = `list_documents` (`--folder`:
+`get_workspace`), `doc read` = `read_document` (all pages), `doc write` =
+`write_document` (it says whether it created or replaced), `doc append` =
+`insert_blocks`, `doc rm` = `delete_document`, `find` = `search_blocks`
+(lexical; `--semantic` asks for hybrid and says whether the semantic index
+was there), `query` = `sparql_query`, the SPARQL passed through untouched
+(a SELECT with no rows and no `GRAPH` clause gets a hint on stderr). Bodies
+are text only, up to 8 MiB; `doc read a | doc write b` copies a document.
+
+**Graphs that travel (v0).** `graph export` writes what the engine's
+`POST /graphs/{id}/export` returns (an RDF TriG dump of the graph: its own
+RDF and the engine's projections of its documents and workspace) byte for
+byte, atomically, and prints its size and sha256. `graph import` of such an
+export cannot use an engine import route (they refuse the engine's own
+projection graphs), so it gives the pieces back through the engine's own
+tools: `create_graph`, `write_document` (format `xml`, from each document's
+projected `tiptapXml`, keeping block ids and structure) and `rdf_load` for
+the graph's own RDF. A `.tar.gz` in the engine's "mnemosyne-graph-export"
+archive format goes to `/graphs/import`. An existing graph is refused. Not
+carried: document history (B starts at revision 1), restore points,
+folders and workspace order, timestamps, artifacts' files, and tokens. This
+is not the planned travelling archive (a content-addressed checkpoint, not
+written yet).
+
+**Doors.** A door is one address `sophia` talks to. `local` always exists
+and means this home's engine (attach or start); `sophia door add|ls|use|rm`
+names others, in `~/.config/sophia/doors.toml` (owner-only; never a token).
+Which door: `--door <name|url>`, else `SOPHIA_DOOR`, else `sophia door use`,
+else `local`. `sophia login <door>` reads a token from stdin or
+`--token-file` (never an argument) and keeps it in the OS keychain when a
+secret-service is reachable (`secret-tool` on Linux, `security` on macOS),
+else in an owner-only file under `~/.config/sophia/credentials/`; it says
+which. `SOPHIA_TOKEN` still wins. `sophia mcp --backend <door name>` uses the
+door's address and stored token too.
+
+A door that answers `GET /me/capabilities` speaks the door grammar: `graph`
+verbs go through its control plane (`/control/mcp`), and `call --graph <g>`
+goes to that graph's own address (`/o/{owner}/g/{g}/mcp`, after
+`/activate`), with the arguments as given; the address binds the call, so a
+call naming another graph is the door's to refuse. A door that does not
+answer (an older engine) is spoken to at `/mcp`, with `graph_id` added.
+`graph new` uses the control plane's `create_graph` when offered; otherwise
+`local` uses the engine's own tool and other doors exit 3.
+
+Exit codes: 0 done, 1 failed, 2 usage, **3 not offered by this door**, **4
+refused by a role or a binding** (HTTP 403, a missing scope, a token bound
+to another graph).
+
+**Install.** `scripts/install.sh` installs `sophia` and `sophia-mcp` from
+this repository's latest GitHub release for this OS and CPU into
+`~/.local/bin` (`SOPHIA_INSTALL_DIR` to change), checking the archive's
+SHA-256 against the release's `SHA256SUMS` (with `sha256sum` or `shasum`)
+before unpacking. No sudo; running it again changes nothing; it prints the
+`export PATH=...` line to add when the directory is not on `PATH`.
+
+**Behind a TLS-inspecting proxy.** Every HTTPS client sophia builds (self
+update, engine fetch, remote backends) trusts the compiled-in roots AND the
+system's store, or `SSL_CERT_FILE` / `SSL_CERT_DIR` when set.
+
+**Storage format.** Before starting an engine on an existing home, sophia
+compares the engine's `--version --json` `storageFormat` with the one the
+home was written by, where that is known (the discovery record's, or what
+sophia noted the last time it ran an engine there), and refuses a mismatch.
+
+**Logs.** A detached engine sophia starts writes to
+`~/.local/share/sophia-cli/logs/engine-<id>.log` (never into the home);
+`sophia logs` prints its tail with keys masked.
+
+**Tokens and roles.** `sophia token` runs the engine's own `gardend token`
+verbs. Roles are today's engine grants: viewer = `read-only`, editor =
+`member`, owner = `session-all`. Known gap: a viewer token cannot call MCP
+tools on today's engine (HTTP 403, missing scope `mcp.tools.call`), and
+`token new --role viewer` says so.
+
+**`sophia connect claude`** mints an editor token (`--role` to change) and
+writes the `sophia` server into `./.mcp.json`, keeping the other servers
+there, owner-only. The file holds the token: in a git checkout `connect`
+adds `.mcp.json` to `.gitignore` and says so. Replacing an earlier `sophia`
+entry revokes that entry's token (named by `SOPHIA_TOKEN_ID` in its env):
+
+```json
+{"mcpServers": {"sophia": {"command": "sophia", "args": ["mcp"],
+  "env": {"SOPHIA_HOME": "/home/you/sophia", "SOPHIA_TOKEN": "sophia-lb-…"}}}}
+```
+
+`sophia mcp` attaches to whatever port the engine has, so the entry survives
+an engine restart on another port; with `SOPHIA_TOKEN` it sends that token
+instead of the owner key, so the harness has only its role. (`command` is
+the absolute path of `sophia` when that name on `PATH` is not this program.)
+
+**Take-home archives.** `sophia up --from garden.tar` unpacks a tar (or
+tar.gz) of `README.md` and `graphs/<graph-id>/...` into the home, then
+starts the engine on it. It refuses a home that already has `graphs/`, any
+other top-level entry, links, and names that are absolute or climb with
+`..`.
+
 ---
 
 ## Updating
@@ -71,25 +235,46 @@ is set.
 sophia-mcp
 ```
 
-That's it. With no arguments sophia-mcp:
+That's it. With no arguments sophia-mcp uses **the one engine for your Sophia
+home**:
 
-1. spawns a headless **`gardend`** on a local profile dir (default
-   `~/.sophia-mcp/profile`, created on first run),
-2. waits for its `/health`,
-3. discovers the loopback endpoint + token from garden's `loopback.json`,
-4. proxies your agent's MCP traffic to `http://127.0.0.1:<port>/mcp`.
+1. it finds the home (see below; `sophia-mcp home` prints which one and why),
+2. if an engine is already serving it (`gardend serve`, another MCP client,
+   the app), it **attaches** to that engine, using the owner key in
+   `<home>/selfhost-key.json`,
+3. otherwise it **starts** `gardend serve --profile <home> --port <port>` in
+   the background, waits for it, and attaches. That engine **keeps running**
+   after sophia-mcp exits, so the next client (or your browser) finds it.
 
 Your agent immediately sees garden's full tool catalog (`search_documents`,
 `read_document`, `write_document`, `remember`, `list_graphs`, …) — **none of it
 hardcoded in sophia-mcp**.
 
-**Restarting just works.** Stopping sophia-mcp and starting it again against
-the same `--profile-dir` (the common case: restarting your MCP client) spawns
-a fresh `gardend` cleanly, with no manual cleanup step. sophia-mcp clears any
-`loopback.json` left over from the prior run before spawning, so it can only
-ever observe the manifest the new `gardend` writes — never a stale one
-pointing at a now-dead port from the process that just exited.
-Closing stdin, SIGINT, and SIGTERM all release the local child before exit.
+Several clients at once share one engine: if two start together, one starts
+the engine and the other attaches to it. sophia-mcp never writes or deletes
+the engine's discovery record (`<home>/loopback.json`); a stale record left by
+an engine that died is simply replaced by the next engine.
+
+**The home**, first match wins: `--profile-dir <dir>`; env `SOPHIA_HOME`; the
+older names `SOPHIA_MCP_PROFILE_DIR` and `GARDEN_PROFILE_DIR`; `~/sophia` if
+it exists; the engine's own default profile if it exists
+(`~/.local/share/sophia` or `$XDG_DATA_HOME/sophia` on Linux,
+`~/Library/Application Support/Sophia` on macOS, `%LOCALAPPDATA%\Sophia` on
+Windows); `~/.sophia-mcp/profile` if it exists (the sophia-mcp default before
+0.7); otherwise `~/sophia`.
+
+**The port**, for an engine sophia-mcp starts: `--local-port` if given, else
+7674 (the engine's usual port) if nothing listens there, else an
+OS-assigned one. An engine that is already running keeps its port.
+
+```bash
+sophia-mcp home          # the directory, and the rule that chose it
+sophia-mcp home --json   # {"home": ..., "rule": ..., "reason": ...}
+```
+
+**A private engine instead:** `--ephemeral` runs an engine for this client
+only, the pre-0.7 behaviour. It is stopped when the client exits (SIGTERM, a
+short wait, then a kill), and it refuses a home that an engine already serves.
 
 ### Prerequisite: the `gardend` binary
 
@@ -106,6 +291,9 @@ order:
    `../garden/src-tauri/target/release/examples/gardend`, falling back to the
    `debug` variant,
 4. `gardend` on `PATH`.
+
+The binary needs the `serve` verb (`gardend serve --help`); `--ephemeral` runs
+it with no verb instead, as before.
 
 Build it once from the garden repo. `gardend` is a cargo **example**, not a
 `[[bin]]` — garden's desktop Tauri bundler copies every manifest `[[bin]]`
@@ -434,12 +622,12 @@ already running Choreograph Session.
 
 ## CLI / config
 
-Every flag has an env var twin.
+Every flag has an env var twin. Where two names are listed, the first wins.
 
 | Flag | Env | Default | Meaning |
 |---|---|---|---|
-| `--backend` | `SOPHIA_MCP_BACKEND` | `local` | `local`, or a backend URL |
-| `--token` | `SOPHIA_MCP_TOKEN` | — | bearer token for REMOTE. **Prefer the env var** — a token on the command line is visible to anyone who can list this machine's processes for as long as sophia-mcp runs |
+| `--backend` | `SOPHIA_DOOR` (or `SOPHIA_MCP_BACKEND`) | `local` | `local`, or a backend URL |
+| `--token` | `SOPHIA_TOKEN` (or `SOPHIA_MCP_TOKEN`) | — | bearer token for REMOTE. **Prefer the env var** — a token on the command line is visible to anyone who can list this machine's processes for as long as sophia-mcp runs |
 | `--header` | `SOPHIA_MCP_HEADERS` | — | extra header for a REMOTE backend, `'Name: value'` (repeatable; env is one per line or `;`-separated); sent to the backend only, values never logged |
 | `--cf-access-client-id` | `CF_ACCESS_CLIENT_ID` | — | Cloudflare Access service-token Client ID, sent as `CF-Access-Client-Id` (see *Behind Cloudflare Access*) |
 | `--cf-access-client-secret` | `CF_ACCESS_CLIENT_SECRET` | — | its Client Secret, sent as `CF-Access-Client-Secret`. **Prefer the env var** |
@@ -455,10 +643,11 @@ Every flag has an env var twin.
 | `--activation-poll` | `SOPHIA_MCP_ACTIVATION_POLL` | `2` | seconds between activation polls; base of the re-probe backoff (gateway-only) |
 | `--request-timeout` | `SOPHIA_MCP_REQUEST_TIMEOUT` | `120` | per-request ceiling (connect + send + full response read) for any single HTTP request — applies to every backend, not just the gateway |
 | `--unified-mcp-fallback` | `SOPHIA_MCP_UNIFIED_MCP_FALLBACK` | `false` | also try `{base}/mcp` for control tools when `/control/mcp` is 404 (gateway-only) |
-| `--profile-dir` | `SOPHIA_MCP_PROFILE_DIR` | `~/.sophia-mcp/profile` | LOCAL data dir |
+| `--profile-dir` | `SOPHIA_HOME` (or `SOPHIA_MCP_PROFILE_DIR`, `GARDEN_PROFILE_DIR`) | see *The home* | LOCAL: the Sophia home (the engine's profile directory) |
+| `--ephemeral` | — | off | LOCAL: a private engine stopped when this client exits |
 | `--garden-bin` | `SOPHIA_MCP_GARDEN_BIN` | auto-discover | LOCAL `gardend` path |
-| `--local-port` | `SOPHIA_MCP_LOCAL_PORT` | `0` (OS-assigned) | LOCAL loopback port |
-| `--local-health-timeout` | `SOPHIA_MCP_LOCAL_HEALTH_TIMEOUT` | `30` | seconds to wait for `/health` |
+| `--local-port` | `SOPHIA_MCP_LOCAL_PORT` | 7674 if free, else OS-assigned | LOCAL: port for an engine this client starts (`0` = OS-assigned; ignored when attaching) |
+| `--local-health-timeout` | `SOPHIA_MCP_LOCAL_HEALTH_TIMEOUT` | `30` | seconds to wait for a LOCAL engine to come up |
 | `--sub` | `SOPHIA_MCP_SUBS` | — | mount a sub-MCP, `<prefix>=<url>` (repeatable; env is comma-separated) |
 | `--sub-token` | `SOPHIA_MCP_SUB_TOKENS` | — | bearer for one sub, `<prefix>=<token>` (repeatable; env is comma-separated) |
 | `--sub-on-behalf-of` | `SOPHIA_MCP_SUB_ON_BEHALF_OF` | — | gateway acting subject for one sub, `<prefix>=<subject>`; requires that sub's bearer |
@@ -545,7 +734,14 @@ Claude Code ──stdio JSON-RPC──▶ sophia-mcp ──HTTP JSON-RPC──�
 
 ```
 src/
-  main.rs              CLI entry → build backend → serve stdio
+  main.rs              the sophia-mcp binary (thin: parse, then app::run)
+  app.rs               build backend → serve stdio (shared with `sophia mcp`)
+  bin/sophia.rs        the sophia binary (thin)
+  sophia/              its verbs, one module each (up, down, status, call, doctor,
+                       token, connect, open, logs, uninstall, graph, door_cmd),
+                       plus doors.rs, identity.rs and takehome.rs
+  engines.rs           fetching and installing an engine release
+  cli_state.rs         sophia's data directory: engines, logs, per-home notes
   config.rs            clap CLI + env config
   mcp.rs               JSON-RPC 2.0 wire types + MCP method/error constants
   server.rs            stdio MCP loop (agent-facing): initialize/tools/list/tools/call
@@ -554,7 +750,7 @@ src/
     remote.rs          RemoteHttp — single-endpoint reqwest MCP client + auth headers
     gateway.rs         GatewayBackend — control ∪ cell tools, graph_id routing,
                        wait-for-routable across activation
-    local.rs           LocalGarden — spawn gardend, wait /health, reuse RemoteHttp
+    local.rs           LocalGarden — attach to the home's engine or start `gardend serve`; reuse RemoteHttp
     local_lib.rs       experimental in-process variant (feature `local-garden-lib`)
     composed.rs        ComposedBackend — mounts namespaced `--sub` MCPs above any backend
 tests/
@@ -563,6 +759,20 @@ tests/
   composed_subs.rs     end-to-end ComposedBackend against mock primary + sub servers
   extra_headers.rs     --header / SOPHIA_MCP_HEADERS / Cloudflare Access headers and
                        refusals against real HTTP listeners on 127.0.0.1
+  local_home.rs        attach-or-start against a REAL gardend (set SOPHIA_TEST_GARDEND;
+                       skipped without it)
+  sophia_cli.rs        the sophia binary; lifecycle, take-home and connect tests need
+                       SOPHIA_TEST_GARDEND
+  engine_fetch.rs      engine fetch against a local release server (fake gardend,
+                       tampered checksum, traversal), HTTPS trust via SSL_CERT_FILE;
+                       one end-to-end test needs SOPHIA_TEST_GARDEND
+  install_script.rs    scripts/install.sh against a local fake release
+scripts/
+  sophia-session.sh    one scripted sophia session against a real engine
+  sophia-door-session.sh  the same through doors: grammar and fallback paths
+  install.sh           installs sophia from the latest release (checksum-verified)
+  real-fetch-check.sh  the real engine fetch from GitHub, end to end, with timing
+crates/sophia-home/    the home resolver, discovery record, liveness test, owner key
 ```
 
 ---
@@ -571,6 +781,9 @@ tests/
 
 ```bash
 cargo test
+# also drive a real engine (attach, two clients at once, start then attach,
+# stale and live records, --ephemeral leaves nothing behind):
+SOPHIA_TEST_GARDEND=/path/to/gardend cargo test --test local_home
 ```
 
 149 tests: URL resolution, auth-header construction, catalog merging (prefixing,
@@ -579,7 +792,7 @@ pagination), graph-argument parsing/normalization, sub-MCP prefix parsing/valida
 missing, exe-adjacent, sibling-checkout `examples/` release then debug, `PATH`
 fallback last), loopback-manifest parsing (with and without the now-optional
 `token` field), restart safety (a stale `loopback.json` from a prior run is
-cleared before spawning, and a pid-mismatched manifest is never trusted),
+left on disk and never trusted: a pid-mismatched record is waited past),
 client-facing error redaction (a huge or secret-bearing upstream/backend error
 never reaches the MCP client unbounded, at both the per-site body redaction
 and the final client-message cap), the plain-`http://`-plus-bearer refusal

@@ -1,6 +1,11 @@
+[workspace]
+members = [".", "crates/sophia-home"]
+# `cargo test` / `cargo clippy` at the root cover both crates (CI runs them bare).
+default-members = [".", "crates/sophia-home"]
+
 [package]
 name = "sophia-mcp"
-version = "0.6.2"
+version = "0.7.0"
 edition = "2021"
 rust-version = "1.85"
 description = "Stdio MCP server that proxies Claude Code (and other MCP clients) to a Mnemosyne/garden backend. Tools are autopopulated from the backend, never hardcoded."
@@ -20,6 +25,10 @@ path = "src/lib.rs"
 name = "sophia-mcp"
 path = "src/main.rs"
 
+[[bin]]
+name = "sophia"
+path = "src/bin/sophia.rs"
+
 [features]
 default = []
 # LocalGarden via SUBPROCESS (spawn the prebuilt `gardend` binary). This is the
@@ -37,7 +46,10 @@ local-garden-lib = []
 
 [dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-std", "io-util", "process", "time", "signal", "fs", "sync"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+# rustls with BOTH root sets: the compiled-in webpki roots, and the platform
+# store (or SSL_CERT_FILE / SSL_CERT_DIR when set, via rustls-native-certs), so
+# TLS-inspecting proxies whose CA the system trusts work too.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "rustls-tls-native-roots"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
@@ -50,6 +62,11 @@ async-trait = "0.1"
 sha2 = "0.10"
 flate2 = "1"
 tar = "0.4"
+toml = "0.9"
+sophia-home = { path = "crates/sophia-home", version = "0.1.0" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 wiremock = "0.6"

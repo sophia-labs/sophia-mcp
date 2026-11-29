@@ -1,0 +1,1 @@
+{"serviceId":"bridge","command":"node","args":["main.mjs"],"workingDir":".","requires":{"commands":["sophia-conformance-missing-tool"]}}
