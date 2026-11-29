@@ -266,6 +266,10 @@ export async function runTravel(ctx) {
     const bk = path.join(root, 'out', 'travel.tar.gz');
     const tree = (d) => { const out = []; const walk = (x) => { for (const e of fs.readdirSync(x, { withFileTypes: true })) { const p = path.join(x, e.name); out.push(path.relative(d, p)); if (e.isDirectory()) walk(p); } }; if (fs.existsSync(d)) walk(d); return out.sort().join('\n'); };
     if (archiveJob) await archiveJob; // the archive job runs on A: let it end before A stops
+    // A published Operation (the workflow vocab's Operation in :projection:api, which no file of the graph rebuilds).
+    const published = await fetch(`${A.base}/emporium/ingest/${GRAPH}`, { method: 'POST', headers: { authorization: `Bearer ${A.key}`, 'content-type': 'application/json' }, body: JSON.stringify({ vocab: 'workflow', payload: { kind: 'generic', records: [
+      { kind: 'Operation', localId: 'travel.plan', operationId: 'travel.plan', method: 'POST', path: '/travel/plan', summary: 'Plan' }] } }) }).then((r) => r.status).catch(() => 0);
+    const opsOf = async (h, g) => { const r = await fetch(`${h.base}/o/user:owner/g/${g}/api/sparql/query`, { method: 'POST', headers: { authorization: `Bearer ${h.key}`, 'content-type': 'application/json' }, body: JSON.stringify({ query: `SELECT ?s WHERE { GRAPH <urn:mnemosyne:local:graph:${g}:projection:api> { ?s a <http://mnemosyne.dev/workflow#Operation> } }` }) }); return ((await r.json().catch(() => ({}))).rows ?? []).map((b) => String(b.s)); };
     // While the engine runs: an engine with backup_graph makes the copy at one point in time; an older one is
     // refused with "upgrade". Either way nothing is left beside --out but the archive.
     const runDir = path.join(root, 'out-running'); fs.mkdirSync(runDir, { recursive: true });
@@ -621,6 +625,13 @@ export async function runTravel(ctx) {
       for (let i = 0; i < 100 && op; i++) { phase = (await callTool(h.mcp, 'get_restore_operation', { graphId: 'travel-copy', operationId: op }, { token: h.key })).payload?.phase; if (phase === 'succeeded' || phase === 'failed') break; await sleep(100); }
       ensure(phase === 'succeeded', `restoring travel-copy to "before the trip": ${phase ?? 'no operation'}`);
       return '"before the trip" is there, and restoring to it succeeded';
+    });
+    await t.check('restore-as-carries-published-operations', { known: 'duplicate-drops-operations' }, async () => {
+      const h = await needE();
+      ensure(published === 200, `setup: publishing an Operation in ${GRAPH}: HTTP ${published}`);
+      const got = await opsOf(h, 'travel-copy');
+      ensure(got.length === 1 && got[0].includes(':travel-copy:projection:api:operation:travel.plan'), `travel-copy's :projection:api holds ${JSON.stringify(got)} (route: ${ej.j?.route})`);
+      return `travel-copy holds ${got[0].replace(/^<|>$/g, '')} (route: ${String(ej.j?.route).split(' ')[0]})`;
     });
     if (eUp) await E.go(['down', '--json'], 30000);
     // A step fails after something is placed. Only the older route places anything (under the archive's own id,

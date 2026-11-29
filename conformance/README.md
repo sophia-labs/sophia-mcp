@@ -270,7 +270,7 @@ Two more rows, each with its own label:
   - In the restored home, beside the live graph the archive came from (which has moved on since): `restore-as-beside-the-live-graph-reads-the-older-copy` (exit 0, `.route` names the tool, the copy reads the backed-up text and the live graph its newer one), `restore-as-beside-leaves-the-live-graph-files-unchanged` (its files hashed before and after, LOCK and LOG left out) and `restore-as-from-folder-leaves-no-temporary-folder` (TMPDIR empty afterwards, and the engine started for it stopped again). On an older engine these three fail under `folder-dup-absent` (fixed in engine >= 5126bf8), and `restore-as-on-an-engine-without-from-folder-needs-the-id-free` judges instead: exit 3, nothing placed under graphs/, the live graph's files unchanged (it skips on newer engines). It replaced `restore-as-with-the-archive-id-taken-refuses-and-changes-nothing`.
   - `restore-as-with-the-engine-running-leaves-it-running`: the same pid runs afterwards. With the tool the copy reads; without it, exit 1 says to stop it with `sophia down` and nothing changes.
   - `restore-as-onto-a-taken-new-id-refuses`: exit 1, the home unchanged.
-  - With the archive's id free, in a fresh home: `restore-as-keeps-every-note`, `restore-as-keeps-createdAt`, `restore-as-keeps-the-restore-point-and-restoring-to-it-works`, and `restore-as-leaves-no-original-and-no-engine-running`, whichever route the engine takes. The createdAt and restore-point rows carry `duplicate-drops-restore-points`.
+  - With the archive's id free, in a fresh home: `restore-as-keeps-every-note`, `restore-as-keeps-createdAt`, `restore-as-keeps-the-restore-point-and-restoring-to-it-works`, and `restore-as-leaves-no-original-and-no-engine-running`, whichever route the engine takes. The createdAt and restore-point rows carry `duplicate-drops-restore-points`. `restore-as-carries-published-operations` (`duplicate-drops-operations`, fixed in engine >= b6e11a4): an Operation published in the source before the backup is in the copy's `:projection:api`.
   - A step that fails. Only the older route places anything, so `restore-as-says-what-is-left-when-a-step-fails` runs on engines without the tool: the engine named by `--garden-bin` starts once (for the probe) and cannot start again for the copy, so exit 1 says what is left under which id. It skips on newer engines. There, `restore-as-from-folder-a-refused-copy-leaves-nothing`: an archive whose folder holds only `graph.json` (its manifest agrees, so the CLI's checks pass) is refused by the engine (`no_store`); exit 1 says nothing was restored and the temporary copy is removed, and no graph, temporary folder or engine is left.
   - `restore-as-without-an-engine-places-nothing`: exit 1, and nothing is placed.
 - A second restore exits 1 and changes nothing.
@@ -342,6 +342,7 @@ duplicate_graph_from_folder on the control plane, profile key only (`folder-dup-
 - `folder-dup-refusals-by-reason`: a member token gets -32003 `not_owner`; a relative folder, a folder without `graph.json`, one without its store, one under the home's `graphs/`, and an id that exists get -32602 with `folder_not_absolute`, `no_graph_record`, `no_store`, `folder_in_home` and `graph_exists` in `error.data.reason`. No graph is made.
 - `folder-dup-carries-docs-and-restore-points`: the copy reads the documents as backed up, not the live graph's later writes; it carries the restore point with its id, and restoring the copy to it works while the live graph keeps its newer text; `preserveCreatedAt` keeps createdAt; the answer names no path of the folder.
 - `folder-dup-source-unchanged`: every file of the folder hashed before and after; no scratch is left in the home.
+- `folder-dup-carries-published-operations` (`duplicate-drops-operations`, fixed in engine >= b6e11a4): an Operation published before the backup is in the copy's `:projection:api`. The same holds for a live `duplicate_graph` (`duplicate-carries-published-operations`, in the duplicate group below), and through the CLI for `sophia graph restore --as` (`travel/restore-as-carries-published-operations`). On 50cd76d each copy's `:projection:api` was empty.
 
 A failed Operation (`operation-failure-stack`, fixed in engine >= adfb62d), with the archive's Compute: a published workflow that throws, invoked through the door.
 - `operation-failure-message-is-one-line`: `error.message` is the workflow's reason on one line, and `error.cause` and a runId are present.
@@ -363,6 +364,18 @@ Ingest facts that hold today, written to stay true when a consented lane for Com
 - `ingest-member-token-refused-rdf-update`: a plain member token, with no grant and no consent, gets 403 naming `rdf.update` on generic ingest, and nothing lands.
 - `agent-core-mode-not-ingestable`: a `sophia-agent-core` Mode is refused even with the owner key (that vocab has no projection write target), and nothing lands.
 - `ingest-refuses-undeclared-field`: a record with a field its vocab does not declare is refused naming the field, and nothing of the batch lands.
+
+The runs lane (`runs-lane-absent`, fixed in engine >= b690fc0): Sophia Compute files its runs' records by the owner's consent. The grant profile `compute` is the member grant plus `emporium.ingest.runs`. The engine mints it for the service `choreograph` alone (`gardend token create` offers no such grant), once the owner runs `gardend service enable choreograph --grant compute --graph <g>`. With consent the supervisor sets `WORKFLOW_EMPORIUM_INGEST_URL` and `WORKFLOW_EMPORIUM_INGEST_BEARER`. So every lane row needs the archive's Compute (it skips, saying so, without one): the fence rows use Compute's own token, read from its environment. The rows about Compute's records also need `--grapevine <checkout>`: its `AGENT_SOURCE` is published as an agentic Operation and run with the mock model `mock:done`.
+- `compute-grant-needs-consent-and-graph-list`: no compute token by hand; consent without `--graph` is refused; Compute holds no grant until the consent, then `compute` on the named graph. A consent for another service (`probe`) gives it no compute grant.
+- `ingest-lane-env-engine-owned`: both names are refused by `gardend service env set` ("cannot be overridden") and by `service_env_set` (`owned_name`). Without consent Compute has neither. With consent it has the URL, and its own token as the bearer.
+- `runs-lane-records-land-with-consent`: after one invoke, wf:Run and wf:AgentRun in `:user:rdf`, and agt:Session, agt:Run and agt:Turn in `:projection:session`, by SPARQL through the door.
+- `runs-lane-nothing-lands-without-consent` (no label): the reply is the mock model's, and none of those land.
+- `runs-lane-run-record-rdf-only`: the documents and folders are the same before and after Compute's run, and a run-record carrying a script is refused.
+- `runs-lane-refuses-other-vocab`, `runs-lane-fence-localid` (a record at a Mode IRI is refused, one under `urn:sophia:wf-run:` lands), `runs-lane-no-replace-class`, `runs-lane-refuses-agent-world-approval`: each refusal names the runs lane.
+- `runs-lane-token-cannot-sparql-update`: refused over MCP (-32003) and at the door (403), both naming `rdf.update`, and nothing is written.
+- `runs-lane-token-limited-to-its-graphs`: ingest to another graph gets 403, and write_document there gets -32004.
+- `run-doc-id-no-leading-dash` (`run-doc-id-leading-dash`, fixed in engine >= b690fc0): the owner's run-record for a workflow with no document link makes ids such as `grapevine-respond-prov`. 7f57b32 made `-prov` and `-run-wfr-abc`.
+- `testimony-projections-not-authority` (open label `testimony-agent-listed`): an agt:Agent the owner files into `:projection:session` through the session vocab, set against one written into `:user:rdf`. `agent_self_image` refuses the testimony-only agent and serves the other. An agt:Mode cannot be placed in `:projection:session` from outside: SPARQL update refuses the reserved graph, and the session vocab has no Mode class. So the mode readers are seen only to serve a `:user:rdf` Mode. Red on b6e11a4: `agent_status` lists the testimony-only agent, and `status` accepts a body report for it.
 
 ## chat suite (`chat/suite.mjs`; `--tuwunel`, `--grapevine <checkout>`, `--python`, and the archive's Compute)
 
@@ -391,6 +404,23 @@ Rows, from what the run saw:
 - A second home without Compute: `grapevine-setup-without-compute-says-the-reply`.
 
 No demonstration covers local Matrix chat, so these rows are unmapped. Ten (one ride suite on both chat hosts) is the vehicle client's chat host, not this.
+
+## session suite (`session/suite.mjs`; `--compute-service <built choreograph service folder>`, optional `--engine-archive-dir`)
+
+A headed workspace-chat session in Sophia Compute is continued, passivated and revived. The suite runs the Compute seat's driver, `session/session-continue.mjs`, and reads its lines; it does not reimplement Compute's protocol. The driver sends five messages to one session with the mock chat model `mock:text` (no key, 127.0.0.1 only, a throwaway home) and waits 75 s, so the session passivates (`idlePassivateMs` is 60 s) and the next message revives it. With `PILE=1` it sends the two messages after the idle at once. The only changes to the driver: its folders go under `$TMPDIR`, and after each answer it prints an `ANSWER` line naming the asking command and the commandId the answer carries.
+
+Each service runs twice (plain and with `PILE=1`), and all the runs go at once. So the suite takes about 100 s, whatever else runs; `prove.mjs` starts it first, and on a full board it is the longest task. It runs only with `--compute-service`; otherwise it is one skip. The suites:
+- `session[built]`: the service folder given.
+- `session[0.1.4]`: the release archive's Compute, the one people have, when `--engine-archive-dir` is given too. Its continuation rows carry the open label `session-continuation-lost`: the fix (choreograph 53b0eb9) is in no release.
+
+The rows:
+- `session-first-message-answered`: the invocation's first message gets a message.completed. It passes on 0.1.4 too, so it carries no label.
+- `session-follow-up-answered` and `session-prompt-answered`: a follow_up, then a prompt, to the live session.
+- `session-revived-after-idle-answers`: after the idle the session's generation goes up, and messages 4 and 5 (the second to the revived generation) are answered; it does not end faulted or failed.
+- `session-two-messages-to-a-passivated-session-both-answered`: with `PILE=1`, two message.completed.
+- `session-answer-names-its-command` (`answer-unnamed-command`, fixed in choreograph >= 5ea326c, in no release): each message.completed for messages 2 to 5 carries the commandId that asked, and the two sent at once carry cmd-4 and cmd-5. It is red on 53b0eb9 and on 0.1.4.
+
+On 0.1.4, messages 2, 3 and 5 get no answer (the command completes and no message.completed follows), and of the two sent at once only one is answered.
 
 ## verbs suite (`verbs/suite.mjs`; needs `--sophia`)
 

@@ -469,7 +469,7 @@ pub const COMMANDS: &[Spec] = &[
     },
     Spec {
         path: &["graph", "restore"],
-        summary: "Restore a `graph backup` archive into the local home under its own id (hashes checked, atomic; an existing graph or a newer storage format is refused); the engine must be stopped. --as <new>: the engine copies it from a temporary folder to the new id, beside the graph it came from if that is here (restore points and creation time kept; published Operations not carried yet); an engine too old for that needs the archive's own id free",
+        summary: "Restore a `graph backup` archive into the local home under its own id (hashes checked, atomic; an existing graph or a newer storage format is refused); the engine must be stopped. --as <new>: the engine copies it from a temporary folder to the new id, beside the graph it came from if that is here (restore points and creation time kept, and published Operations on engines from b6e11a4); an engine too old for that needs the archive's own id free",
         hosts: L,
         json: true,
         exit_codes: C0134,

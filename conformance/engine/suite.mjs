@@ -92,7 +92,8 @@ export async function runEngine(ctx) {
       if (before) fail(`the cell exited on its own (${JSON.stringify(before)}) before it could be sent SIGTERM; its last stderr line: ${c.stderr().trim().split('\n').slice(-1)[0]?.slice(0, 200)}`);
       ensure(gone, 'the cell did not exit within 15 s of SIGTERM');
       const old = /ignoring argument "cell"/.test(c.stderr()) ? `${PREDATES} ` : '';
-      ensure(!fs.existsSync(c.record), `${old}loopback.json is still there after a clean stop (SIGTERM)`);
+      const left = fs.existsSync(c.record) ? readJson(c.record) : undefined;
+      ensure(!fs.existsSync(c.record), `${old}loopback.json is still there after a clean stop (SIGTERM): it names pid ${left?.pid} (the cell was ${c.pid}); the cell ended with ${JSON.stringify({ code: c.child.exitCode, signal: c.child.signalCode })}; its last stderr line: ${c.stderr().trim().split('\n').slice(-1)[0]?.slice(0, 160)}`);
     });
     const k = await startCell(ctx, croot, profile);
     const t1 = Date.now();

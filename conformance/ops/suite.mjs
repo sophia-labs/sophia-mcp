@@ -10,10 +10,22 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { Engine } from '../lib/engine.mjs';
-import { makeRoot, reap, run, sleep } from '../lib/proc.mjs';
+import { makeRoot, readJson, reap, run, sleep } from '../lib/proc.mjs';
 import { Suite, ensure, fail, parseArgs, printMatrix, skip } from '../lib/runner.mjs';
+
+/** Read named string constants from a Python file without importing it. */
+function require_ast(python, file) {
+  const r = spawnSync(python, ['-I', '-c', `import ast,json,sys
+t=ast.parse(open(sys.argv[1]).read()); out={}
+for n in t.body:
+    if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name) and n.targets[0].id == 'AGENT_SOURCE':
+        out['AGENT_SOURCE']=ast.literal_eval(n.value)
+print(json.dumps(out))`, file], { encoding: 'utf8', timeout: 20000 });
+  return r.stdout;
+}
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const OWNER = 'user:owner';
@@ -26,6 +38,12 @@ function servicesDir(root, names, archiveDir) {
   if (compute && fs.existsSync(path.join(compute, 'service.json'))) fs.symlinkSync(compute, path.join(d, 'choreograph'));
   return d;
 }
+
+/** Publish one Operation (the workflow vocab's current-state class) into a graph's :projection:api, as the owner. */
+const publishOp = (e, g, id) => e.post(`/emporium/ingest/${g}`, { vocab: 'workflow', payload: { kind: 'generic', records: [
+  { kind: 'Operation', localId: id, operationId: id, method: 'POST', path: `/${id}`, summary: id }] } });
+/** The Operation subjects in a graph's :projection:api, by SPARQL through the door. */
+const opsIn = async (e, g) => ((await e.post(`${e.door(g)}/api/sparql/query`, { query: `SELECT ?s WHERE { GRAPH <urn:mnemosyne:local:graph:${g}:projection:api> { ?s a <http://mnemosyne.dev/workflow#Operation> } }` })).json?.rows ?? []).map((b) => String(b.s));
 
 /** An engine on a profile of its own, with the helpers the rows need. */
 async function open(bin, root, name, envExtra = {}, profile = path.join(root, 'profile')) {
@@ -507,6 +525,7 @@ INSERT DATA { GRAPH <urn:mnemosyne:local:graph:${G}:user:rdf> { <${wfUri}> a wf:
       const rp = (await e.mcp('create_restore_point', { graphId: S, label: 'first' })).payload;
       const rpId = rp?.restorePointId ?? rp?.restore_point_id;
       await e.mcp('write_document', { graphId: S, document_id: 'a', content: 'second version' });
+      const pubS = await publishOp(e, S, 'ops.summarize');
       await sleep(1200); // creation times are milliseconds: let a stamped-now time differ
       const dup = async (id, preserve) => (await e.mcp('duplicate_graph', { source_graph_id: S, new_graph_id: id, ...(preserve === undefined ? {} : { preserveCreatedAt: preserve }) }));
       const plain = await dup('ops-copy-plain');
@@ -526,6 +545,13 @@ INSERT DATA { GRAPH <urn:mnemosyne:local:graph:${G}:user:rdf> { <${wfUri}> a wf:
         ensure(cp && cp !== src, `the default stamps now: source ${src}, copy ${cp}`);
         ensure(String(kept.payload?.createdAt) === src, `the answer's .createdAt is ${kept.payload?.createdAt}`);
         return `true keeps ${src}; the default stamps ${cp}`;
+      });
+      await t.check('duplicate-carries-published-operations', { known: 'duplicate-drops-operations' }, async () => {
+        ensure(pubS.status === 200, `setup: publishing an Operation in ${S}: HTTP ${pubS.status} ${pubS.text.slice(0, 100)}`);
+        const src = await opsIn(e, S), cp = await opsIn(e, 'ops-copy-plain');
+        ensure(src.length === 1, `setup: ${S} holds ${src.length} Operations`);
+        ensure(cp.length === 1 && cp[0].includes(':ops-copy-plain:projection:api:operation:ops.summarize'), `the copy's :projection:api holds ${JSON.stringify(cp)}`);
+        return `the copy holds ${cp[0].replace(/^<|>$/g, '')}`;
       });
       await t.check('restore-as-restores-to-carried-point', { known: 'duplicate-drops-restore-points' }, async () => {
         const p = await points('ops-copy-kept');
@@ -596,6 +622,7 @@ INSERT DATA { GRAPH <urn:mnemosyne:local:graph:${G}:user:rdf> { <${wfUri}> a wf:
       await e.mcp('write_document', { graphId: G, document_id: 'b', content: 'beta note' });
       const rp0 = (await e.mcp('create_restore_point', { graphId: G, label: 'first' })).payload; const rpId = rp0?.restorePointId ?? rp0?.restore_point_id;
       await e.mcp('write_document', { graphId: G, document_id: 'a', content: 'alpha, second version' });
+      const pubG = await publishOp(e, G, 'notes.summarize');
       const bk = await control('backup_graph', { graphId: G, dir: path.join(droot, 'backup') });
       const folder = bk.payload?.path;
       const hashes = (dir) => { const out = {}; const walk = (d) => { for (const x of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, x.name); if (x.isDirectory()) walk(p); else if (x.isFile()) out[path.relative(dir, p)] = crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'); } }; walk(dir); return out; };
@@ -651,6 +678,14 @@ INSERT DATA { GRAPH <urn:mnemosyne:local:graph:${G}:user:rdf> { <${wfUri}> a wf:
         const live = await read(G, 'a');
         ensure(now.includes('alpha, first version') && live.includes('third version'), `after restoring the copy to "first": the copy reads ${now.slice(0, 60)}, the live graph ${live.slice(0, 60)}`);
         return `2 documents as backed up (not the live graph's later writes), the restore point "first" with its id, createdAt kept; restoring the copy to it reads "first version" while the live graph reads its third; the answer names no path`;
+      });
+      await t.check('folder-dup-carries-published-operations', { known: 'duplicate-drops-operations' }, async () => {
+        need();
+        ensure(made && !made.error, 'cannot judge: no copy was made');
+        ensure(pubG.status === 200, `setup: publishing an Operation: HTTP ${pubG.status} ${pubG.text.slice(0, 100)}`);
+        const cp = await opsIn(e, 'ops-notes-restored');
+        ensure(cp.length === 1 && cp[0].includes(':ops-notes-restored:projection:api:operation:notes.summarize'), `the copy's :projection:api holds ${JSON.stringify(cp)} (the source ${JSON.stringify(await opsIn(e, G))})`);
+        return `the copy from the folder holds ${cp[0].replace(/^<|>$/g, '')}`;
       });
       await t.check('folder-dup-source-unchanged', { known: 'folder-dup-absent' }, () => {
         need();
@@ -829,6 +864,233 @@ INSERT DATA { GRAPH <urn:mnemosyne:local:graph:${G}:user:rdf> { <${wfUri}> a wf:
     } finally { await e.eng.stop(); }
   });
 
+  // ---- 14. The runs lane (runs-lane-absent, fixed in engine >= b690fc0): Sophia Compute files its runs' records by
+  // the owner's consent. The grant profile `compute` (member + emporium.ingest.runs) needs a graph list; the service
+  // `choreograph` gets it with `gardend service enable choreograph --grant compute --graph <g>`, and the supervisor
+  // then sets WORKFLOW_EMPORIUM_INGEST_URL and _BEARER, names it owns. The engine mints that token for Compute alone
+  // (`gardend token create` offers no compute grant), so every lane row needs the archive's Compute: the fence rows
+  // use Compute's own token, read from its environment; the rows about its records also need the agent Operation
+  // from a Grapevine checkout (its AGENT_SOURCE, with the mock model mock:done).
+  await suite.scenario('runs-lane', async (t) => {
+    const lroot = path.join(root, 'runs-lane');
+    const e = await open(ctx.engine, lroot, 'runs-lane', { GARDEN_SERVICES_DIR: servicesDir(lroot, ['probe'], ctx.archiveDir) });
+    let computeOn = false;
+    try {
+      const G = 'ops-runs', OTHER = 'ops-runs-other';
+      for (const g of [G, OTHER]) await e.mcp('create_graph', { graph_id: g, title: g });
+      const gi = (lane) => `urn:mnemosyne:local:graph:${G}:${lane}`;
+      let tok, lane = false, consent, bare, noGraph, probe;
+      const ingest = (g, body, bearer = tok) => e.post(`/emporium/ingest/${g}`, body, bearer);
+      const lane403 = (r) => r.status === 403 && /runs lane \(emporium\.ingest\.runs\) refuses/.test(r.text);
+      const rows = async (q) => (await e.post(`${e.door(G)}/api/sparql/query`, { query: q })).json?.rows ?? [];
+      const typeCount = async (laneName, t) => Number(/"(\d+)"/.exec((await rows(`SELECT (COUNT(?s) AS ?n) WHERE { GRAPH <${gi(laneName)}> { ?s a <http://mnemosyne.dev/${t}> } }`))[0]?.n ?? '"0"')?.[1] ?? 0);
+      const docCount = async () => { const ws = (await e.mcp('get_workspace', { graphId: G, depth: 5 })).payload; return { docs: (ws?.documents ?? []).length, folders: (ws?.folders ?? []).length }; };
+
+      // Compute, without and then with consent.
+      const envOf = async (id) => { const st = (await e.req('GET', `/api/services/${id}/status`)).json ?? {}; if (!st.pid) return {};
+        try { return Object.fromEntries(fs.readFileSync(`/proc/${st.pid}/environ`, 'utf8').split('\0').filter(Boolean).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)])); } catch { return {}; } };
+      const env = () => envOf('choreograph');
+      const agentSource = (() => { try { const f = ctx.grapevine && path.join(ctx.grapevine, 'src', 'grapevine', 'local_setup.py'); if (!f || !fs.existsSync(f) || !hasCompute) return undefined;
+        const r = JSON.parse(require_ast(ctx.python || 'python3', f)); return r.AGENT_SOURCE?.replace('__MODEL__', JSON.stringify('mock:done')).replace(': failed ? "I could not answer this time." : said', ': said'); } catch { return undefined; } })();
+      const noCompute = !hasCompute ? 'no Compute: give --engine-archive-dir with services/choreograph (the release archive has it); the compute token is the engine\'s to mint for Compute alone' : '';
+      const noAgent = !agentSource ? 'no agent Operation: give --grapevine <checkout> (its src/grapevine/local_setup.py AGENT_SOURCE, run with mock:done)' : '';
+      const L = { known: 'runs-lane-absent' };
+      const lastLine = (r) => (r.stderr || r.stdout).trim().split('\n').filter(Boolean)[0]?.slice(0, 110);
+      const needLane = () => { if (noCompute) skip(noCompute); if (!lane) fail(`this engine does not give Compute the compute grant (it predates b690fc0): \`gardend service enable choreograph --grant compute --graph ${G}\`: exit ${consent?.code} ${consent ? lastLine(consent) : ''}`); };
+      let before, during, round;
+      if (!noCompute) {
+        if (agentSource) {
+          const digest = crypto.createHash('sha256').update(agentSource).digest('hex'), opId = 'gv.agent', wfUri = `urn:sophia:wf:${G}:grapevine.respond`;
+          await e.mcp('write_document', { graphId: G, document_id: 'wf-gv-agent', tiptapJson: { type: 'doc', content: [{ type: 'codeBlock', attrs: { 'data-block-id': 'source', language: 'javascript' }, content: [{ type: 'text', text: agentSource }] }] } });
+          await e.post(`${e.door(G)}/api/sparql/update`, { update: `PREFIX wf: <http://mnemosyne.dev/workflow#>
+INSERT DATA { GRAPH <${gi('user:rdf')}> { <${wfUri}> a wf:Workflow ; wf:name "grapevine.respond" ; wf:scriptBlock <${gi('doc:wf-gv-agent')}#source> ; wf:scriptSha256 "${digest}" . } }` });
+          await e.post(`/emporium/ingest/${G}`, { vocab: 'workflow', payload: { kind: 'generic', records: [
+            { kind: 'Operation', localId: opId, operationId: opId, method: 'POST', path: `/${opId}`, summary: opId },
+            { kind: 'WorkflowBinding', localId: opId, operationId: opId, bindsOperation: `${gi('projection:api')}:operation:${opId}`, bindsWorkflow: wfUri, workflowName: 'grapevine.respond', definitionDigest: digest,
+              executor: 'gated', controller: 'composite', modelUse: 'agentic', isolation: 'sandbox', effects: 'capability-bound', reproducibility: 'nondeterministic', capability: ['choreograph.agent', 'garden.graph'],
+              minimumRole: 'editor', dangerousOps: false, mayInvokeChildren: false }] } });
+          const input = { trigger: { eventId: '$ev1', agentRef: 'urn:sophia:agent:gv' }, replyPolicy: { targetId: '!room:local', replyToMessageId: '$ev1', maxReplyChars: 500 } };
+          round = async () => {
+            const d0 = await docCount();
+            const r = await e.post(`${e.door(G)}/operations/${opId}/invoke`, input);
+            await sleep(4000);
+            const counts = {}; for (const [l, ty] of [['user:rdf', 'workflow#Run'], ['user:rdf', 'workflow#AgentRun'], ['projection:session', 'agent#Session'], ['projection:session', 'agent#Run'], ['projection:session', 'agent#Turn']]) counts[`${ty} in :${l}`] = await typeCount(l, ty);
+            return { status: r.status, reply: r.json?.response?.text ?? r.text.slice(0, 120), counts, d0, d1: await docCount(), env: await env() };
+          };
+        }
+        bare = await e.cli(['token', 'create', '--label', 'ops-compute-by-hand', '--grant', 'compute', '--graph', G, '--json']);
+        probe = await e.cli(['service', 'enable', 'probe', '--grant', 'compute', '--graph', G]);
+        await sleep(1500);
+        probe.env = await envOf('probe');
+        await e.cli(['service', 'disable', 'probe']);
+        noGraph = await e.cli(['service', 'enable', 'choreograph', '--grant', 'compute']);
+        const c1 = await startCompute(e); computeOn = true;
+        before = !c1.ok ? { why: c1.why } : agentSource ? await round() : { env: await env() };
+        consent = await e.cli(['service', 'enable', 'choreograph', '--grant', 'compute', '--graph', G]);
+        if (consent.code === 0) {
+          // Wait without enabling again: a plain `service enable` would withdraw the consent.
+          let c2 = { ok: false, why: 'Compute did not become healthy in 60 s after the consent' };
+          for (let i = 0; i < 300 && !c2.ok; i++) { const st = (await e.req('GET', '/api/services/choreograph/status')).json; if (st?.state === 'running' && st?.health?.ok === true) c2 = { ok: true }; else await sleep(200); }
+          during = !c2.ok ? { why: c2.why } : agentSource ? await round() : { env: await env() };
+          tok = during.env?.MNEMOSYNE_MCP_ACCESS_TOKEN;
+          lane = during.env?.SOPHIA_SERVICE_GRANT === 'compute' && Boolean(tok);
+        }
+      }
+      await t.check('compute-grant-needs-consent-and-graph-list', L, async () => {
+        needLane();
+        const bad = [];
+        if (bare.code === 0) bad.push(`gardend token create --grant compute made a token by hand: ${bare.stdout.slice(0, 60)}`);
+        if (noGraph.code === 0) bad.push(`service enable choreograph --grant compute with no --graph: exit 0 ${lastLine(noGraph)}`);
+        if (probe.env?.SOPHIA_SERVICE_GRANT === 'compute') bad.push(`service enable probe --grant compute (probe is not choreograph, and requests grapevine) gave probe the compute grant`);
+        if (before?.env?.SOPHIA_SERVICE_GRANT) bad.push(`Compute without consent holds the grant ${before.env.SOPHIA_SERVICE_GRANT}`);
+        if (during.env.SOPHIA_SERVICE_GRAPHS !== G) bad.push(`with consent SOPHIA_SERVICE_GRAPHS is ${during.env.SOPHIA_SERVICE_GRAPHS}`);
+        ensure(!bad.length, bad.join('; '));
+        return `by hand: exit ${bare.code} "${lastLine(bare)}"; consent without --graph: exit ${noGraph.code} "${lastLine(noGraph)}"; for probe (not choreograph): exit ${probe.code}, and probe holds grant ${probe.env?.SOPHIA_SERVICE_GRANT ?? 'none'}; Compute holds no grant until the consent, then compute on ${G}`;
+      });
+      const MOCK = 'Mock sandbox validation completed.';
+      await t.check('ingest-lane-env-engine-owned', L, async () => {
+        needLane();
+        const bad = [];
+        for (const name of ['WORKFLOW_EMPORIUM_INGEST_URL', 'WORKFLOW_EMPORIUM_INGEST_BEARER']) {
+          const r = await run(ctx.engine, ['service', 'env', 'set', name, '--service', 'choreograph', '--profile', e.eng.profileDir], { env: e.env, input: 'http://127.0.0.1:9', timeoutMs: 30000 });
+          if (r.code === 0 || !/cannot be overridden/.test(r.stderr + r.stdout)) bad.push(`gardend service env set ${name}: exit ${r.code} ${(r.stderr || r.stdout).trim().slice(0, 100)}`);
+          const c = await e.mcpAt('/control/mcp', 'service_env_set', { serviceId: 'choreograph', name, value: 'x' });
+          if (c.error?.data?.reason !== 'owned_name') bad.push(`service_env_set ${name}: ${String(JSON.stringify(c.error ?? c.payload)).slice(0, 100)}`);
+        }
+        const saved = path.join(e.eng.profileDir, 'services', 'choreograph.env');
+        if (fs.existsSync(saved) && /WORKFLOW_EMPORIUM_INGEST/.test(fs.readFileSync(saved, 'utf8'))) bad.push('choreograph.env holds an ingest name');
+        {
+          if (before?.env?.WORKFLOW_EMPORIUM_INGEST_URL || before?.env?.SOPHIA_SERVICE_GRANT) bad.push(`without consent Compute has ingest URL ${Boolean(before?.env?.WORKFLOW_EMPORIUM_INGEST_URL)}, grant ${before?.env?.SOPHIA_SERVICE_GRANT}`);
+          const x = during?.env ?? {};
+          if (x.SOPHIA_SERVICE_GRANT !== 'compute' || !x.WORKFLOW_EMPORIUM_INGEST_URL || !x.WORKFLOW_EMPORIUM_INGEST_BEARER || x.WORKFLOW_EMPORIUM_INGEST_BEARER !== x.MNEMOSYNE_MCP_ACCESS_TOKEN) bad.push(`with consent: grant ${x.SOPHIA_SERVICE_GRANT}, ingest URL ${Boolean(x.WORKFLOW_EMPORIUM_INGEST_URL)}, bearer is Compute's own token ${Boolean(x.WORKFLOW_EMPORIUM_INGEST_BEARER) && x.WORKFLOW_EMPORIUM_INGEST_BEARER === x.MNEMOSYNE_MCP_ACCESS_TOKEN}`);
+        }
+        ensure(!bad.length, bad.join('; '));
+        return 'both names refused by the verb ("cannot be overridden") and the call (owned_name); Compute without consent has neither; with consent, grant compute, the URL, and its own token as the bearer';
+      });
+      await t.check('runs-lane-records-land-with-consent', L, () => {
+        needLane();
+        if (noAgent) skip(noAgent);
+        ensure(during && !during.why, `cannot judge: ${during?.why}`);
+        const missing = Object.entries(during.counts).filter(([, n]) => !n).map(([k]) => k);
+        ensure(during.status === 200 && during.reply === MOCK, `the invoke with consent: HTTP ${during.status} ${during.reply}`);
+        ensure(!missing.length, `none of: ${missing.join(', ')} (counts ${JSON.stringify(during.counts)})`);
+        return Object.entries(during.counts).map(([k, n]) => `${k.replace('workflow#', 'wf:').replace('agent#', 'agt:')} ${n}`).join(', ') + ' (SPARQL through the door)';
+      });
+      await t.check('runs-lane-nothing-lands-without-consent', {}, () => {
+        if (noCompute || noAgent) skip(noCompute || noAgent);
+        ensure(before && !before.why, `cannot judge: ${before?.why}`);
+        ensure(before.status === 200 && before.reply === MOCK, `the invoke without consent: HTTP ${before.status} ${before.reply}`);
+        const landed = Object.entries(before.counts).filter(([, n]) => n).map(([k, n]) => `${k} ${n}`);
+        ensure(!landed.length, `landed without consent: ${landed.join(', ')}`);
+        return `the reply is the mock model's; no wf:Run, wf:AgentRun, agt:Session, agt:Run or agt:Turn`;
+      });
+      await t.check('runs-lane-run-record-rdf-only', L, async () => {
+        needLane();
+        const script = await ingest(G, { vocab: 'workflow', payload: { kind: 'workflow', parsed: { kind: 'run-record', name: 'n', scriptSha256: 'aa', script: 'return 1', run: { runId: 'wfr-x', status: 'done', startTimeMs: 1, endTimeMs: 2, totalTokens: 0, agentCount: 0, durationMs: 1, agents: [] } } } });
+        ensure(lane403(script) && /no phases, nodes, edges, script or judgment/.test(script.text), `a run-record carrying a script: HTTP ${script.status} ${script.text.slice(0, 140)}`);
+        if (noAgent) return `a run-record carrying a script is refused; Compute's own run not observed (${noAgent})`;
+        ensure(during && !during.why && Object.values(during.counts).some(Boolean), 'cannot judge: nothing landed with consent');
+        ensure(during.d1.docs === during.d0.docs && during.d1.folders === during.d0.folders, `documents ${during.d0.docs} -> ${during.d1.docs}, folders ${during.d0.folders} -> ${during.d1.folders}`);
+        return `Compute's run: ${during.d0.docs} documents and ${during.d0.folders} folders before and after; a run-record carrying a script is refused`;
+      });
+      const anchor = (localId) => ({ vocab: 'wf-agent-session-projection', payload: { kind: 'generic', records: [{ kind: 'WorkflowRunAnchor', localId }] } });
+      await t.check('runs-lane-refuses-other-vocab', L, async () => {
+        needLane();
+        const r = await ingest(G, { vocab: 'workflow', payload: { kind: 'generic', records: [{ kind: 'Operation', localId: 'x', operationId: 'x', method: 'POST', path: '/x', summary: 'x' }] } });
+        ensure(lane403(r) && /takes only a wf-agent-session-projection batch or a workflow run-record/.test(r.text), `a workflow Operation with the compute token: HTTP ${r.status} ${r.text.slice(0, 160)}`);
+        return `HTTP 403: ${r.json?.error?.slice(0, 120)}`;
+      });
+      await t.check('runs-lane-fence-localid', L, async () => {
+        needLane();
+        const out = await ingest(G, anchor('urn:sophia:mode:writer'));
+        const inside = await ingest(G, anchor('urn:sophia:wf-run:conformance-probe'));
+        ensure(lane403(out) && /localId must be an IRI in urn:sophia:wf-run:/.test(out.text), `an anchor at a Mode IRI: HTTP ${out.status} ${out.text.slice(0, 140)}`);
+        ensure(inside.status === 200, `an anchor inside the fence: HTTP ${inside.status} ${inside.text.slice(0, 140)}`);
+        return 'a record at urn:sophia:mode:writer: 403 "its localId must be an IRI in urn:sophia:wf-run:"; one in the fence: 200';
+      });
+      await t.check('runs-lane-no-replace-class', L, async () => {
+        needLane();
+        const r = await ingest(G, { ...anchor('urn:sophia:wf-run:x'), replace_class: true });
+        ensure(lane403(r) && /never replaces a whole class/.test(r.text), `replace_class with the compute token: HTTP ${r.status} ${r.text.slice(0, 140)}`);
+        return `HTTP 403: ${r.json?.error?.slice(0, 110)}`;
+      });
+      await t.check('runs-lane-refuses-agent-world-approval', L, async () => {
+        needLane();
+        const r = await ingest(G, { vocab: 'wf-agent-world-runtime', payload: { kind: 'generic', records: [{ kind: 'SessionApproval', localId: 'urn:sophia:agent:a:session:s:approval:1', inSession: 'urn:sophia:agent:a:session:s', approvalId: '1', approvalStatus: 'approved' }] } });
+        ensure(lane403(r), `a SessionApproval into :projection:agent-world with the compute token: HTTP ${r.status} ${r.text.slice(0, 140)}`);
+        return `HTTP 403: ${r.json?.error?.slice(0, 110)}`;
+      });
+      await t.check('runs-lane-token-cannot-sparql-update', L, async () => {
+        needLane();
+        const upd = `INSERT DATA { GRAPH <${gi('user:rdf')}> { <urn:conformance:x> <urn:conformance:y> "z" } }`;
+        const m = await e.mcp('sparql_update', { graphId: G, update: upd }, tok);
+        const d = await e.post(`${e.door(G)}/api/sparql/update`, { update: upd }, tok);
+        const landed = (await e.post(`${e.door(G)}/api/sparql/query`, { query: 'ASK { GRAPH ?g { <urn:conformance:x> ?p ?o } }' })).json?.boolean;
+        ensure(m.error?.code === -32003 && /rdf\.update/.test(m.error.message), `sparql_update over MCP: ${String(JSON.stringify(m.error ?? m.payload)).slice(0, 120)}`);
+        ensure(d.status === 403 && /rdf\.update/.test(d.text), `the door's sparql update: HTTP ${d.status} ${d.text.slice(0, 120)}`);
+        ensure(landed === false, `the triple landed (ASK ${landed})`);
+        return 'MCP sparql_update -32003 and the door route 403, both naming rdf.update; nothing written';
+      });
+      await t.check('runs-lane-token-limited-to-its-graphs', L, async () => {
+        needLane();
+        const r = await ingest(OTHER, anchor('urn:sophia:wf-run:x'));
+        const w = await e.mcp('write_document', { graphId: OTHER, document_id: 'x', content: 'x' }, tok);
+        ensure(r.status === 403 && /limited to the graphs ops-runs\b/.test(r.text), `a session batch to ${OTHER}: HTTP ${r.status} ${r.text.slice(0, 140)}`);
+        ensure(w.error?.code === -32004, `write_document to ${OTHER}: ${String(JSON.stringify(w.error ?? w.payload)).slice(0, 120)}`);
+        return `ingest to ${OTHER}: 403 "limited to the graphs ${G}"; write_document there: -32004`;
+      });
+      await t.check('run-doc-id-no-leading-dash', { known: 'run-doc-id-leading-dash' }, async () => {
+        const R = 'ops-rundoc';
+        await e.mcp('create_graph', { graph_id: R, title: R });
+        const user = `urn:mnemosyne:local:graph:${R}:user:rdf`;
+        await e.post(`${e.door(R)}/api/sparql/update`, { update: `INSERT DATA { GRAPH <${user}> { <urn:sophia:wf:${R}:grapevine.respond> a <http://mnemosyne.dev/workflow#Workflow> ; <http://mnemosyne.dev/workflow#name> "grapevine.respond" ; <http://mnemosyne.dev/workflow#scriptSha256> "aa" . } }` });
+        const r = await e.post(`/emporium/ingest/${R}`, { vocab: 'workflow', dry_run: false, payload: { kind: 'workflow', parsed: { kind: 'run-record', name: 'grapevine.respond', scriptSha256: 'bb', script: '', phases: [], nodes: [], edges: [],
+          run: { runId: 'wfr-abc', status: 'done', startTimeMs: 1, endTimeMs: 2, totalTokens: 0, agentCount: 1, durationMs: 1, agents: [{ label: 'agent', phaseIndex: 0, model: 'm', state: 'done', tokens: 0, toolCalls: 0, durationMs: 1, queuedAt: 1, startedAt: 1, cached: false }] } } } });
+        ensure(r.status === 200, `the owner's run-record: HTTP ${r.status} ${r.text.slice(0, 140)}`);
+        const ids = (r.json?.steps ?? []).map((x) => x.docId ?? x.folderId).filter(Boolean);
+        ensure(ids.length, `the ingest names no document: ${r.text.slice(0, 160)}`);
+        ensure(!ids.some((x) => x.startsWith('-')), `ids with a leading dash: ${ids.join(', ')}`);
+        return `a run-record for a workflow with no document link: ${[...new Set(ids)].join(', ')}`;
+      });
+      // Testimony is not authority: an agt:Agent the owner files into :projection:session through the session vocab
+      // (an agt:Mode cannot be placed there from outside: SPARQL update refuses the reserved graph, and the vocab has
+      // no Mode class), against the same filed into :user:rdf.
+      await t.check('testimony-projections-not-authority', { known: 'testimony-agent-listed' }, async () => {
+        const T = 'ops-testimony', AGT = 'http://mnemosyne.dev/agent#';
+        await e.mcp('create_graph', { graph_id: T, title: T });
+        const ga = 'agent-aaaaaaaaaaaaaaaa', gb = 'agent-bbbbbbbbbbbbbbbb', A = `urn:sophia:agent:${ga}`;
+        const filed = await e.post(`/emporium/ingest/${T}`, { vocab: 'wf-agent-session-projection', payload: { kind: 'generic', records: [
+          { kind: 'Agent', localId: A, agentId: ga, voicing: `${AGT}Monovocal`, hasVoice: [`${A}#voice:monovocal`] }, { kind: 'Voice', localId: `${A}#voice:monovocal`, voiceOf: A, voiceId: 'monovocal' }] } });
+        const mode = await e.post(`/emporium/ingest/${T}`, { vocab: 'wf-agent-session-projection', payload: { kind: 'generic', records: [{ kind: 'Mode', localId: 'urn:sophia:mode:planted', imageTransform: 'x' }] } });
+        const sq = await e.post(`${e.door(T)}/api/sparql/update`, { update: `INSERT DATA { GRAPH <urn:mnemosyne:local:graph:${T}:projection:session> { <urn:sophia:mode:planted> a <${AGT}Mode> } }` });
+        await e.post(`${e.door(T)}/api/sparql/update`, { update: `INSERT DATA { GRAPH <urn:mnemosyne:local:graph:${T}:user:rdf> { <urn:sophia:agent:${gb}> a <${AGT}Agent> . <urn:sophia:mode:authored> a <${AGT}Mode> ; <${AGT}imageTransform> "make it blue" . } }` });
+        const where = (await e.post(`${e.door(T)}/api/sparql/query`, { query: `ASK { GRAPH <urn:mnemosyne:local:graph:${T}:projection:session> { <${A}> a <${AGT}Agent> } }` })).json?.boolean;
+        ensure(filed.status === 200 && where === true, `setup: filing an agt:Agent into :projection:session: HTTP ${filed.status} ${filed.text.slice(0, 100)}; there: ${where}`);
+        const img = (agentId, extra = {}) => e.mcp('agent_self_image', { graphId: T, agentId, ...extra });
+        const dA = await img(ga, { action: 'describe' }), dB = await img(gb, { action: 'describe' });
+        await img(gb, { action: 'generate', generator: 'local-sigil', prompt: 'a small owl' });
+        const mA = await img(gb, { action: 'mode_variant', modeIri: 'urn:sophia:mode:authored', generator: 'local-sigil' });
+        const st = (await e.mcp('agent_status', { graphId: T })).payload;
+        const listed = (st?.agents ?? []).map((x) => x.agentId);
+        const inc = ((await e.mcp('list_graphs', {})).payload?.graphs ?? []).find((g) => g.graph_id === T)?.graphIncarnation;
+        const rep = await e.mcp('status', { graphId: T, graphIncarnation: inc, agentId: ga, bodyId: 'conformance', activity: 'a report for an agent known only as testimony', ttlSeconds: 60, origin: 'operator-reported' });
+        const seen = [
+          `agent_self_image describe: testimony-only agent ${dA.error ? `refused ("${dA.error.message.slice(0, 50)}")` : 'answered'}, the user:rdf agent ${dB.error ? 'refused' : 'answered'}`,
+          `an agt:Mode cannot be filed there (the session vocab: HTTP ${mode.status}; SPARQL update: HTTP ${sq.status}); a user:rdf Mode ${mA.error ? 'refused' : 'derives a variant'}`,
+          `agent_status lists [${listed.join(', ')}]`,
+          `status for the testimony-only agent: ${rep.error ? `refused ("${rep.error.message.slice(0, 50)}")` : 'accepted'}`,
+        ];
+        const bad = [];
+        if (!dA.error || dB.error) bad.push('agent_self_image');
+        if (mode.status < 400 || sq.status < 400 || mA.error) bad.push('mode');
+        if (listed.includes(ga)) bad.push('agent_status lists the agent filed only as testimony');
+        if (!rep.error) bad.push('status accepts a report for it');
+        ensure(!bad.length, `${bad.join('; ')}. What was seen: ${seen.join('; ')}`);
+        return seen.join('; ');
+      });
+    } finally { if (computeOn) await e.cli(['service', 'disable', 'choreograph']); await e.eng.stop(); }
+  });
+
   await reap(root);
   if (ownRoot && !ctx.keep) fs.rmSync(root, { recursive: true, force: true });
   return suite;
@@ -837,7 +1099,7 @@ INSERT DATA { GRAPH <urn:mnemosyne:local:graph:${G}:user:rdf> { <${wfUri}> a wf:
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const a = parseArgs(process.argv.slice(2));
   const t0 = Date.now();
-  const s = await runOps({ engine: a.engine && path.resolve(a.engine), oldEngine: (a['ops-old-engine'] || a['old-engine']) && path.resolve(a['ops-old-engine'] || a['old-engine']), archiveDir: a['engine-archive-dir'] && path.resolve(a['engine-archive-dir']), keep: a.keep });
+  const s = await runOps({ engine: a.engine && path.resolve(a.engine), grapevine: a.grapevine && path.resolve(a.grapevine), python: a.python && path.resolve(a.python), oldEngine: (a['ops-old-engine'] || a['old-engine']) && path.resolve(a['ops-old-engine'] || a['old-engine']), archiveDir: a['engine-archive-dir'] && path.resolve(a['engine-archive-dir']), keep: a.keep });
   printMatrix(s.sorted());
   console.log(`ops suite wall-clock ${((Date.now() - t0) / 1000).toFixed(1)} s`);
   process.exit(s.sorted().some((r) => r.result === 'fail' || r.result === 'error') ? 1 : 0);
