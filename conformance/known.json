@@ -235,6 +235,11 @@
       "status": "fixed",
       "fixedIn": "choreograph >= 5ea326c (session branch; in no release yet)",
       "what": "a session's message.completed did not carry the commandId of the command that asked (choreograph 53b0eb9 and the released 0.1.4 Compute)"
+    },
+    "grapevine-grant-unfenced": {
+      "status": "fixed",
+      "fixedIn": "engine >= 2f81013",
+      "what": "the grapevine grant held rdf.update on its whole graph: its token could write the owner's :user:rdf (conduct rules), the projections, the default graph, drop every graph and reach the full /emporium/ingest"
     }
   }
 }

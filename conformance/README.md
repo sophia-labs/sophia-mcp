@@ -301,7 +301,14 @@ Publishing an Operation: a workflow source in a code block, its `wf:Workflow` in
 
 The grapevine grant, on two graphs:
 - `grapevine-grant-needs-a-graph-list`: minting it with no `--graph` is refused.
-- `grapevine-grant-reads-and-updates-rdf`: SPARQL query and update on its graph, and 403 on the other graph.
+- `grapevine-grant-reads-and-updates-rdf`: judged by the token's scopes, as minted. On an engine whose grapevine grant holds `rdf.update.grapevine` (gardend >= 2f81013), the token reads the owner's conduct rule in `:user:rdf`, updates each of its four lanes (`:source:zulip`, `:source:matrix`, `:derived:grapevine`, `:grapevine:conduct`) and deletes from one. On an older engine it holds `rdf.update`, and the row checks a SPARQL query and update on its graph. Either way the other graph gets 403.
+- The fence (`grapevine-grant-unfenced`, fixed in engine >= 2f81013). Each refusal is a 403 naming the grapevine lanes, and `:user:rdf` is compared before and after:
+  - `grapevine-grant-cannot-write-the-owners-graph`: `:user:rdf`; the owner's rule is unchanged.
+  - `grapevine-grant-cannot-write-projections`: `:projection:session`, `:projection:api`, a made-up `:grapevine:made-up`, `:source:discord`.
+  - `grapevine-grant-cannot-write-the-default-graph`: INSERT DATA with no GRAPH.
+  - `grapevine-grant-fence-covers-with-and-using`: `WITH <:user:rdf>`, `USING <:user:rdf>` while writing a lane, a lane quad beside a `:user:rdf` quad, and a lane of another graph id under this graph's address.
+  - `grapevine-grant-cannot-clear-all`: DROP ALL, CLEAR ALL and DROP NAMED; its own lanes keep their quads.
+  - `grapevine-grant-cannot-reach-ingest`: the full `/emporium/ingest` that `rdf.update` used to open gets 403, and nothing lands.
 - `service-grant-only-with-owner-consent`: the `probe` fixture's manifest says `requestsGrant: grapevine`, and that alone gives it no `SOPHIA_SERVICE_GRANT` and no `SOPHIA_SERVICE_GRAPHS`. After `gardend service enable probe --grant grapevine --graph <g>` it has both.
 - An operations.invoke caller (the grapevine token), against a published Operation with Compute running:
   - `operations-invoke-caller-starts-published-operation`

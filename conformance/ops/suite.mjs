@@ -195,15 +195,87 @@ INSERT DATA { GRAPH <urn:mnemosyne:local:graph:${G}:user:rdf> { <${wfUri}> a wf:
         return `exit ${r.code}: ${(r.stderr || r.stdout).trim().split('\n')[0].slice(0, 140)}`;
       });
       const gv = await e.token('--grant', 'grapevine', '--graph', G);
+      // Is the grant fenced (gardend >= 2f81013): does its token hold rdf.update.grapevine in place of rdf.update?
+      const minted = await e.cli(['token', 'create', '--label', 'ops-gv-scopes', '--grant', 'grapevine', '--graph', G, '--json']);
+      const scopes = (() => { try { return JSON.parse(minted.stdout).record?.scopes ?? []; } catch { return []; } })();
+      const fenced = scopes.includes('rdf.update.grapevine');
+      const R = `urn:mnemosyne:local:graph:${G}`, U = `${R}:user:rdf`;
+      const LANES = [':source:zulip', ':source:matrix', ':derived:grapevine', ':grapevine:conduct'];
+      const upd = (update, bearer = gv) => e.post(`${e.door(G)}/api/sparql/update`, { update }, bearer);
+      const ins = (g) => `INSERT DATA { GRAPH <${g}> { <urn:sophia:grapevine:probe> <urn:p> "from-the-chat-edge" } }`;
+      const userRdf = async () => (await e.post(`${e.door(G)}/api/sparql/query`, { query: `SELECT ?s ?p ?o WHERE { GRAPH <${U}> { ?s ?p ?o } } ORDER BY ?s ?p ?o` })).text;
+      const rule = await upd(`INSERT DATA { GRAPH <${U}> { <urn:sophia:grapevine:room:r1> <http://mnemosyne.dev/grapevine#conduct> <urn:ops:c1> . <urn:ops:c1> <http://mnemosyne.dev/grapevine#maxAgentTurns> 3 } }`, e.eng.key);
+      const fenceSays = (r) => r.status === 403 && /grapevine lanes \(rdf\.update\.grapevine\) refuse this update/.test(r.text);
+      const F = { known: 'grapevine-grant-unfenced' };
+      const unfenced = `this engine's grapevine grant holds ${scopes.filter((x) => x.startsWith('rdf.update')).join(', ') || 'no rdf.update scope'}, not rdf.update.grapevine (it predates 2f81013)`;
+      const needFence = () => { ensure(gv && rule.status === 200, `setup: grapevine token ${Boolean(gv)}, the owner's rule HTTP ${rule.status}`); if (!fenced) fail(unfenced); };
+      const refusedAll = async (cases) => {
+        const before = await userRdf(); const bad = [];
+        for (const [label, u] of cases) { const r = await upd(u); if (!fenceSays(r)) bad.push(`${label}: HTTP ${r.status} ${r.text.slice(0, 110)}`); }
+        const after = await userRdf();
+        ensure(!bad.length, bad.join('; '));
+        ensure(before === after, ':user:rdf changed');
+        return `${cases.map(([l]) => l).join(', ')}: each 403 from the grapevine lanes' fence; :user:rdf unchanged`;
+      };
       await t.check('grapevine-grant-reads-and-updates-rdf', {}, async () => {
         ensure(gv, 'setup: could not mint a grapevine token for one graph');
-        const q = await e.post(`${e.door(G)}/api/sparql/query`, { query: 'ASK { ?s ?p ?o }' }, gv);
-        const u = await e.post(`${e.door(G)}/api/sparql/update`, { update: 'INSERT DATA { <urn:ops:t> <urn:ops:says> "testimony" }' }, gv);
         const oq = await e.post(`${e.door(O)}/api/sparql/query`, { query: 'ASK { ?s ?p ?o }' }, gv);
         const ou = await e.post(`${e.door(O)}/api/sparql/update`, { update: 'INSERT DATA { <urn:ops:t> <urn:ops:says> "x" }' }, gv);
-        ensure(q.status === 200 && u.status === 200, `on its graph: query HTTP ${q.status}, update HTTP ${u.status} ${u.text.slice(0, 100)}`);
         ensure(oq.status === 403 && ou.status === 403, `on another graph: query HTTP ${oq.status}, update HTTP ${ou.status}`);
-        return 'query and update on its graph; another graph refused (403)';
+        if (!fenced) {
+          // Before the fence: rdf.update on its whole graph.
+          const q = await e.post(`${e.door(G)}/api/sparql/query`, { query: 'ASK { ?s ?p ?o }' }, gv);
+          const u = await upd('INSERT DATA { <urn:ops:t> <urn:ops:says> "testimony" }');
+          ensure(q.status === 200 && u.status === 200, `on its graph: query HTTP ${q.status}, update HTTP ${u.status} ${u.text.slice(0, 100)}`);
+          return `an engine whose grant holds rdf.update (${unfenced}): query and update on its graph; another graph refused (403)`;
+        }
+        ensure(rule.status === 200, `setup: the owner's rule into :user:rdf: HTTP ${rule.status}`);
+        const read = await e.post(`${e.door(G)}/api/sparql/query`, { query: `SELECT ?o WHERE { GRAPH <${U}> { <urn:sophia:grapevine:room:r1> <http://mnemosyne.dev/grapevine#conduct> ?c . ?c ?p ?o } }` }, gv);
+        ensure(read.status === 200 && String(read.json?.rows?.[0]?.o ?? '').startsWith('"3"'), `the token reads the owner's rule in :user:rdf: HTTP ${read.status} ${read.text.slice(0, 120)}`);
+        const bad = [];
+        for (const l of LANES) { const r = await upd(ins(R + l)); if (r.status !== 200) bad.push(`${l}: HTTP ${r.status} ${r.text.slice(0, 100)}`); }
+        const del = await upd(`DELETE DATA { GRAPH <${R}:derived:grapevine> { <urn:sophia:grapevine:probe> <urn:p> "from-the-chat-edge" } }`);
+        if (del.status !== 200) bad.push(`DELETE DATA from :derived:grapevine: HTTP ${del.status}`);
+        ensure(!bad.length, bad.join('; '));
+        return `scopes ${scopes.join(', ')}: it reads the owner's rule; updates each of ${LANES.join(', ')} and deletes from :derived:grapevine; another graph refused (403)`;
+      });
+      await t.check('grapevine-grant-cannot-write-the-owners-graph', F, async () => {
+        needFence();
+        return refusedAll([[':user:rdf', ins(U)]]);
+      });
+      await t.check('grapevine-grant-cannot-write-projections', F, async () => {
+        needFence();
+        return refusedAll([[':projection:session', ins(`${R}:projection:session`)], [':projection:api', ins(`${R}:projection:api`)], ['a made-up :grapevine:made-up', ins(`${R}:grapevine:made-up`)], [':source:discord', ins(`${R}:source:discord`)]]);
+      });
+      await t.check('grapevine-grant-cannot-write-the-default-graph', F, async () => {
+        needFence();
+        return refusedAll([['INSERT DATA with no GRAPH', 'INSERT DATA { <urn:ops:s> <urn:ops:p> "x" }']]);
+      });
+      await t.check('grapevine-grant-fence-covers-with-and-using', F, async () => {
+        needFence();
+        return refusedAll([
+          ['WITH <:user:rdf> DELETE/INSERT', `WITH <${U}> DELETE { ?s <http://mnemosyne.dev/grapevine#conduct> ?c } INSERT { ?s <urn:p> "loose" } WHERE { ?s <http://mnemosyne.dev/grapevine#conduct> ?c }`],
+          ['USING <:user:rdf> while writing a lane', `INSERT { GRAPH <${R}:derived:grapevine> { ?s <urn:p> ?o } } USING <${U}> WHERE { ?s <urn:p> ?o }`],
+          ['a lane quad beside a :user:rdf quad', `INSERT DATA { GRAPH <${R}:derived:grapevine> { <urn:a> <urn:p> 1 } GRAPH <${U}> { <urn:a> <urn:p> 1 } }`],
+          ['a lane of another graph id under this address', ins('urn:mnemosyne:local:graph:ops-other:source:zulip')],
+        ]);
+      });
+      await t.check('grapevine-grant-cannot-clear-all', F, async () => {
+        needFence();
+        const own = await upd(ins(`${R}:source:zulip`));
+        ensure(own.status === 200, `setup: a quad in its own :source:zulip: HTTP ${own.status}`);
+        const out = await refusedAll([['DROP ALL', 'DROP ALL'], ['CLEAR ALL', 'CLEAR ALL'], ['DROP NAMED', 'DROP NAMED']]);
+        const still = (await e.post(`${e.door(G)}/api/sparql/query`, { query: `ASK { GRAPH <${R}:source:zulip> { ?s ?p ?o } }` })).json?.boolean;
+        ensure(still === true, 'the lanes it wrote are gone');
+        return `${out}; its own lanes still hold their quads`;
+      });
+      await t.check('grapevine-grant-cannot-reach-ingest', F, async () => {
+        needFence();
+        const r = await e.post(`/emporium/ingest/${G}`, { vocab: 'workflow', payload: { kind: 'generic', records: [{ kind: 'Operation', localId: 'gv.forged', operationId: 'gv.forged', method: 'POST', path: '/gv/forged', summary: 'forged' }] } }, gv);
+        const landed = (await e.post(`${e.door(G)}/api/sparql/query`, { query: `ASK { GRAPH ?g { <${R}:projection:api:operation:gv.forged> ?p ?o } }` })).json?.boolean;
+        ensure(r.status === 403, `generic ingest with the grapevine token: HTTP ${r.status} ${r.text.slice(0, 140)}`);
+        ensure(landed !== true, 'the Operation landed anyway');
+        return `HTTP 403 ${r.text.slice(0, 110)}; nothing landed`;
       });
       await t.check('service-grant-only-with-owner-consent', {}, async () => {
         const report = async () => { for (let i = 0; i < 75; i++) { const r = await e.req('GET', '/services/probe/report'); if (r.status === 200 && r.json) return r.json; await sleep(200); } return undefined; };
