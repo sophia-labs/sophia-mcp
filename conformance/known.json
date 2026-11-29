@@ -207,6 +207,20 @@
       "status": "fixed",
       "fixedIn": "engine >= 50cd76d",
       "what": "no service settings on the control plane (service_enable, service_disable, service_env_set, service_env_unset, service_grant_consent, service_grant_withdraw, service_settings): only the `gardend service` verbs could change them"
+    },
+    "runs-lane-absent": {
+      "status": "fixed",
+      "fixedIn": "engine >= b690fc0",
+      "what": "no runs lane: no `compute` grant profile (member + emporium.ingest.runs), so Sophia Compute could not file its runs' records (wf:Run, agt:Session, ...) with the owner's consent"
+    },
+    "run-doc-id-leading-dash": {
+      "status": "fixed",
+      "fixedIn": "engine >= b690fc0",
+      "what": "a run-record for a workflow with no document link made a run document whose id began with a dash"
+    },
+    "testimony-agent-listed": {
+      "status": "open",
+      "what": "an agt:Agent filed only as testimony in :projection:session (the session vocab takes Agent records) is listed by agent_status as an agent of the graph, and `status` accepts a body report for it; agent_self_image skips that graph as rdf_authority says every reader does"
     }
   }
 }
