@@ -11,20 +11,21 @@
 //!
 //! What it touches: the engine's control-plane calls (profile key, engines
 //! from 50cd76d): `service_enable` (start at boot, consent recorded or
-//! withdrawn, started), `service_disable`, `service_env_set`
-//! (`MATRIX_SERVER_NAME`, `MATRIX_CLIENT_PORT`), `service_settings` (names,
-//! never values); and the service routes (`/api/services/<id>/status|logs`,
-//! `/services/grapevine/healthz`). It writes no file of the engine's and
-//! never runs `gardend`; on an engine without those calls it refuses. It
-//! runs Grapevine's own `local-setup` (the owner's act of publishing its
-//! reply Operation). Of the homeserver's files it reads `owner.json` (the
-//! `user_id` alone: who the person is, and the server name it carries) and
-//! `provisioned.json` (whether the first run finished, and its room): the
-//! engine names neither anywhere else.
+//! withdrawn, started), `service_disable`, `service_env_set` and
+//! `service_env_unset` (`MATRIX_SERVER_NAME`, `MATRIX_CLIENT_PORT`),
+//! `service_settings` (names, never values); and
+//! the service routes (`/api/services/<id>/status|logs`,
+//! `/services/grapevine/healthz`, and the chat server's own
+//! `/services/matrix/status`: its name, owner, room, client address,
+//! federation and homeserver version). It writes no file of the engine's,
+//! reads no file of the chat server's, and never runs `gardend`; on an
+//! engine without those calls it refuses. It runs Grapevine's own
+//! `local-setup` (the owner's act of publishing its reply Operation).
 //!
 //! Never read or printed: the owner key (sent as a bearer only), the model
 //! key (checked by name: `OPENROUTER_API_KEY` in `services.env` or
-//! `services/choreograph.env`), the chat owner's password.
+//! `services/choreograph.env`), the chat owner's password (the verb names
+//! the file that keeps it; it never opens it).
 
 use std::io::{BufRead, IsTerminal};
 use std::path::PathBuf;
@@ -37,12 +38,13 @@ use super::{doors, Coded, Outcome, EXIT_NOT_OFFERED};
 
 pub const GRAPH: &str = "grapevine";
 pub const DEFAULT_SERVER_NAME: &str = "sophia.localhost";
-pub const DEFAULT_CLIENT_PORT: u16 = 8008;
 pub const AGENT_LOCALPART: &str = "_grapevine_sophia";
 pub const MODEL_KEY: &str = "OPENROUTER_API_KEY";
 pub const CONSENT_QUESTION: &str =
     "Grapevine will write the chat into the graph `grapevine` and ask its Agents to answer. Allow?";
 pub const NAME_IS_FOREVER: &str = "The chat server's name is fixed forever at the first start.";
+/// What the chat server's status route answers with.
+pub const MATRIX_STATUS_SCHEMA: &str = "sophia.grapevine.matrix-status.v1";
 const WAIT: Duration = Duration::from_secs(120);
 
 /// The engine, reached with the owner key.
@@ -95,6 +97,52 @@ impl Engine {
     fn services(&self) -> PathBuf {
         self.profile.join("services")
     }
+    /// The chat server's own account of itself, through the engine.
+    async fn matrix(&self) -> anyhow::Result<Matrix> {
+        let (code, v) = self.get("/services/matrix/status").await?;
+        Ok(match code {
+            200 if v["schema"] == MATRIX_STATUS_SCHEMA => Matrix::Status(v),
+            503 => Matrix::NotRunning,
+            c => Matrix::NoRoute(c),
+        })
+    }
+}
+
+/// What `GET /services/matrix/status` says.
+enum Matrix {
+    /// `sophia.grapevine.matrix-status.v1`.
+    Status(Value),
+    /// 503: the matrix service is not running.
+    NotRunning,
+    /// Any other answer: a Grapevine whose matrix service has no status
+    /// route (or one not up yet: only meaningful once the server is healthy).
+    NoRoute(u16),
+}
+
+/// The chat server's status, waiting (up to 30 s) while the engine says it
+/// is running or restarting but its route does not answer yet (a restart
+/// for a changed setting): stopped is 503 at once.
+async fn matrix_settled(e: &Engine) -> anyhow::Result<Matrix> {
+    let t0 = Instant::now();
+    loop {
+        let m = e.matrix().await?;
+        if matches!(m, Matrix::Status(_)) || t0.elapsed() > Duration::from_secs(30) {
+            return Ok(m);
+        }
+        let s = e.status("matrix").await?;
+        let healthy = s["state"] == "running" && s["health"]["ok"] == json!(true);
+        if !matches!(s["state"].as_str(), Some("running") | Some("restarting"))
+            || (healthy && matches!(m, Matrix::NoRoute(_)))
+        {
+            return Ok(m);
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// A Grapevine too old to describe its chat server; no file is read instead.
+fn too_old(verb: &str, code: u16) -> String {
+    format!("this Grapevine is too old for `sophia grapevine {verb}` to describe the chat server: its matrix service does not answer /services/matrix/status (HTTP {code}). Upgrade Grapevine")
 }
 
 /// Reach (start, if needed) the home's engine; the owner key from the home.
@@ -218,40 +266,32 @@ fn model_key_in(settings: &Value) -> bool {
         })
 }
 
-/// The chat owner from `owner.json` (its `user_id` alone): the one file of
-/// the homeserver's this reads, for who the person is and the server name.
-fn owner_user(e: &Engine) -> Option<String> {
-    let v: Value = serde_json::from_slice(
-        &std::fs::read(e.services().join("matrix").join("owner.json")).ok()?,
-    )
-    .ok()?;
-    v["user_id"].as_str().map(str::to_string)
+/// The settings row of one service (`service_settings`).
+fn row<'a>(settings: &'a Value, id: &str) -> &'a Value {
+    settings["services"]
+        .as_array()
+        .and_then(|a| a.iter().find(|s| s["serviceId"] == id))
+        .unwrap_or(&Value::Null)
 }
 
-/// The server name, once fixed (the owner's id carries it).
-fn server_name_fixed(e: &Engine) -> Option<String> {
-    owner_user(e).and_then(|u| u.split_once(':').map(|(_, n)| n.to_string()))
-}
-
-/// The port the chat server listens on for Matrix apps: the one sophia set
-/// (remembered), else the default; the engine lists settings by name only.
-fn client_port(e: &Engine, settings: &Value) -> (u16, bool) {
-    let set = settings["services"].as_array().is_some_and(|a| {
-        a.iter().any(|s| {
-            s["serviceId"] == "matrix"
-                && s["env"]
-                    .as_array()
-                    .is_some_and(|n| n.iter().any(|x| x == "MATRIX_CLIENT_PORT"))
-        })
-    });
-    let noted = crate::cli_state::data_dir_for_process()
-        .and_then(|d| crate::cli_state::note(&d, &e.profile))
-        .and_then(|n| n.grapevine_client_port);
-    match (set, noted) {
-        (true, Some(p)) => (p, true),
-        (true, None) => (DEFAULT_CLIENT_PORT, false),
-        (false, _) => (DEFAULT_CLIENT_PORT, true),
+/// Yes, no, or (no flag, no terminal) not answered.
+fn answer(yes: bool, no: bool, question: &str) -> anyhow::Result<Option<bool>> {
+    if yes {
+        return Ok(Some(true));
     }
+    if no {
+        return Ok(Some(false));
+    }
+    if !std::io::stdin().is_terminal() {
+        return Ok(None);
+    }
+    eprint!("{question} [y/N] ");
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line)?;
+    Ok(Some(matches!(
+        line.trim().to_ascii_lowercase().as_str(),
+        "y" | "yes"
+    )))
 }
 
 /// A service that stopped itself for its owner: say its reason and stop.
@@ -368,17 +408,8 @@ async fn require_installed(e: &Engine) -> anyhow::Result<(bool, bool, bool)> {
 
 async fn setup(a: &super::GrapevineSetupArgs) -> anyhow::Result<Outcome> {
     let json_out = a.common.json;
-    // Consent first, in words, before anything starts.
-    let consent = if a.allow {
-        true
-    } else if a.decline {
-        false
-    } else if std::io::stdin().is_terminal() {
-        eprint!("{CONSENT_QUESTION} [y/N] ");
-        let mut line = String::new();
-        std::io::stdin().lock().read_line(&mut line)?;
-        matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
-    } else {
+    // Both consents first, in words, before anything starts.
+    let Some(consent) = answer(a.allow, a.decline, CONSENT_QUESTION)? else {
         return Ok(Outcome::result(
             2,
             json!({"question": CONSENT_QUESTION, "answer": ["--allow-grapevine", "--no-grapevine"]}),
@@ -388,10 +419,13 @@ async fn setup(a: &super::GrapevineSetupArgs) -> anyhow::Result<Outcome> {
     let e = engine(&a.common, &a.engine).await?;
     let (_, _, compute_installed) = require_installed(&e).await?;
     let mut out = json!({"home": e.profile.display().to_string(), "consent": consent});
+    let settings = e.settings().await?;
 
-    // 0. The permanent name, said before the first start.
-    let name = match server_name_fixed(&e) {
-        Some(fixed) => {
+    // 0. The permanent name, said before the first start. The chat server
+    // names itself once it runs; before that its route answers 503.
+    match matrix_settled(&e).await? {
+        Matrix::Status(m) => {
+            let fixed = m["serverName"].as_str().unwrap_or("?").to_string();
             if let Some(asked) = &a.server_name {
                 if asked != &fixed {
                     bail!("the chat server's name is already {fixed}, fixed forever at its first start; it cannot become {asked}");
@@ -401,9 +435,8 @@ async fn setup(a: &super::GrapevineSetupArgs) -> anyhow::Result<Outcome> {
                 json_out,
                 &format!("Chat server name: {fixed} (fixed at its first start)."),
             );
-            fixed
         }
-        None => {
+        _ => {
             let name = a
                 .server_name
                 .clone()
@@ -411,7 +444,15 @@ async fn setup(a: &super::GrapevineSetupArgs) -> anyhow::Result<Outcome> {
             if name.is_empty() || name.contains(char::is_whitespace) {
                 bail!("{name:?} is not a server name");
             }
-            say(json_out, &format!("{NAME_IS_FOREVER} It will be {name}. (Choose another with --server-name before the first start.)"));
+            let named = row(&settings, "matrix")["env"]
+                .as_array()
+                .is_some_and(|n| n.iter().any(|x| x == "MATRIX_SERVER_NAME"));
+            let will = if a.server_name.is_none() && named {
+                "the MATRIX_SERVER_NAME you set".to_string()
+            } else {
+                name.clone()
+            };
+            say(json_out, &format!("{NAME_IS_FOREVER} At its first start it will be {will}; a chat server that has started before keeps the name it has. (Choose another with --server-name before the first start.)"));
             if a.server_name.is_some() {
                 e.control(
                     "service_env_set",
@@ -420,25 +461,20 @@ async fn setup(a: &super::GrapevineSetupArgs) -> anyhow::Result<Outcome> {
                 .await?;
             }
             out["nameIsForever"] = json!(NAME_IS_FOREVER);
-            name
         }
-    };
+    }
     if let Some(p) = a.client_port {
         e.control(
             "service_env_set",
             json!({"serviceId": "matrix", "name": "MATRIX_CLIENT_PORT", "value": p.to_string()}),
         )
         .await?;
-        if let Some(d) = crate::cli_state::data_dir_for_process() {
-            crate::cli_state::update_note(&d, &e.profile, |n| n.grapevine_client_port = Some(p));
-        }
     }
-    let port = client_port(&e, &e.settings().await?).0;
 
-    // 1. The chat server.
+    // 1. The chat server: healthy, then its own status says the first run
+    // finished.
     say(json_out, "1. Starting the chat server …");
     enable(&e, "matrix", None).await?;
-    let provisioned = e.services().join("matrix").join("provisioned.json");
     let st = until("the chat server", || async {
         let s = e.status("matrix").await?;
         needs_owner(&s, "the chat server")?;
@@ -457,19 +493,38 @@ async fn setup(a: &super::GrapevineSetupArgs) -> anyhow::Result<Outcome> {
             }
             _ => {}
         }
-        let healthy = s["state"] == "running" && s["health"]["ok"] == json!(true);
-        Ok((healthy && provisioned.is_file()).then_some(s))
+        if !(s["state"] == "running" && s["health"]["ok"] == json!(true)) {
+            return Ok(None);
+        }
+        match e.matrix().await? {
+            Matrix::Status(m) if m["provisioned"] == json!(true) => Ok(Some(m)),
+            Matrix::Status(_) | Matrix::NotRunning => Ok(None),
+            Matrix::NoRoute(code) => Err(Coded::new(1, too_old("setup", code)).into()),
+        }
     })
-    .await
-    .map_err(|err| anyhow!("{err}"));
-    let st = match st {
-        Ok(s) => s,
+    .await;
+    let m = match st {
+        Ok(m) => m,
+        Err(err) if err.downcast_ref::<Coded>().is_some() => return Err(err),
         Err(err) => {
+            let said = err.to_string();
+            if a.server_name.is_some() && said.contains("cannot change to") {
+                // The server kept its name; take back the name asked for, so
+                // the next start is not refused too.
+                let _ = e
+                    .control(
+                        "service_env_unset",
+                        json!({"serviceId": "matrix", "name": "MATRIX_SERVER_NAME"}),
+                    )
+                    .await;
+                bail!("the chat server's name is fixed forever at its first start: {said}. The name you asked for was taken back; run this again without --server-name");
+            }
             let s = e.status("matrix").await.unwrap_or(Value::Null);
             let logs = last_lines(&e.logs("matrix", 20).await, 20);
+            let unfinished = matches!(e.matrix().await, Ok(Matrix::Status(m)) if m["provisioned"] != json!(true));
             let lead = match s["state"].as_str() {
                 Some("restarting") | Some("error") => "The chat server keeps stopping".to_string(),
-                Some("running") if !provisioned.is_file() => {
+                Some("running") if unfinished => {
                     "The chat server started but did not finish its first run".to_string()
                 }
                 _ => format!("The chat server did not start: {err}"),
@@ -477,7 +532,7 @@ async fn setup(a: &super::GrapevineSetupArgs) -> anyhow::Result<Outcome> {
             bail!("{lead}\n{logs}");
         }
     };
-    out["matrix"] = json!({"state": st["state"], "healthy": true});
+    out["matrix"] = json!({"state": "running", "healthy": true, "homeserver": m["homeserver"]});
 
     // 2. The model key, by name only.
     let key = model_key_in(&e.settings().await?);
@@ -522,6 +577,7 @@ async fn setup(a: &super::GrapevineSetupArgs) -> anyhow::Result<Outcome> {
     }
 
     // 4. Sophia Compute: a warning when it does not run.
+    let graphs = [GRAPH];
     let mut compute = false;
     if compute_installed {
         say(json_out, "3. Starting Sophia Compute …");
@@ -565,7 +621,7 @@ async fn setup(a: &super::GrapevineSetupArgs) -> anyhow::Result<Outcome> {
         say(json_out, "4. Starting Grapevine (you allowed it) …");
         // The engine records the consent, restarts Grapevine if it changed
         // (a running one holds the token it started with), and starts it.
-        let started = enable(&e, "grapevine", Some(("grapevine", &[GRAPH]))).await?;
+        let started = enable(&e, "grapevine", Some(("grapevine", &graphs[..]))).await?;
         if started.to_string().contains("starts after matrix") {
             bail!("the chat server is not healthy yet: wait for it, then run this again");
         }
@@ -603,30 +659,49 @@ async fn setup(a: &super::GrapevineSetupArgs) -> anyhow::Result<Outcome> {
         out["grapevine"] = json!({"state": "stopped", "declined": true});
     }
 
-    // 6. Tell the person.
+    // 6. Tell the person, from the chat server's own status.
     let (model_backed, words) = reply_words(&reply, key, compute);
     out["replies"] = json!({"modelBacked": model_backed, "words": words});
-    let (text, info) = tell(&e, &name, port, consent, &words);
+    let (text, info) = tell(&e, &m, consent, &words);
     out["chat"] = info;
     Ok(Outcome::ok(out, text))
 }
 
+/// Where chat is reachable, as the chat server reports it.
+fn reach_words(m: &Value) -> (bool, String) {
+    let local = m["client"]["address"] == "127.0.0.1" && m["federationOff"] == json!(true);
+    if local {
+        (true, "127.0.0.1 only, federation off".into())
+    } else {
+        (
+            false,
+            format!(
+                "not this computer only: the chat server listens on {} with federation {}",
+                m["client"]["address"].as_str().unwrap_or("?"),
+                if m["federationOff"] == json!(true) {
+                    "off"
+                } else {
+                    "not off"
+                }
+            ),
+        )
+    }
+}
+
 /// What the person needs to use chat: never the password.
-fn tell(e: &Engine, name: &str, port: u16, consent: bool, replies: &str) -> (String, Value) {
-    // provisioned.json: the room the first run made; the engine names it
-    // nowhere else.
-    let prov: Value = std::fs::read(e.services().join("matrix").join("provisioned.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or(Value::Null);
-    let user = owner_user(e).unwrap_or_else(|| "?".into());
+fn tell(e: &Engine, m: &Value, consent: bool, replies: &str) -> (String, Value) {
+    let name = m["serverName"].as_str().unwrap_or("?");
+    let user = m["ownerUserId"].as_str().unwrap_or("?");
+    let client = m["client"]["url"].as_str().unwrap_or("?");
     let agent = format!("@{AGENT_LOCALPART}:{name}");
-    let client = format!("http://127.0.0.1:{port}");
     let mut t = vec![
         format!("Your chat user is {user}."),
         format!("Its first password is kept in {}, which only you can read. Change it in your Matrix app.", e.services().join("matrix").join("owner.json").display()),
         format!("Point a Matrix app at {client} on this computer."),
     ];
+    if m["client"]["stable"] != json!(true) {
+        t.push("That port changes at each start of the chat server (no MATRIX_CLIENT_PORT is set); `sophia grapevine setup --client-port <port>` fixes it.".into());
+    }
     if consent {
         t.push(format!("In the space Sophia, the room General: mention {agent} to ask the Agent. It answers in a thread."));
         t.push(format!("Replies: {replies}."));
@@ -634,17 +709,24 @@ fn tell(e: &Engine, name: &str, port: u16, consent: bool, replies: &str) -> (Str
         t.push("Grapevine is off (you did not allow it): the chat server runs, but nothing answers in it and nothing is written into the graph.".into());
     }
     t.push(format!("The server name {name} is fixed forever."));
-    t.push("Chat is reachable from this computer only.".into());
+    let (local, reach) = reach_words(m);
+    t.push(if local {
+        "Chat is reachable from this computer only.".to_string()
+    } else {
+        format!("Chat is {reach}.")
+    });
     (
         t.join("\n"),
-        json!({"user": user, "client": client, "room": prov["room_id"], "space": prov["space_id"],
-               "agent": agent, "serverName": name}),
+        json!({"user": user, "client": client, "clientStable": m["client"]["stable"],
+               "room": m["roomId"], "space": m["spaceId"], "agent": agent, "serverName": name,
+               "homeserver": m["homeserver"], "localOnly": local}),
     )
 }
 
 async fn status(a: &super::GrapevineArgs) -> anyhow::Result<Outcome> {
     let e = engine(&a.common, &a.engine).await?;
     require_installed(&e).await?;
+    let matrix = e.matrix().await?;
     let mut rows = Vec::new();
     let mut text = Vec::new();
     let mut running = std::collections::BTreeMap::new();
@@ -659,10 +741,20 @@ async fn status(a: &super::GrapevineArgs) -> anyhow::Result<Outcome> {
             id,
             s["state"] == "running" && (healthy || id == "grapevine"),
         );
+        let version = match (&matrix, id) {
+            (Matrix::Status(m), "matrix") => m["homeserver"]["version"].as_str().map(|v| {
+                format!(
+                    " ({} {v})",
+                    m["homeserver"]["name"].as_str().unwrap_or("homeserver")
+                )
+            }),
+            _ => None,
+        };
         text.push(format!(
-            "{label:<15} {:<11}{}{}",
+            "{label:<15} {:<11}{}{}{}",
             s["state"].as_str().unwrap_or("?"),
             if healthy { " healthy" } else { "" },
+            version.unwrap_or_default(),
             s["reason"]
                 .as_str()
                 .map(|r| format!(" ({r})"))
@@ -670,38 +762,71 @@ async fn status(a: &super::GrapevineArgs) -> anyhow::Result<Outcome> {
         ));
         rows.push(json!({"service": id, "state": s["state"], "healthy": healthy, "pid": s["pid"], "configured": s["configured"], "reason": s["reason"], "lastError": s["lastError"]}));
     }
-    let name = server_name_fixed(&e);
     let settings = e.settings().await?;
-    let (port, port_known) = client_port(&e, &settings);
-    let prov: Value = std::fs::read(e.services().join("matrix").join("provisioned.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or(Value::Null);
     let reply = crate::cli_state::data_dir_for_process()
         .and_then(|d| crate::cli_state::note(&d, &e.profile))
         .and_then(|n| n.grapevine_reply)
         .unwrap_or_else(|| "program".into());
     let key = model_key_in(&settings);
     let (model_backed, words) = reply_words(&reply, key, running["choreograph"]);
-    let client = if port_known {
-        format!("http://127.0.0.1:{port}")
-    } else {
-        "http://127.0.0.1:<the MATRIX_CLIENT_PORT you set>".to_string()
-    };
-    let consented = settings["services"].as_array().is_some_and(|a| {
-        a.iter()
-            .any(|s| s["serviceId"] == "grapevine" && s["grant"].is_object())
-    });
-    match (&name, prov["room_id"].as_str()) {
-        (Some(n), Some(room)) => {
-            text.push(format!("room: {room} (space Sophia, room General) on {n}, at {client} from a Matrix app on this computer"));
-            text.push(format!("ask: mention @{AGENT_LOCALPART}:{n}"));
+    let consented = row(&settings, "grapevine")["grant"].is_object();
+    let mut code = 0;
+    let mut out = json!({"home": e.profile.display().to_string(), "services": rows,
+        "consent": consented, "modelBacked": model_backed && consented, "replies": words,
+        "modelKeySet": key,
+        "serverName": null, "client": null, "room": null, "space": null, "owner": null,
+        "agent": null, "homeserver": null, "localOnly": null});
+    let reach = match &matrix {
+        Matrix::Status(m) => {
+            let name = m["serverName"].as_str().unwrap_or("?");
+            let client = m["client"]["url"].as_str().unwrap_or("?");
+            let (local, reach) = reach_words(m);
+            let reach = format!("{reach} (as the chat server reports it)");
+            out["matrixStatus"] = json!("answered");
+            out["serverName"] = m["serverName"].clone();
+            out["client"] = m["client"]["url"].clone();
+            out["clientStable"] = m["client"]["stable"].clone();
+            out["homeserver"] = m["homeserver"].clone();
+            out["localOnly"] = json!(local);
+            if m["provisioned"] == json!(true) {
+                out["room"] = m["roomId"].clone();
+                out["space"] = m["spaceId"].clone();
+                out["owner"] = m["ownerUserId"].clone();
+                out["agent"] = json!(format!("@{AGENT_LOCALPART}:{name}"));
+                text.push(format!(
+                    "room: {} (space Sophia, room General) on {name}, at {client} from a Matrix app on this computer{}",
+                    m["roomId"].as_str().unwrap_or("?"),
+                    if m["client"]["stable"] == json!(true) { "" } else { " (that port changes at each start: no MATRIX_CLIENT_PORT is set)" }
+                ));
+                text.push(format!(
+                    "owner: {}",
+                    m["ownerUserId"].as_str().unwrap_or("?")
+                ));
+                text.push(format!("ask: mention @{AGENT_LOCALPART}:{name}"));
+            } else {
+                text.push("room: none yet (the chat server has not finished its first run: `sophia grapevine setup`)".into());
+            }
+            reach
         }
-        _ => text.push(
-            "room: none yet (the chat server has not had its first run: `sophia grapevine setup`)"
-                .into(),
-        ),
-    }
+        Matrix::NotRunning => {
+            out["matrixStatus"] = json!("not running");
+            text.push("room: not shown while the chat server is not running (`sophia grapevine setup` starts it)".into());
+            "not known while the chat server is not running".to_string()
+        }
+        Matrix::NoRoute(c) if running["matrix"] => {
+            out["matrixStatus"] = json!("no status route");
+            let said = too_old("status", *c);
+            out["error"] = json!(said);
+            text.push(said);
+            code = 1;
+            "not known: this Grapevine does not say".to_string()
+        }
+        Matrix::NoRoute(_) => {
+            out["matrixStatus"] = json!("not answering");
+            text.push("room: not shown: the chat server is not answering yet".into());
+            "not known while the chat server is not answering".to_string()
+        }
+    };
     text.push(format!(
         "replies: {}",
         if !consented {
@@ -713,15 +838,8 @@ async fn status(a: &super::GrapevineArgs) -> anyhow::Result<Outcome> {
             format!("not model-backed: {words}")
         }
     ));
-    text.push("reach: 127.0.0.1 only, federation off (as the chat service configures it)".into());
-    Ok(Outcome::ok(
-        json!({"home": e.profile.display().to_string(), "services": rows, "serverName": name,
-               "client": client, "room": prov["room_id"], "space": prov["space_id"],
-               "agent": name.as_ref().map(|n| format!("@{AGENT_LOCALPART}:{n}")),
-               "consent": consented, "modelBacked": model_backed && consented, "replies": words,
-               "modelKeySet": key, "localOnly": true}),
-        text.join("\n"),
-    ))
+    text.push(format!("reach: {reach}"));
+    Ok(Outcome::result(code, out, text.join("\n")))
 }
 
 async fn off(a: &super::GrapevineArgs) -> anyhow::Result<Outcome> {

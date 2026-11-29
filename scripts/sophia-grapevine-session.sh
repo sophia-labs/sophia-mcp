@@ -5,6 +5,9 @@
 #   sophia grapevine setup (no consent: exit 2, nothing changed)
 #   sophia grapevine setup --allow-grapevine --client-port <free>
 #   a message mentioning the Agent, answered in its thread
+#   status and setup again with the chat server's folder hidden: they read
+#     nothing of it (an empty folder with decoy files mounted over it, in a
+#     mount namespace of their own; their answers come from the engine)
 #   sophia grapevine status; sophia grapevine off; nothing left running
 #
 #   SOPHIA_TEST_GARDEND=<gardend copy> SOPHIA_TEST_TUWUNEL=<tuwunel> \
@@ -12,7 +15,8 @@
 #   [SOPHIA_TEST_COMPUTE=<a release's services/choreograph>] scripts/sophia-grapevine-session.sh
 #
 # The services are laid out as Grapevine's scripts/local_chat_run.py does
-# (no release carries them yet). Needs: cargo, jq, python3. Stops everything.
+# (no release carries them yet). Needs: cargo, jq, python3, and unshare with
+# the right to mount (root, or a user namespace). Stops everything.
 set -euo pipefail
 
 : "${SOPHIA_TEST_GARDEND:?set SOPHIA_TEST_GARDEND to a gardend (a copy)}"
@@ -96,8 +100,44 @@ step "python3 scripts/matrix-ask.py <profile> http://127.0.0.1:<port> 'is the fe
 reply="$(python3 -I "$repo/scripts/matrix-ask.py" "$HOME/sophia" "http://127.0.0.1:$port" "is the fence holding?")" || fail "no reply: $reply"
 echo "$reply" | jq -c '{agent, reply}'
 
+# The verbs read nothing of the chat server's folder: run them in a mount
+# namespace where services/matrix is an empty tmpfs holding decoys
+# (owner.json and provisioned.json naming another owner and room). Had a
+# verb read either, the decoy would show; it must show the chat server's own
+# answer instead. The services themselves run outside and see the real folder.
+real_owner="$(jq -r .user_id "$HOME/sophia/services/matrix/owner.json")"
+real_room="$(jq -r .room_id "$HOME/sophia/services/matrix/provisioned.json")"
+hidden() {
+  local inner; inner="$(printf '%q ' "$@")"
+  unshare -m --propagation private sh -c '
+    m="$1"; shift
+    mount -t tmpfs -o mode=000 none "$m" || exit 97
+    printf %s "{\"user_id\":\"@decoy:not-this-server\",\"password\":\"decoy\"}" > "$m/owner.json"
+    printf %s "{\"room_id\":\"!decoy:not-this-server\",\"space_id\":\"!decoy-space:not-this-server\"}" > "$m/provisioned.json"
+    chmod 000 "$m"/*.json
+    eval "$*"' hidden "$HOME/sophia/services/matrix" "$inner" </dev/null
+}
+# The control: a reader in that namespace sees the decoy.
+seen="$(hidden jq -r .user_id "$HOME/sophia/services/matrix/owner.json")"
+echo "(in the namespace, owner.json names $seen; outside, $real_owner)"
+[ "$seen" = "@decoy:not-this-server" ] || fail "the folder was not hidden: $seen"
+step sophia grapevine status "(services/matrix hidden: an empty folder of decoys)"
+set +e; out="$(hidden "$sophia" grapevine status --json)"; code=$?; set -e
+[ "$code" = 0 ] || fail "status with the folder hidden: exit $code $out"
+jq -c '{owner, room, client, homeserver, localOnly}' <<<"$out"
+grep -q decoy <<<"$out" && fail "status read the chat server's folder: $out"
+[ "$(jq -r .owner <<<"$out")" = "$real_owner" ] && [ "$(jq -r .room <<<"$out")" = "$real_room" ] || fail "status: not the real owner and room: $out"
+step sophia grapevine setup --allow-grapevine "(services/matrix hidden)"
+set +e; out="$(hidden "$sophia" grapevine setup --allow-grapevine)"; code=$?; set -e
+echo "$out"; [ "$code" = 0 ] || fail "setup with the folder hidden: exit $code"
+grep -q decoy <<<"$out" && fail "setup read the chat server's folder"
+grep -qF "Your chat user is $real_owner." <<<"$out" || fail "setup: not the real owner"
+echo "(neither verb read the folder: no decoy in their answers, the real owner and room from the engine)"
+
+
 step sophia grapevine status
 try "$sophia" grapevine status; echo "$out"; [ "$code" = 0 ] || fail "exit $code"
+grep -Eq "^chat server +running +healthy \(tuwunel [0-9]" <<<"$out" || fail "status: no homeserver version"
 try "$sophia" grapevine status --json
 jq -e '[.services[] | select(.service != "choreograph") | .state] == ["running","running"] and .localOnly == true and (.room | startswith("!"))' <<<"$out" >/dev/null || fail "status: $out"
 

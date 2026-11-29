@@ -420,8 +420,8 @@ pub enum GrapevineVerb {
     /// first start), the chat graph, Sophia Compute, and Grapevine with your
     /// consent. Safe to run again.
     Setup(GrapevineSetupArgs),
-    /// The three services, the room a Matrix app uses, and whether replies
-    /// are model-backed.
+    /// The three services, the chat server's own account (room, owner,
+    /// address, homeserver version), and whether replies are model-backed.
     Status(GrapevineArgs),
     /// Stop the three services (Grapevine's grant withdrawn) and say what
     /// stays on disk.
