@@ -11,6 +11,8 @@
 #   with Sophia Compute: the model-backed reply on Compute's built-in mock
 #     model, without consent to run records (the reply arrives, the graph
 #     holds no wf:Run and no agt:Session), then with it (it holds both)
+#   agent sessions allowed, then declined: the grant on disk and in the
+#     engine's settings, and status saying what Grapevine's health says
 #   sophia grapevine status; sophia grapevine off; nothing left running
 #
 #   SOPHIA_TEST_GARDEND=<gardend copy> SOPHIA_TEST_TUWUNEL=<tuwunel> \
@@ -216,6 +218,45 @@ if [ "$records" = yes ]; then
   grep -q "and now\|Mock sandbox validation" <<<"$texts" && fail "a run record holds message text"
   echo "  (no record holds the message or the reply text)"
 fi
+
+# The third consent: agent sessions (Grapevine's grapevine-sessions grant).
+# Whether a reply then goes by a session depends on the Grapevine and
+# Compute builds; asserted here: the consent, the grant as the engine's
+# settings report it (through status) and on disk, and that status says
+# what Grapevine's own health says.
+healthz() {
+  python3 -I - "$HOME/sophia" <<'PY'
+import json, sys, urllib.request
+p = sys.argv[1]
+api = json.load(open(f"{p}/loopback.json"))["apiUrl"].rstrip("/")
+key = json.load(open(f"{p}/selfhost-key.json"))["key"]
+req = urllib.request.Request(f"{api}/services/grapevine/healthz", headers={"authorization": f"Bearer {key}", "origin": "http://127.0.0.1"})
+print(urllib.request.urlopen(req, timeout=10).read().decode())
+PY
+}
+says_health() {
+  local h; h="$(healthz)"
+  try "$sophia" grapevine status --json
+  jq -c '.agentSessions' <<<"$out"
+  echo "  healthz: $(jq -c '{replies, replies_reason}' <<<"$h")"
+  [ "$(jq -c '[.agentSessions.replies, .agentSessions.repliesReason]' <<<"$out")" = "$(jq -c '[.replies, .replies_reason]' <<<"$h")" ] || fail "status does not say what healthz says"
+  "$sophia" grapevine status | grep -E '^(conversations|agent sessions):' | sed 's/^/  /'
+}
+step sophia grapevine setup --allow-grapevine --allow-agent-sessions
+try "$sophia" grapevine setup --allow-grapevine --allow-agent-sessions; echo "$out" | grep -E "Agent sessions|^4\." ; [ "$code" = 0 ] || fail "exit $code"
+if grep -q "cannot continue conversations" <<<"$out"; then
+  echo "(this engine or this Grapevine does not take the grapevine-sessions grant: Grapevine runs on the plain one)"
+  jq -e '.grant == "grapevine"' "$HOME/sophia/services/grapevine.grant.json" >/dev/null || fail "not the plain grant"
+else
+  jq -e '.grant == "grapevine-sessions" and .graphs == ["grapevine"]' "$HOME/sophia/services/grapevine.grant.json" >/dev/null || fail "no grapevine-sessions grant on disk"
+  says_health
+  jq -e '.agentSessions.allowed == true and .agentSessions.grant == "grapevine-sessions"' <<<"$out" >/dev/null || fail "status: $out"
+fi
+step sophia grapevine setup --allow-grapevine --no-agent-sessions
+try "$sophia" grapevine setup --allow-grapevine --no-agent-sessions; echo "$out" | grep -E "Agent sessions|^4\."; [ "$code" = 0 ] || fail "exit $code"
+jq -e '.grant == "grapevine" and .graphs == ["grapevine"]' "$HOME/sophia/services/grapevine.grant.json" >/dev/null || fail "declining did not give the plain grant"
+says_health
+jq -e '.agentSessions.allowed == false and .agentSessions.grant == "grapevine"' <<<"$out" >/dev/null || fail "status: $out"
 
 step sophia grapevine status
 try "$sophia" grapevine status; echo "$out"; [ "$code" = 0 ] || fail "exit $code"
