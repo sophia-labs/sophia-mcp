@@ -10,10 +10,11 @@
 //! come from there.
 //!
 //! What it touches: the engine's control-plane calls (profile key, engines
-//! from 50cd76d): `service_enable` (start at boot, consent recorded or
-//! withdrawn, started), `service_disable`, `service_env_set` and
+//! from 50cd76d): `service_enable` (start at boot, consent recorded,
+//! started), `service_disable` (off, consent withdrawn),
+//! `service_grant_withdraw` (a declined consent), `service_env_set` and
 //! `service_env_unset` (`MATRIX_SERVER_NAME`, `MATRIX_CLIENT_PORT`),
-//! `service_grant_withdraw`, `service_settings` (names, never values); and
+//! `service_settings` (names, never values); and
 //! the service routes (`/api/services/<id>/status|logs`,
 //! `/services/grapevine/healthz`, and the chat server's own
 //! `/services/matrix/status`: its name, owner, room, client address,
@@ -355,8 +356,10 @@ fn needs_owner(s: &Value, label: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `service_enable`: on at boot, consent recorded (or an earlier one
-/// withdrawn when `grant` is None), a needs-owner state cleared, started.
+/// `service_enable`: on at boot, consent recorded (with `grant`), a
+/// needs-owner state cleared, started. Without a grant an earlier consent
+/// stands on engines from c047347 and is withdrawn on older ones: callers
+/// pass the grant to keep one and call `service_grant_withdraw` to end one.
 async fn enable(e: &Engine, id: &str, grant: Option<(&str, &[&str])>) -> anyhow::Result<Value> {
     let mut args = json!({"serviceId": id});
     if let Some((g, graphs)) = grant {
@@ -628,12 +631,21 @@ async fn setup(a: &super::GrapevineSetupArgs) -> anyhow::Result<Outcome> {
         out["modelNote"] = json!(n);
     }
 
-    // 4. Sophia Compute, with the run records' consent (or without it:
-    // that withdraws an earlier one); a warning when it does not run.
+    // 4. Sophia Compute, with the run records' consent, or with it
+    // withdrawn (`service_grant_withdraw`: since c047347 an enable without a
+    // grant keeps an earlier consent, so a decline is said as such); a
+    // warning when it does not run.
     let had = records_kept(&settings);
     let keep = records.unwrap_or(had);
     let graphs = [GRAPH];
     let mut compute = false;
+    if records == Some(false) {
+        e.control(
+            "service_grant_withdraw",
+            json!({"serviceId": "choreograph"}),
+        )
+        .await?;
+    }
     if compute_installed {
         say(
             json_out,
@@ -689,13 +701,6 @@ async fn setup(a: &super::GrapevineSetupArgs) -> anyhow::Result<Outcome> {
         let w = "Sophia Compute (services/choreograph) is not installed with this engine; chat works without it, and no run records are kept";
         say(json_out, &format!("3. warning: {w}"));
         out["computeWarning"] = json!(w);
-        if had && !keep {
-            e.control(
-                "service_grant_withdraw",
-                json!({"serviceId": "choreograph"}),
-            )
-            .await?;
-        }
     }
     out["compute"] = json!(compute);
     let (records_state, mut records_said) = records_words(&e.settings().await?, &reply);
