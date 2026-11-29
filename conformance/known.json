@@ -240,6 +240,10 @@
       "status": "fixed",
       "fixedIn": "engine >= 2f81013",
       "what": "the grapevine grant held rdf.update on its whole graph: its token could write the owner's :user:rdf (conduct rules), the projections, the default graph, drop every graph and reach the full /emporium/ingest"
+    },
+    "declined-runs-filed-later": {
+      "status": "open",
+      "what": "Sophia Compute (the released 0.1.4 and the session builds): a run made while the owner had declined run records is filed in the graph once the owner later consents (two agt:Sessions after one consented reply). A defect in Compute, which its seat is fixing"
     }
   }
 }

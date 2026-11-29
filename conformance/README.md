@@ -407,7 +407,19 @@ Rows, from what the run saw:
   - `grapevine-setup-checks-the-model-key-by-name-only`: `.modelKeySet` is true, and the key's value is in no command's output.
   - `grapevine-setup-never-prints-the-password`
   - `grapevine-under-a-long-home-path`
-  - `grapevine-settings-on-disk-unchanged-by-the-service-calls`: after setup, the matrix, grapevine and choreograph `.autostart` files read "on", `grapevine.grant.json` names the grant and the graph `grapevine`, and `matrix.env` holds the client port; after off, the three read "off" and the grant file is gone. Every one is mode 600: what `gardend service ...` writes.
+  - Run records, a second consent (`--keep-run-records` / `--no-run-records`; with neither and no terminal, the earlier answer stands). In order:
+    - `grapevine-setup-asks-run-records-consent-separately`: Grapevine's consent alone keeps none (state off, no `choreograph.grant.json`), and setup names `--keep-run-records`.
+    - `grapevine-declining-withdraws-earlier-records-consent`: `--keep-run-records` writes the compute grant, and `--no-run-records` then removes it.
+    - `grapevine-run-records-declined-reply-still-arrives`: the model-backed reply arrives, and 10 s later the graph holds no agt:Session or wf:Run.
+    - `grapevine-run-records-kept-with-consent`: after a reply under consent, a wf:Run of grapevine.respond started after the question, realized by an agt:Run of an agt:Session. No record holds the message or reply text.
+    - `grapevine-run-records-declined-are-never-filed-later` (open label `declined-runs-filed-later`): red today. After one consented reply there are two agt:Sessions: the run made while records were declined is filed once consent is given. The defect is in Sophia Compute (the released 0.1.4 has it), and its seat is fixing it.
+    - `grapevine-status-says-whether-run-records-are-kept`: off before the consent, kept after, and a `run records:` line in the text.
+    - `grapevine-off-withdraws-run-records-consent`: no `choreograph.grant.json` after off.
+  - `grapevine-reads-no-file-of-the-chat-server`: status and setup run in a mount namespace of their own, where `services/matrix` is an empty tmpfs holding decoy `owner.json` and `provisioned.json`, as the CLI seat's `scripts/sophia-grapevine-session.sh` does it. They name the real owner and room, from the engine, and no decoy. It skips, saying so, where `unshare -m` is not permitted.
+  - `grapevine-status-shows-the-homeserver-version`: the chat server line reads `running healthy (tuwunel <version>)`. `grapevine-status-shows-services-room-and-reply` also checks the owner, the homeserver and the run records' state.
+  - `grapevine-run-records-unavailable-on-engine-without-compute-grant`: a Compute whose manifest requests the grapevine grant (the archive's Compute, linked, with its service.json changed), so the engine offers it no compute grant. Setup with `--keep-run-records` exits 0, says the records cannot be kept, and writes no compute grant.
+  - `grapevine-without-the-status-route-says-too-old`: the checkout's commit before its matrix status route (`git archive d94ef45^`, run with the checkout's interpreter and that tree's `src` first). Setup exits 1, and status says the Grapevine is too old. It skips when that commit is not in the checkout.
+  - `grapevine-settings-on-disk-unchanged-by-the-service-calls`: after setup with both consents, the matrix, grapevine and choreograph `.autostart` files read "on", `grapevine.grant.json` names the grant and the graph `grapevine`, `choreograph.grant.json` names `compute` on `grapevine`, and `matrix.env` holds the client port; after off, the three read "off" and the grant file is gone. Every one is mode 600: what `gardend service ...` writes.
 - A second home without Compute: `grapevine-setup-without-compute-says-the-reply`.
 
 No demonstration covers local Matrix chat, so these rows are unmapped. Ten (one ride suite on both chat hosts) is the vehicle client's chat host, not this.

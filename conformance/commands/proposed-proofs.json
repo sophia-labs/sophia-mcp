@@ -225,15 +225,27 @@
       "chat/grapevine-setup-without-compute-says-the-reply",
       "chat/grapevine-under-a-long-home-path",
       "chat/grapevine-settings-on-disk-unchanged-by-the-service-calls",
+      "chat/grapevine-setup-asks-run-records-consent-separately",
+      "chat/grapevine-declining-withdraws-earlier-records-consent",
+      "chat/grapevine-run-records-declined-reply-still-arrives",
+      "chat/grapevine-run-records-kept-with-consent",
+      "chat/grapevine-run-records-unavailable-on-engine-without-compute-grant",
+      "chat/grapevine-reads-no-file-of-the-chat-server",
+      "chat/grapevine-without-the-status-route-says-too-old",
       "chat/grapevine-not-installed-exits-3"
     ],
     "grapevine status": [
       "chat/grapevine-status-shows-services-room-and-reply",
+      "chat/grapevine-status-shows-the-homeserver-version",
+      "chat/grapevine-status-says-whether-run-records-are-kept",
+      "chat/grapevine-reads-no-file-of-the-chat-server",
+      "chat/grapevine-without-the-status-route-says-too-old",
       "chat/grapevine-not-installed-exits-3"
     ],
     "grapevine off": [
       "chat/grapevine-off-stops-all-and-leaves-nothing-running",
       "chat/grapevine-settings-on-disk-unchanged-by-the-service-calls",
+      "chat/grapevine-off-withdraws-run-records-consent",
       "chat/grapevine-not-installed-exits-3"
     ]
   }
