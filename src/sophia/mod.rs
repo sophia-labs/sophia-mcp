@@ -417,14 +417,15 @@ pub struct GraphRestoreArgs {
 #[derive(Debug, Subcommand)]
 pub enum GrapevineVerb {
     /// Turn local chat on: the chat server (its name is fixed forever at the
-    /// first start), the chat graph, Sophia Compute, and Grapevine with your
-    /// consent. Safe to run again.
+    /// first start), the chat graph, Sophia Compute (keeping run records only
+    /// with your consent), and Grapevine with your consent. Safe to run again.
     Setup(GrapevineSetupArgs),
     /// The three services, the chat server's own account (room, owner,
-    /// address, homeserver version), and whether replies are model-backed.
+    /// address, homeserver version), whether replies are model-backed and
+    /// whether run records are kept.
     Status(GrapevineArgs),
-    /// Stop the three services (Grapevine's grant withdrawn) and say what
-    /// stays on disk.
+    /// Stop the three services (Grapevine's grant and the run records'
+    /// consent withdrawn) and say what stays on disk.
     Off(GrapevineArgs),
 }
 
@@ -456,6 +457,17 @@ pub struct GrapevineSetupArgs {
     /// The same question: no (the chat server runs; nothing answers).
     #[arg(long = "no-grapevine")]
     pub decline: bool,
+    /// Your answer to the second question, "Sophia Compute can keep a record
+    /// of each Agent run in the graph `grapevine`: who answered, when, with
+    /// which model, how many turns. Never the text of a message. Keep run
+    /// records?": yes. Without either flag and without a terminal, the
+    /// earlier answer stands.
+    #[arg(long = "keep-run-records", conflicts_with = "no_records")]
+    pub keep_records: bool,
+    /// The same question: no (an earlier consent is withdrawn; chat and the
+    /// Agent's replies work the same).
+    #[arg(long = "no-run-records")]
+    pub no_records: bool,
     #[command(flatten)]
     pub common: Common,
     #[command(flatten)]

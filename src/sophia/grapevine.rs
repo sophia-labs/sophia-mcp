@@ -13,7 +13,7 @@
 //! from 50cd76d): `service_enable` (start at boot, consent recorded or
 //! withdrawn, started), `service_disable`, `service_env_set` and
 //! `service_env_unset` (`MATRIX_SERVER_NAME`, `MATRIX_CLIENT_PORT`),
-//! `service_settings` (names, never values); and
+//! `service_grant_withdraw`, `service_settings` (names, never values); and
 //! the service routes (`/api/services/<id>/status|logs`,
 //! `/services/grapevine/healthz`, and the chat server's own
 //! `/services/matrix/status`: its name, owner, room, client address,
@@ -21,6 +21,11 @@
 //! reads no file of the chat server's, and never runs `gardend`; on an
 //! engine without those calls it refuses. It runs Grapevine's own
 //! `local-setup` (the owner's act of publishing its reply Operation).
+//!
+//! Two consents, asked separately: Grapevine's (`grapevine` grant on the
+//! graph `grapevine`), and the run records' (Sophia Compute's `compute`
+//! grant on that graph: who answered, when, with which model, how many
+//! turns; never the text of a message).
 //!
 //! Never read or printed: the owner key (sent as a bearer only), the model
 //! key (checked by name: `OPENROUTER_API_KEY` in `services.env` or
@@ -43,8 +48,12 @@ pub const MODEL_KEY: &str = "OPENROUTER_API_KEY";
 pub const CONSENT_QUESTION: &str =
     "Grapevine will write the chat into the graph `grapevine` and ask its Agents to answer. Allow?";
 pub const NAME_IS_FOREVER: &str = "The chat server's name is fixed forever at the first start.";
+pub const RECORDS_QUESTION: &str = "Sophia Compute can keep a record of each Agent run in the graph `grapevine`: who answered, when, with which model, how many turns. Never the text of a message. Keep run records?";
+/// The grant that lets Sophia Compute file its runs' records.
+pub const COMPUTE_GRANT: &str = "compute";
 /// What the chat server's status route answers with.
 pub const MATRIX_STATUS_SCHEMA: &str = "sophia.grapevine.matrix-status.v1";
+const NO_RECORDS_ENGINE: &str = "not kept: this engine cannot keep them (it offers Sophia Compute no `compute` grant); chat works without them";
 const WAIT: Duration = Duration::from_secs(120);
 
 /// The engine, reached with the owner key.
@@ -274,6 +283,47 @@ fn row<'a>(settings: &'a Value, id: &str) -> &'a Value {
         .unwrap_or(&Value::Null)
 }
 
+/// Whether the owner has consented to Sophia Compute keeping run records.
+fn records_kept(settings: &Value) -> bool {
+    row(settings, "choreograph")["grant"]["grant"] == COMPUTE_GRANT
+}
+
+/// Whether this engine can give Sophia Compute the `compute` grant at all.
+fn records_offered(settings: &Value) -> bool {
+    row(settings, "choreograph")["requestsGrant"] == COMPUTE_GRANT
+}
+
+/// The engine's refusal of a grant it does not offer (an engine before the
+/// `compute` grant answers `grant_not_requested`).
+fn grant_refused(err: &anyhow::Error) -> bool {
+    let s = err.to_string();
+    s.contains("grant_not_requested") || s.contains("unknown grant")
+}
+
+/// Run records, in words, for status and setup.
+fn records_words(settings: &Value, reply: &str) -> (&'static str, String) {
+    if records_kept(settings) {
+        let mut w = "kept: Sophia Compute files who answered, when, with which model and how many turns in the graph `grapevine` (never the text of a message)".to_string();
+        if reply != "agent" {
+            w.push_str("; the program reply runs no model and makes no run records");
+        }
+        ("kept", w)
+    } else if row(settings, "choreograph")["configured"] != json!(true) {
+        (
+            "unavailable",
+            "not kept: Sophia Compute is not installed with this engine".into(),
+        )
+    } else if records_offered(settings) {
+        (
+            "off",
+            "not kept (you did not consent; `sophia grapevine setup --keep-run-records` keeps them)"
+                .into(),
+        )
+    } else {
+        ("unavailable", NO_RECORDS_ENGINE.into())
+    }
+}
+
 /// Yes, no, or (no flag, no terminal) not answered.
 fn answer(yes: bool, no: bool, question: &str) -> anyhow::Result<Option<bool>> {
     if yes {
@@ -416,6 +466,8 @@ async fn setup(a: &super::GrapevineSetupArgs) -> anyhow::Result<Outcome> {
             format!("{CONSENT_QUESTION}\nAnswer with --allow-grapevine or --no-grapevine (nothing was changed)."),
         ));
     };
+    // None (no flag, no terminal): the earlier answer stands.
+    let records = answer(a.keep_records, a.no_records, RECORDS_QUESTION)?;
     let e = engine(&a.common, &a.engine).await?;
     let (_, _, compute_installed) = require_installed(&e).await?;
     let mut out = json!({"home": e.profile.display().to_string(), "consent": consent});
@@ -576,12 +628,36 @@ async fn setup(a: &super::GrapevineSetupArgs) -> anyhow::Result<Outcome> {
         out["modelNote"] = json!(n);
     }
 
-    // 4. Sophia Compute: a warning when it does not run.
+    // 4. Sophia Compute, with the run records' consent (or without it:
+    // that withdraws an earlier one); a warning when it does not run.
+    let had = records_kept(&settings);
+    let keep = records.unwrap_or(had);
     let graphs = [GRAPH];
     let mut compute = false;
     if compute_installed {
-        say(json_out, "3. Starting Sophia Compute …");
-        if let Err(err) = enable(&e, "choreograph", None).await {
+        say(
+            json_out,
+            if keep {
+                "3. Starting Sophia Compute, keeping run records (you allowed it) …"
+            } else {
+                "3. Starting Sophia Compute, without run records …"
+            },
+        );
+        let started = match enable(
+            &e,
+            "choreograph",
+            keep.then_some((COMPUTE_GRANT, &graphs[..])),
+        )
+        .await
+        {
+            Err(err) if keep && grant_refused(&err) => {
+                say(json_out, &format!("   Run records: {NO_RECORDS_ENGINE}."));
+                out["runRecordsRefused"] = json!(err.to_string());
+                enable(&e, "choreograph", None).await
+            }
+            r => r,
+        };
+        if let Err(err) = started {
             say(json_out, &format!("   warning: {err}"));
         }
         match until("Sophia Compute", || async {
@@ -610,11 +686,26 @@ async fn setup(a: &super::GrapevineSetupArgs) -> anyhow::Result<Outcome> {
             }
         }
     } else {
-        let w = "Sophia Compute (services/choreograph) is not installed with this engine; chat works without it";
+        let w = "Sophia Compute (services/choreograph) is not installed with this engine; chat works without it, and no run records are kept";
         say(json_out, &format!("3. warning: {w}"));
         out["computeWarning"] = json!(w);
+        if had && !keep {
+            e.control(
+                "service_grant_withdraw",
+                json!({"serviceId": "choreograph"}),
+            )
+            .await?;
+        }
     }
     out["compute"] = json!(compute);
+    let (records_state, mut records_said) = records_words(&e.settings().await?, &reply);
+    if records.is_none() {
+        records_said.push_str(
+            " (not asked: no terminal; answer with --keep-run-records or --no-run-records)",
+        );
+    }
+    out["runRecords"] =
+        json!({"state": records_state, "words": records_said, "asked": records.is_some()});
 
     // 5. Grapevine, with the consent given above.
     if consent {
@@ -662,7 +753,7 @@ async fn setup(a: &super::GrapevineSetupArgs) -> anyhow::Result<Outcome> {
     // 6. Tell the person, from the chat server's own status.
     let (model_backed, words) = reply_words(&reply, key, compute);
     out["replies"] = json!({"modelBacked": model_backed, "words": words});
-    let (text, info) = tell(&e, &m, consent, &words);
+    let (text, info) = tell(&e, &m, consent, &words, &records_said);
     out["chat"] = info;
     Ok(Outcome::ok(out, text))
 }
@@ -689,7 +780,7 @@ fn reach_words(m: &Value) -> (bool, String) {
 }
 
 /// What the person needs to use chat: never the password.
-fn tell(e: &Engine, m: &Value, consent: bool, replies: &str) -> (String, Value) {
+fn tell(e: &Engine, m: &Value, consent: bool, replies: &str, records: &str) -> (String, Value) {
     let name = m["serverName"].as_str().unwrap_or("?");
     let user = m["ownerUserId"].as_str().unwrap_or("?");
     let client = m["client"]["url"].as_str().unwrap_or("?");
@@ -708,6 +799,7 @@ fn tell(e: &Engine, m: &Value, consent: bool, replies: &str) -> (String, Value) 
     } else {
         t.push("Grapevine is off (you did not allow it): the chat server runs, but nothing answers in it and nothing is written into the graph.".into());
     }
+    t.push(format!("Run records: {records}."));
     t.push(format!("The server name {name} is fixed forever."));
     let (local, reach) = reach_words(m);
     t.push(if local {
@@ -770,10 +862,11 @@ async fn status(a: &super::GrapevineArgs) -> anyhow::Result<Outcome> {
     let key = model_key_in(&settings);
     let (model_backed, words) = reply_words(&reply, key, running["choreograph"]);
     let consented = row(&settings, "grapevine")["grant"].is_object();
+    let (records_state, records_said) = records_words(&settings, &reply);
     let mut code = 0;
     let mut out = json!({"home": e.profile.display().to_string(), "services": rows,
         "consent": consented, "modelBacked": model_backed && consented, "replies": words,
-        "modelKeySet": key,
+        "modelKeySet": key, "runRecords": {"state": records_state, "words": records_said},
         "serverName": null, "client": null, "room": null, "space": null, "owner": null,
         "agent": null, "homeserver": null, "localOnly": null});
     let reach = match &matrix {
@@ -838,6 +931,7 @@ async fn status(a: &super::GrapevineArgs) -> anyhow::Result<Outcome> {
             format!("not model-backed: {words}")
         }
     ));
+    text.push(format!("run records: {records_said}"));
     text.push(format!("reach: {reach}"));
     Ok(Outcome::result(code, out, text.join("\n")))
 }
@@ -846,8 +940,9 @@ async fn off(a: &super::GrapevineArgs) -> anyhow::Result<Outcome> {
     let e = engine(&a.common, &a.engine).await?;
     require_installed(&e).await?;
     let mut stopped = Vec::new();
-    // Grapevine first (disabling withdraws its grant), then Compute, then
-    // the server: each off at boot and stopped.
+    // Grapevine first (disabling withdraws its grant), then Compute (its
+    // run records' consent withdrawn the same way), then the server: each
+    // off at boot and stopped.
     for id in ["grapevine", "choreograph", "matrix"] {
         e.control("service_disable", json!({"serviceId": id}))
             .await?;
@@ -858,6 +953,7 @@ async fn off(a: &super::GrapevineArgs) -> anyhow::Result<Outcome> {
         .await?;
         stopped.push(json!({"service": id, "state": s["state"]}));
     }
+    let records_left = records_kept(&e.settings().await?);
     let p = e.services();
     let stays = [
         (p.join("matrix"), "the homeserver's database, its secrets, owner.json, the configuration"),
@@ -865,7 +961,13 @@ async fn off(a: &super::GrapevineArgs) -> anyhow::Result<Outcome> {
         (p.join("choreograph"), "Compute's run journal"),
         (p.clone(), "*.autostart, matrix.env and ../services.env: your settings (services.env holds the model key)"),
     ];
-    let mut text = vec!["Chat is off: Grapevine (its grant withdrawn), Sophia Compute and the chat server are stopped and will not start with the engine.".to_string(), "What stays on disk:".to_string()];
+    let mut text = vec![
+        "Chat is off: Grapevine (its grant withdrawn), Sophia Compute (no run records kept from now on) and the chat server are stopped and will not start with the engine.".to_string(),
+        "What stays on disk:".to_string(),
+    ];
+    if records_left {
+        text[0] = "Chat is off, but the engine still records Sophia Compute's consent to keep run records: `sophia grapevine setup --no-run-records` withdraws it.".into();
+    }
     let mut kept = Vec::new();
     for (path, what) in &stays {
         if path.exists() {
@@ -874,11 +976,11 @@ async fn off(a: &super::GrapevineArgs) -> anyhow::Result<Outcome> {
         }
     }
     text.push(format!(
-        "  the graph {GRAPH}  the conversation as testimony"
+        "  the graph {GRAPH}  the conversation as testimony, and the run records kept while you allowed them"
     ));
     text.push("`sophia grapevine setup` turns it back on (the server name and the owner are kept). Removing chat entirely means deleting those folders, and with them the conversation history.".into());
     Ok(Outcome::ok(
-        json!({"home": e.profile.display().to_string(), "stopped": stopped, "stays": kept, "graph": GRAPH}),
+        json!({"home": e.profile.display().to_string(), "stopped": stopped, "stays": kept, "graph": GRAPH, "runRecordsKept": records_left}),
         text.join("\n"),
     ))
 }
@@ -900,6 +1002,47 @@ mod tests {
         assert!(!model_key_in(
             &json!({"sharedEnv": [], "services": [{"serviceId": "matrix", "env": ["OPENROUTER_API_KEY"]}]})
         ));
+    }
+
+    /// The refusal an engine without the `compute` grant gives (engines from
+    /// 50cd76d to before b690fc0), as `control` words it from the JSON-RPC
+    /// error's message and `data.reason`.
+    #[test]
+    fn an_engine_without_the_compute_grant_is_recognised_by_its_refusal() {
+        let older = anyhow!(
+            "service_enable: choreograph's manifest requests no grant (grant_not_requested)"
+        );
+        assert!(grant_refused(&older));
+        let other = anyhow!("service_enable: choreograph's manifest requests the grapevine grant, not compute (grant_not_requested)");
+        assert!(grant_refused(&other));
+        assert!(!grant_refused(&anyhow!(
+            "the choreograph service did not start: node is missing"
+        )));
+    }
+
+    #[test]
+    fn run_records_are_said_from_the_engines_settings() {
+        let with = |grant: Value, requests: Value| json!({"services": [{"serviceId": "choreograph", "configured": true, "grant": grant, "requestsGrant": requests}]});
+        let kept = with(
+            json!({"grant": "compute", "graphs": ["grapevine"]}),
+            json!("compute"),
+        );
+        assert_eq!(records_words(&kept, "agent").0, "kept");
+        assert!(records_words(&kept, "agent").1.contains("never the text"));
+        assert!(records_words(&kept, "program")
+            .1
+            .contains("makes no run records"));
+        assert_eq!(
+            records_words(&with(Value::Null, json!("compute")), "agent").0,
+            "off"
+        );
+        assert_eq!(
+            records_words(&with(Value::Null, Value::Null), "agent").0,
+            "unavailable"
+        );
+        assert!(records_words(&json!({"services": []}), "agent")
+            .1
+            .contains("not installed"));
     }
 
     #[test]

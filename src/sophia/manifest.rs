@@ -547,7 +547,7 @@ pub const COMMANDS: &[Spec] = &[
     },
     Spec {
         path: &["grapevine", "setup"],
-        summary: "Turn local chat on: the chat server (its name is fixed forever at the first start), the chat graph, Sophia Compute, then Grapevine only with your consent (--allow-grapevine, or asked); the model key is checked by name only, and what it shows comes from the chat server's own status. Exit 3 when the chat services are not installed; exit 2 asks for consent",
+        summary: "Turn local chat on: the chat server (its name is fixed forever at the first start), the chat graph, Sophia Compute (keeping run records only with a second consent: --keep-run-records or --no-run-records, or asked), then Grapevine only with your consent (--allow-grapevine, or asked); the model key is checked by name only, and what it shows comes from the chat server's own status. Exit 3 when the chat services are not installed; exit 2 asks for consent",
         hosts: L,
         json: true,
         exit_codes: C0134,
@@ -566,7 +566,7 @@ pub const COMMANDS: &[Spec] = &[
     },
     Spec {
         path: &["grapevine", "status"],
-        summary: "The three chat services and the homeserver's version, the room, owner and address a Matrix app uses (from the chat server's own status: 127.0.0.1 only, federation off), and whether replies are model-backed. Exit 1 when this Grapevine is too old to say",
+        summary: "The three chat services and the homeserver's version, the room, owner and address a Matrix app uses (from the chat server's own status: 127.0.0.1 only, federation off), whether replies are model-backed, and whether run records are kept. Exit 1 when this Grapevine is too old to say",
         hosts: L,
         json: true,
         exit_codes: C0134,
@@ -578,7 +578,7 @@ pub const COMMANDS: &[Spec] = &[
     },
     Spec {
         path: &["grapevine", "off"],
-        summary: "Stop Grapevine (its grant withdrawn), Sophia Compute and the chat server, and say what stays on disk",
+        summary: "Stop Grapevine (its grant withdrawn), Sophia Compute (its run records' consent withdrawn) and the chat server, and say what stays on disk",
         hosts: L,
         json: true,
         exit_codes: C0134,
