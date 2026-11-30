@@ -323,6 +323,56 @@ sophia-mcp --garden-bin /path/to/garden/src-tauri/target/release/examples/garden
 
 ---
 
+## Your hosted graph, with a personal key
+
+Sophia's hosted door (`https://api.garden.sophia-labs.com`) takes a personal
+API key. Make one in the app (or `POST /me/api-keys`; the secret,
+`sph_ak1_…`, is shown once), then point your MCP client at the graph:
+
+```bash
+# Claude Code (the key goes in the environment, never on the command line):
+claude mcp add sophia --env SOPHIA_API_KEY=sph_ak1_… -- sophia-mcp --graph my-graph
+```
+
+or, in any client's JSON config:
+
+```json
+{
+  "mcpServers": {
+    "sophia": {
+      "command": "sophia-mcp",
+      "args": ["--graph", "my-graph"],
+      "env": { "SOPHIA_API_KEY": "sph_ak1_…" }
+    }
+  }
+}
+```
+
+That is the whole setup. With a key, `--backend` defaults to the hosted door
+(`--backend`/`SOPHIA_DOOR` points anywhere else), the owner is found from
+your graph list (pass `--owner user:<id>` if the same graph id is listed under
+two owners or your door will not list graphs for a key), and the key travels
+as `Authorization: Bearer <key>` and nothing else. Give it `mcp_write` scope
+if the agent should write; with `mcp_read` alone it reads.
+
+**The graph sleeps until you use it.** Starting sophia-mcp sends nothing to
+your graph, so a client session (or a subagent) that never calls a graph tool
+never wakes it. The first graph tool call wakes it; a sleeping graph answers
+within a few seconds, and sophia-mcp retries that wake inside
+`--activation-timeout`. `tools/list` is answered from the catalogue saved the
+last time the graph was awake (in `~/.sophia-mcp/cache`, or `--cache-dir`),
+so clients that list tools at start do not wake it either; the very first
+list, with nothing saved, does. `--warm` brings back the old behaviour of waking
+the graph at start. There is no background polling of a hosted graph
+(`--mode-poll-ms` defaults to 0 for remote backends; modes are re-read when a
+tool is listed or called). Control tools (`control_list_graphs` and the rest)
+never wake the graph.
+
+A key cannot use the door's control plane today, so a key session has the
+bound graph's tools and not the `control_*` tools or `graph_id` routing to
+other graphs; use `--graph` once per graph you want in a session (a second
+`sophia-mcp` entry per graph is the usual shape).
+
 ## Point at an existing backend (REMOTE)
 
 ```bash
@@ -502,10 +552,15 @@ sophia-mcp --backend local --sub layout=http://127.0.0.1:5199/mcp
 A cloud-2 cell can be *boot-ready but not routable* (a running pod that does not
 yet answer MCP), and waking a dormant cell takes minutes. sophia-mcp therefore:
 
-1. on connect, proves the tuple via `list_graphs` and **kicks** activation
-   (`POST …/activate`) — then answers the stdio `initialize` immediately, as
-   `sophia-mcp`, without blocking on the cell;
-2. before the first cell call (and in the background right after connect), polls
+1. on connect, proves the tuple via `list_graphs` on the control plane and
+   answers the stdio `initialize` immediately, as `sophia-mcp`, without
+   touching the graph. Only with `--warm` does it also **kick** activation
+   (`POST …/activate`) and wait for the cell in the background; by default the
+   graph first hears from sophia-mcp on the first cell tool call. With a
+   personal API key `activate` is never POSTed (the door refuses a key
+   there): the MCP `initialize` probe is the wake, and a `503 graph_waking`
+   is retried with backoff;
+2. before the first cell call, polls
    `GET /activations/{id}` every `--activation-poll` seconds until the gateway's
    terminal phase `ready` (`failed` is surfaced with its error), **then proves
    routability with an MCP `initialize` on the cell path** — the only two
@@ -631,13 +686,16 @@ Every flag has an env var twin. Where two names are listed, the first wins.
 | `--header` | `SOPHIA_MCP_HEADERS` | — | extra header for a REMOTE backend, `'Name: value'` (repeatable; env is one per line or `;`-separated); sent to the backend only, values never logged |
 | `--cf-access-client-id` | `CF_ACCESS_CLIENT_ID` | — | Cloudflare Access service-token Client ID, sent as `CF-Access-Client-Id` (see *Behind Cloudflare Access*) |
 | `--cf-access-client-secret` | `CF_ACCESS_CLIENT_SECRET` | — | its Client Secret, sent as `CF-Access-Client-Secret`. **Prefer the env var** |
+| `--api-key` | `SOPHIA_API_KEY` | — | a personal API key (`sph_ak1_…`) for the hosted door; implies `--backend https://api.garden.sophia-labs.com` unless one is named. **Prefer the env var** (see *Your hosted graph, with a personal key*) |
+| `--warm` | `SOPHIA_MCP_WARM` | off | wake the bound graph at start (gateway-only); default is to wake it on its first tool call |
+| `--cache-dir` | `SOPHIA_MCP_CACHE_DIR` | `~/.sophia-mcp/cache` | where the hosted graph's tool catalogue is saved, so `tools/list` does not wake it |
 | `--on-behalf-of` | `SOPHIA_MCP_ON_BEHALF_OF` | — | gateway service-auth subject |
 | `--user-id` | `SOPHIA_MCP_USER_ID` | — | `X-User-ID` side-channel |
-| `--owner` | `SOPHIA_MCP_OWNER` | — | stable typed owner required for cloud-2 |
+| `--owner` | `SOPHIA_MCP_OWNER` | — | stable typed owner for a gateway; with `--api-key` it may be left out and is read from the graph list |
 | `--graph` | `SOPHIA_MCP_GRAPH` | — | local graph id required for cloud-2 (the *bound* graph) |
 | `--agent-id` | `SOPHIA_MCP_AGENT_ID` | — | optional preset: declare canonical `agent-<hex>` in `--graph` at startup (agents can also declare at runtime with `sophia_agent_declare`) |
 | `--mode-cache-ttl-ms` | `SOPHIA_MCP_MODE_CACHE_TTL_MS` | `3000` | how long a read of the declared agent's modes counts as current |
-| `--mode-poll-ms` | `SOPHIA_MCP_MODE_POLL_MS` | `15000` | background re-read interval for live mode edits (`0` disables) |
+| `--mode-poll-ms` | `SOPHIA_MCP_MODE_POLL_MS` | `15000` local, `0` remote | background re-read interval for live mode edits (`0` disables; a poll would hold a hosted graph awake) |
 | `--allow-insecure-http` | `SOPHIA_MCP_ALLOW_INSECURE_HTTP` | `false` | allow sending a bearer over plain `http://` to a non-loopback host (loopback is always allowed regardless) |
 | `--activation-timeout` | `SOPHIA_MCP_ACTIVATION_TIMEOUT` | `300` | seconds to wait for a cell to become routable (gateway-only) |
 | `--activation-poll` | `SOPHIA_MCP_ACTIVATION_POLL` | `2` | seconds between activation polls; base of the re-probe backoff (gateway-only) |

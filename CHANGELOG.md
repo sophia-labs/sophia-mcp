@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.7.1 (unreleased)
+
+Against the cloud-4 front door (a hosted door on Cloudflare); nothing changes
+for `--backend local`.
+
+- **A personal API key.** `--api-key` / `SOPHIA_API_KEY` (`sph_ak1_…`) is sent
+  as `Authorization: Bearer <key>`. With a key and no backend named, the
+  backend is `https://api.garden.sophia-labs.com`; with `--graph` and no
+  `--owner`, the owner is read from the graph list. A key is refused together
+  with `--token` or `--on-behalf-of`, and never calls `…/activate`, which the
+  door does not allow keys on. If the control plane answers a key 403, the
+  session goes on with the bound graph's tools (no `control_*`, no `graph_id`
+  routing).
+- **Lazy wake.** Starting sophia-mcp sends nothing to a hosted graph (the
+  control plane is still probed). The first graph tool call wakes it, with a
+  bounded retry on `503 graph_waking`. Control tools never wake it. The
+  connect-time kick and the background wait are back behind `--warm`.
+- **`tools/list` does not wake.** The cell catalogue is saved the last time the
+  graph is awake (`~/.sophia-mcp/cache`, `--cache-dir`) and answers
+  `tools/list` while the graph sleeps.
+- **No poll of a remote graph.** `--mode-poll-ms` defaults to 0 for a remote
+  backend (15000 for local, as before).
+
 ## 0.7.0 — 2026-11-28
 
 - **One engine per Sophia home.** `--backend local` no longer starts a
