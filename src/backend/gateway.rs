@@ -33,6 +33,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -89,6 +90,30 @@ pub struct GatewayOptions {
     /// Allow sending the bearer token over plain `http://` to a non-loopback
     /// gateway base. Default `false` — see `remote::build_client`.
     pub allow_insecure_http: bool,
+    /// POST `…/activate` for the bound graph while connecting (the old
+    /// behaviour, and what `--warm` asks for). Default `false`: connecting
+    /// makes no request to any graph, and the first cell tool call wakes it
+    /// (cloud-4 M1). The control plane is still probed.
+    pub kick_on_connect: bool,
+    /// Use the gateway's `…/activate` endpoint when waiting for a cell.
+    /// Default `true`. Set `false` for a personal API key: the cloud-4 door
+    /// refuses keys on `…/activate`, so the wake is the MCP request itself
+    /// (a sleeping graph answers 503 `graph_waking`, retried within the
+    /// activation budget).
+    pub use_activate: bool,
+    /// Directory holding the cell tool catalog from the last time the graph
+    /// was awake. With it set, a `tools/list` before the graph has been
+    /// proven routable in this session is answered from that file (plus the
+    /// control tools) and wakes nothing, so a client that lists tools at
+    /// start does not hold the graph awake. `None` (default): `tools/list`
+    /// goes to the cell and wakes it.
+    pub catalog_cache: Option<PathBuf>,
+    /// Carry on when the control plane answers 403 to the first probe (the
+    /// cloud-4 door refuses personal API keys on `/control/mcp`). The bound
+    /// graph's cell tools still work; the `control_*` tools, owner discovery
+    /// and `graph_id` routing to other graphs do not, and the owner must be
+    /// given. Default `false`: a refusal is fatal, as before.
+    pub control_optional: bool,
 }
 
 impl Default for GatewayOptions {
@@ -99,6 +124,10 @@ impl Default for GatewayOptions {
             request_timeout: Duration::from_secs(120),
             unified_mcp_fallback: false,
             allow_insecure_http: false,
+            kick_on_connect: false,
+            use_activate: true,
+            catalog_cache: None,
+            control_optional: false,
         }
     }
 }
@@ -133,6 +162,15 @@ struct GraphSession {
 }
 
 impl GraphSession {
+    /// Has this session been proven routable (or is a wait in flight)? Never
+    /// blocks and never makes a request.
+    fn is_proven(&self) -> bool {
+        match self.init.try_lock() {
+            Ok(guard) => guard.is_some(),
+            Err(_) => true,
+        }
+    }
+
     async fn invalidate(&self) {
         *self.init.lock().await = None;
     }
@@ -172,6 +210,9 @@ pub struct GatewayBackend {
     owner: String,
     bound_graph: String,
     control_url: String,
+    /// False when the control plane refused this credential and
+    /// `control_optional` let the connection go on without it.
+    control_available: bool,
     opts: GatewayOptions,
     sessions: Mutex<HashMap<(String, String), Arc<GraphSession>>>,
     /// Merged-name → upstream. Built by `tools/list`; built lazily by
@@ -194,9 +235,10 @@ impl GatewayBackend {
     /// (`/control/mcp`, optionally `/mcp`) and the tuple must appear in this
     /// identity's `list_graphs` — merely naming an unknown tuple never creates
     /// it. Activation of the bound graph is *kicked* (one `POST …/activate`;
-    /// a retryable 5xx there is logged, not fatal) but not awaited: call
-    /// [`GatewayBackend::warm`] for the bounded wait, so the stdio
-    /// `initialize` handshake never blocks on a dormant cell.
+    /// a retryable 5xx there is logged, not fatal) only when
+    /// `GatewayOptions::kick_on_connect` is set, and never awaited: call
+    /// [`GatewayBackend::warm`] for the bounded wait. By default nothing is
+    /// sent to the graph until its first tool call.
     pub async fn connect(
         raw_base: &str,
         owner: &str,
@@ -204,24 +246,60 @@ impl GatewayBackend {
         auth: AuthHeaders,
         opts: GatewayOptions,
     ) -> anyhow::Result<Self> {
-        if owner.trim().is_empty() || graph.trim().is_empty() {
+        if owner.trim().is_empty() {
+            return Err(anyhow!("owner and graph must be non-empty"));
+        }
+        Self::connect_for_graph(raw_base, Some(owner), graph, auth, opts).await
+    }
+
+    /// Like [`GatewayBackend::connect`], with the owner optional: `None`
+    /// takes it from this identity's `list_graphs`, which must name the graph
+    /// under exactly one owner (a personal key sees its own graphs and the
+    /// ones shared with it; an ambiguous id is refused, never guessed).
+    ///
+    /// Only the control plane is touched here, unless
+    /// `GatewayOptions::kick_on_connect` asks for the old connect-time kick.
+    pub async fn connect_for_graph(
+        raw_base: &str,
+        owner: Option<&str>,
+        graph: &str,
+        auth: AuthHeaders,
+        opts: GatewayOptions,
+    ) -> anyhow::Result<Self> {
+        if graph.trim().is_empty() || owner.is_some_and(|o| o.trim().is_empty()) {
             return Err(anyhow!("owner and graph must be non-empty"));
         }
         let base = gateway_base(raw_base);
         let client = build_client(auth, &base, opts.request_timeout, opts.allow_insecure_http)?;
-        let (control_url, graphs) = probe_control(
+        let probed = probe_control(
             &client,
             &base,
             opts.unified_mcp_fallback,
             opts.request_timeout,
         )
-        .await?;
-        let this = Self {
+        .await;
+        let (control_url, graphs, control_available) = match probed {
+            Ok((url, graphs)) => (url, graphs, true),
+            Err(e) if opts.control_optional && is_forbidden(&e) => {
+                if owner.is_none() {
+                    return Err(e.context(
+                        "this credential may not list graphs, so the owner cannot be discovered; pass --owner",
+                    ));
+                }
+                tracing::warn!(
+                    "the control plane refused this credential; going on without the control_* tools and graph_id routing"
+                );
+                (format!("{base}/control/mcp"), Vec::new(), false)
+            }
+            Err(e) => return Err(e),
+        };
+        let mut this = Self {
             client,
             base,
-            owner: owner.to_string(),
+            owner: owner.unwrap_or_default().to_string(),
             bound_graph: graph.to_string(),
             control_url,
+            control_available,
             opts,
             sessions: Mutex::new(HashMap::new()),
             routing: Mutex::new(HashMap::new()),
@@ -231,10 +309,30 @@ impl GatewayBackend {
             last_wait_polls: AtomicU64::new(0),
         };
         this.replace_listing(&graphs);
-        this.assert_bound_listed()?;
-        let session = this.session_for(owner, graph);
-        this.kick_activation(&session).await?;
+        if owner.is_none() {
+            this.owner = this.discover_owner()?;
+        }
+        if control_available {
+            this.assert_bound_listed()?;
+        }
+        if this.opts.kick_on_connect {
+            let session = this.session_for(&this.owner, graph);
+            this.kick_activation(&session).await?;
+        }
         Ok(this)
+    }
+
+    /// The one owner this identity's listing gives the bound graph.
+    fn discover_owner(&self) -> anyhow::Result<String> {
+        match self.owners_of(&self.bound_graph).as_slice() {
+            [] => Err(self.not_listed_error(&self.bound_graph)),
+            [owner] => Ok(owner.clone()),
+            many => Err(anyhow!(
+                "graph '{}' is listed under {}; name the owner with --owner",
+                self.bound_graph,
+                many.join(" and ")
+            )),
+        }
     }
 
     /// Bounded wait until the bound graph is routable. Progress goes to
@@ -254,6 +352,12 @@ impl GatewayBackend {
 
     pub fn owner(&self) -> &str {
         &self.owner
+    }
+
+    /// Does this connection have the control plane (`control_*` tools,
+    /// `graph_id` routing)? False only after a tolerated 403.
+    pub fn has_control(&self) -> bool {
+        self.control_available
     }
 
     pub fn control_url(&self) -> &str {
@@ -420,6 +524,12 @@ impl GatewayBackend {
     /// the listing once on a miss. Ambiguity (same id under two owners) is
     /// refused naming both.
     async fn resolve_sibling(&self, graph: &str) -> anyhow::Result<(String, String)> {
+        if !self.control_available {
+            return Err(anyhow!(
+                "graph '{graph}' is not the bound graph, and this credential may not list graphs to route to another; \
+                 start sophia-mcp with --graph {graph} instead"
+            ));
+        }
         let mut owners = self.owners_of(graph);
         if owners.is_empty() {
             self.refresh_listing().await?;
@@ -546,11 +656,16 @@ impl GatewayBackend {
             Step::Poll(url)
         } else if session.kicked_ready.swap(false, Ordering::SeqCst) {
             Step::Probe
-        } else {
+        } else if self.opts.use_activate {
             Step::Activate
+        } else {
+            // A personal key may not call `…/activate`: the MCP request is
+            // the wake, and a 503 `graph_waking` is retried with backoff.
+            Step::Probe
         };
-        // The connect-time kick already POSTed activate for Poll/Probe starts.
-        let mut activated = !matches!(step, Step::Activate);
+        // The connect-time kick already POSTed activate for Poll/Probe starts;
+        // without an activate endpoint there is nothing to POST.
+        let mut activated = !self.opts.use_activate || !matches!(step, Step::Activate);
         let poll = self.opts.activation_poll;
         let backoff_cap = poll * BACKOFF_CAP_MULTIPLIER;
         let mut backoff = poll;
@@ -972,9 +1087,13 @@ impl GatewayBackend {
     /// replacing it; control tools are appended only on the last page.
     async fn refresh_catalog(&self, params: Value) -> anyhow::Result<Value> {
         let paged = params.get("cursor").is_some_and(|c| !c.is_null());
-        let control = self.control_rpc(method::TOOLS_LIST, json!({})).await?;
+        let control = if self.control_available {
+            self.control_rpc(method::TOOLS_LIST, json!({})).await?
+        } else {
+            json!({ "tools": [] })
+        };
         let session = self.session_for(&self.owner, &self.bound_graph);
-        let cell = self.cell_rpc(&session, method::TOOLS_LIST, params).await?;
+        let cell = self.cell_catalog(&session, params, paged).await?;
         let merged = merge_catalogs(&cell, &control, &self.bound_graph);
         tracing::info!(
             cell_tools = merged.cell_count,
@@ -994,7 +1113,59 @@ impl GatewayBackend {
         Ok(merged.result)
     }
 
+    /// The bound cell's `tools/list` result. Before the graph has been proven
+    /// routable in this session, the copy saved the last time it was awake
+    /// answers (no request, no wake); otherwise, or with no copy, the cell is
+    /// asked and the copy refreshed. A paged request always goes to the cell.
+    async fn cell_catalog(
+        &self,
+        session: &Arc<GraphSession>,
+        params: Value,
+        paged: bool,
+    ) -> anyhow::Result<Value> {
+        let cache = self
+            .opts
+            .catalog_cache
+            .as_deref()
+            .map(|dir| catalog_cache_file(dir, &self.base, &session.owner, &session.graph_id));
+        if let Some(file) = cache.as_ref().filter(|_| !paged && !session.is_proven()) {
+            if let Some(saved) = read_catalog_cache(file).await {
+                tracing::info!(
+                    graph = %session.label(),
+                    "tools/list answered from the saved catalog; the graph stays asleep"
+                );
+                return Ok(saved);
+            }
+        }
+        let live = self.cell_rpc(session, method::TOOLS_LIST, params).await?;
+        if let Some(file) = cache.as_ref().filter(|_| !paged) {
+            write_catalog_cache(file, &live).await;
+        }
+        Ok(live)
+    }
+
     async fn route_for(&self, name: &str) -> anyhow::Result<Option<Route>> {
+        // A control tool never wakes a graph: before any catalog exists, the
+        // control plane's own list says whether the name is one of its tools,
+        // and the cell's list (which would wake the graph) is not needed.
+        if !self.catalog_built.load(Ordering::SeqCst) && self.control_available {
+            if let Some(upstream) = name.strip_prefix(CONTROL_PREFIX).filter(|n| !n.is_empty()) {
+                let control = self.control_rpc(method::TOOLS_LIST, json!({})).await?;
+                let known = control
+                    .get("tools")
+                    .and_then(Value::as_array)
+                    .is_some_and(|tools| {
+                        tools
+                            .iter()
+                            .any(|t| t.get("name").and_then(Value::as_str) == Some(upstream))
+                    });
+                if known {
+                    return Ok(Some(Route::Control {
+                        upstream_name: upstream.to_string(),
+                    }));
+                }
+            }
+        }
         if !self.catalog_built.load(Ordering::SeqCst) {
             self.refresh_catalog(json!({})).await?;
         }
@@ -1068,6 +1239,68 @@ impl Backend for GatewayBackend {
 }
 
 // ------------------------------------------------------------ free helpers
+
+/// File for one `(base, owner, graph)` catalog copy inside `dir`.
+fn catalog_cache_file(dir: &std::path::Path, base: &str, owner: &str, graph: &str) -> PathBuf {
+    // FNV-1a over the whole key keeps names short and collision-safe enough
+    // for a per-user cache; the readable part is for people looking in the dir.
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in format!("{base}\n{owner}\n{graph}").bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    let readable: String = graph
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .take(40)
+        .collect();
+    dir.join(format!("catalog-{readable}-{hash:016x}.json"))
+}
+
+/// The saved catalog, if it is there, parses, was written by this version and
+/// carries a `tools` array. Anything else is a miss, never an error.
+async fn read_catalog_cache(file: &std::path::Path) -> Option<Value> {
+    let text = tokio::fs::read_to_string(file).await.ok()?;
+    let saved: Value = serde_json::from_str(&text).ok()?;
+    if saved.get("version").and_then(Value::as_str) != Some(env!("CARGO_PKG_VERSION")) {
+        return None;
+    }
+    let result = saved.get("result")?.clone();
+    result.get("tools").and_then(Value::as_array)?;
+    Some(result)
+}
+
+/// Best effort: a failed write costs one wake next time, nothing more.
+async fn write_catalog_cache(file: &std::path::Path, result: &Value) {
+    if result.get("tools").and_then(Value::as_array).is_none() {
+        return;
+    }
+    let body = json!({ "version": env!("CARGO_PKG_VERSION"), "result": result }).to_string();
+    let Some(dir) = file.parent() else { return };
+    if let Err(e) = tokio::fs::create_dir_all(dir).await {
+        tracing::debug!("catalog cache dir not created: {e}");
+        return;
+    }
+    let tmp = file.with_extension(format!("tmp{}", std::process::id()));
+    let written = async {
+        tokio::fs::write(&tmp, body).await?;
+        tokio::fs::rename(&tmp, file).await
+    }
+    .await;
+    if let Err(e) = written {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        tracing::debug!("catalog cache not written: {e}");
+    }
+}
+
+/// Did the upstream answer HTTP 403 somewhere in this error?
+fn is_forbidden(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<super::UpstreamError>()
+            .is_some_and(|u| u.http_status == Some(403))
+    })
+}
 
 fn default_client_init_params() -> Value {
     json!({

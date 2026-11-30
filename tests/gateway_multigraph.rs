@@ -30,7 +30,9 @@ fn auth() -> AuthHeaders {
     }
 }
 
-/// Sub-second budgets so the failing directions finish fast.
+/// Sub-second budgets so the failing directions finish fast. These tests are
+/// about the activation machinery, so they keep the connect-time kick;
+/// `tests/lazy_wake.rs` covers the lazy default.
 fn fast() -> GatewayOptions {
     GatewayOptions {
         activation_timeout: Duration::from_millis(400),
@@ -38,6 +40,10 @@ fn fast() -> GatewayOptions {
         request_timeout: Duration::from_secs(5),
         unified_mcp_fallback: false,
         allow_insecure_http: false,
+        kick_on_connect: true,
+        use_activate: true,
+        catalog_cache: None,
+        control_optional: false,
     }
 }
 

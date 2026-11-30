@@ -45,6 +45,22 @@ pub struct Cli {
     #[arg(long, env = "SOPHIA_MCP_TOKEN", hide_env_values = true)]
     pub token: Option<String>,
 
+    /// A personal API key for the hosted door (`sph_ak1_…`, made by
+    /// `POST /me/api-keys`), sent as `Authorization: Bearer <key>`. With it,
+    /// `--backend` defaults to `https://api.garden.sophia-labs.com`, `--owner`
+    /// may be left out when `--graph` is listed under one owner, nothing is
+    /// sent to the graph at start, and the graph wakes on its first tool call.
+    /// Env `SOPHIA_API_KEY`. Prefer the env var: a key on the command line is
+    /// visible to anyone who can list this machine's processes. Not for
+    /// `--backend local`; do not combine with `--token` or `--on-behalf-of`.
+    #[arg(
+        long,
+        env = "SOPHIA_API_KEY",
+        hide_env_values = true,
+        value_name = "KEY"
+    )]
+    pub api_key: Option<String>,
+
     /// Extra HTTP header for a REMOTE backend, as `'Name: value'`. Repeatable.
     /// Sent on every request to the `--backend` (a direct `/mcp`, or every
     /// gateway path) and nowhere else: not to `--sub` MCPs, and never across
@@ -116,8 +132,11 @@ pub struct Cli {
     /// Milliseconds between background re-reads of the declared agent's
     /// modes, so graph edits reach the client as tools/list_changed without a
     /// call. 0 disables the poller.
-    #[arg(long, default_value_t = 15000, env = "SOPHIA_MCP_MODE_POLL_MS")]
-    pub mode_poll_ms: u64,
+    /// Unset: 15000 for the local backend, 0 for a remote one (a poll would
+    /// hold a hosted graph awake; modes are re-read on `tools/list` and
+    /// `tools/call` within the cache TTL instead).
+    #[arg(long, env = "SOPHIA_MCP_MODE_POLL_MS")]
+    pub mode_poll_ms: Option<u64>,
 
     /// Allow sending a bearer token (`--token`/`SOPHIA_MCP_TOKEN`, a sub's
     /// `--sub-token`, or the gateway service token) over plain `http://` to a
@@ -160,6 +179,20 @@ pub struct Cli {
     /// Gateway-only.
     #[arg(long, default_value_t = false, env = "SOPHIA_MCP_UNIFIED_MCP_FALLBACK")]
     pub unified_mcp_fallback: bool,
+
+    /// Wake the bound graph as soon as sophia-mcp starts (one `activate`
+    /// request, then a background wait for the cell), the way 0.7.0 and
+    /// earlier did. Default off: a hosted graph sleeps until the first tool
+    /// call, so a session that never calls a graph tool never wakes it.
+    /// Gateway-only.
+    #[arg(long, default_value_t = false, env = "SOPHIA_MCP_WARM")]
+    pub warm: bool,
+
+    /// Directory for the saved tool catalog of a hosted graph, so `tools/list`
+    /// at client start does not wake it. Default `~/.sophia-mcp/cache`.
+    /// Gateway-only.
+    #[arg(long, env = "SOPHIA_MCP_CACHE_DIR", value_name = "DIR")]
+    pub cache_dir: Option<PathBuf>,
 
     // ---- LOCAL backend knobs (ignored for remote) ----
     /// The Sophia home: the profile directory of the one engine that serves
@@ -266,6 +299,17 @@ pub enum Command {
 pub const ENV_SOPHIA_DOOR: &str = "SOPHIA_DOOR";
 pub const ENV_SOPHIA_TOKEN: &str = "SOPHIA_TOKEN";
 
+/// The hosted front door, used when a personal API key is given and no
+/// backend is.
+pub const DEFAULT_HOSTED_BASE: &str = "https://api.garden.sophia-labs.com";
+
+/// The bearer a remote backend gets, and whether it is a personal API key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Credential {
+    pub bearer: Option<String>,
+    pub is_api_key: bool,
+}
+
 impl Cli {
     /// Is the LOCAL backend selected?
     pub fn is_local(&self) -> bool {
@@ -323,6 +367,58 @@ impl Cli {
                 self.token = Some(token);
             }
         }
+        // A key and no backend named anywhere: the hosted door.
+        if self.api_key.is_some()
+            && matches.value_source("backend") == Some(ValueSource::DefaultValue)
+            && env(ENV_SOPHIA_DOOR).is_none()
+        {
+            self.backend = DEFAULT_HOSTED_BASE.to_string();
+        }
+    }
+
+    /// The bearer for a remote backend: the personal API key, or `--token`.
+    /// Both at once are refused (which would be sent?), as is a key sent
+    /// `--on-behalf-of` someone (a key already names its owner) or a value
+    /// that is not shaped like a key.
+    pub fn resolved_credential(&self) -> anyhow::Result<Credential> {
+        let Some(key) = self.api_key.as_deref() else {
+            return Ok(Credential {
+                bearer: self.token.clone(),
+                is_api_key: false,
+            });
+        };
+        if self.token.is_some() {
+            anyhow::bail!("give either --api-key (SOPHIA_API_KEY) or --token, not both");
+        }
+        if self.on_behalf_of.is_some() {
+            anyhow::bail!(
+                "--on-behalf-of does not go with --api-key: a personal key already names its owner"
+            );
+        }
+        if !key.starts_with("sph_ak1_") {
+            anyhow::bail!("--api-key / SOPHIA_API_KEY is not a personal API key (it should start with sph_ak1_)");
+        }
+        Ok(Credential {
+            bearer: Some(key.to_string()),
+            is_api_key: true,
+        })
+    }
+
+    /// `--mode-poll-ms`, or its default: 15000 for the local backend, 0 for a
+    /// remote one.
+    pub fn resolved_mode_poll_ms(&self) -> u64 {
+        self.mode_poll_ms
+            .unwrap_or(if self.is_local() { 15000 } else { 0 })
+    }
+
+    /// Where the saved tool catalog goes: `--cache-dir`, else
+    /// `~/.sophia-mcp/cache`; `None` when there is no home directory.
+    pub fn resolved_cache_dir(&self) -> Option<PathBuf> {
+        self.cache_dir.clone().or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|h| !h.is_empty())
+                .map(|h| PathBuf::from(h).join(".sophia-mcp").join("cache"))
+        })
     }
 
     /// The Sophia home and the rule that chose it (see the `sophia-home`
@@ -613,6 +709,80 @@ mod tests {
         );
         assert_eq!(cli.backend, "local");
         assert_eq!(cli.token.as_deref(), Some("flag"));
+    }
+
+    const KEY: &str = "sph_ak1_ABCDEFGHIJKLMNOPQRSTUVWXYZ_example";
+
+    #[test]
+    fn an_api_key_alone_points_at_the_hosted_door() {
+        let cli = cli_with_env(&["sophia-mcp", "--api-key", KEY], &[]);
+        assert_eq!(cli.backend, DEFAULT_HOSTED_BASE);
+        let cred = cli.resolved_credential().unwrap();
+        assert!(cred.is_api_key);
+        assert_eq!(cred.bearer.as_deref(), Some(KEY));
+    }
+
+    #[test]
+    fn an_api_key_leaves_a_named_backend_alone() {
+        let flag = cli_with_env(
+            &[
+                "sophia-mcp",
+                "--api-key",
+                KEY,
+                "--backend",
+                "http://127.0.0.1:9",
+            ],
+            &[],
+        );
+        assert_eq!(flag.backend, "http://127.0.0.1:9");
+        let door = cli_with_env(
+            &["sophia-mcp", "--api-key", KEY],
+            &[("SOPHIA_DOOR", "http://127.0.0.1:9")],
+        );
+        assert_eq!(door.backend, "http://127.0.0.1:9");
+    }
+
+    #[test]
+    fn no_key_keeps_the_local_default() {
+        let cli = cli_with_env(&["sophia-mcp"], &[]);
+        assert!(cli.is_local());
+        assert!(!cli.resolved_credential().unwrap().is_api_key);
+    }
+
+    #[test]
+    fn a_key_with_a_token_or_on_behalf_of_or_a_wrong_shape_is_refused() {
+        let both = cli_with_env(&["sophia-mcp", "--api-key", KEY, "--token", "t"], &[]);
+        assert!(both.resolved_credential().is_err());
+        let behalf = cli_with_env(
+            &["sophia-mcp", "--api-key", KEY, "--on-behalf-of", "x"],
+            &[],
+        );
+        assert!(behalf.resolved_credential().is_err());
+        let shape = cli_with_env(&["sophia-mcp", "--api-key", "not-a-key"], &[]);
+        let msg = format!("{:#}", shape.resolved_credential().unwrap_err());
+        assert!(
+            msg.contains("sph_ak1_") && !msg.contains("not-a-key"),
+            "{msg}"
+        );
+    }
+
+    #[test]
+    fn mode_poll_defaults_to_off_for_a_remote_backend() {
+        let local = cli_with_env(&["sophia-mcp"], &[]);
+        assert_eq!(local.resolved_mode_poll_ms(), 15000);
+        let remote = cli_with_env(&["sophia-mcp", "--backend", "https://example.invalid"], &[]);
+        assert_eq!(remote.resolved_mode_poll_ms(), 0);
+        let set = cli_with_env(
+            &[
+                "sophia-mcp",
+                "--backend",
+                "https://example.invalid",
+                "--mode-poll-ms",
+                "5000",
+            ],
+            &[],
+        );
+        assert_eq!(set.resolved_mode_poll_ms(), 5000);
     }
 
     #[test]
