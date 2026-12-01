@@ -1351,10 +1351,11 @@ async fn probe_control(
             );
             let graphs = attempt(unified.clone())
                 .await
+                .map_err(ControlError::into_anyhow)
                 .with_context(|| format!("list accessible graph cells through {unified}"))?;
             Ok((unified, graphs))
         }
-        Err(e) => Err(anyhow::Error::from(e))
+        Err(e) => Err(e.into_anyhow())
             .with_context(|| format!("list accessible graph cells through {primary}")),
     }
 }
@@ -1365,6 +1366,19 @@ enum ControlError {
     NotFound(String),
     #[error(transparent)]
     Other(#[from] anyhow::Error),
+}
+
+impl ControlError {
+    /// The error as the caller sees it. `Other` hands back its own error, so
+    /// its chain keeps the `UpstreamError` (and with it the HTTP status that
+    /// `is_forbidden` reads): wrapped once more, `#[error(transparent)]`
+    /// forwards `source()` past it and the status is lost.
+    fn into_anyhow(self) -> anyhow::Error {
+        match self {
+            ControlError::Other(error) => error,
+            other => anyhow::Error::from(other),
+        }
+    }
 }
 
 async fn control_list_graphs(
