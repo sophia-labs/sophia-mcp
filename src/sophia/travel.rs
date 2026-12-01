@@ -333,7 +333,7 @@ pub async fn import(a: &GraphImportArgs) -> anyhow::Result<Outcome> {
             .ok_or_else(|| anyhow!("{} names no graph id; pass --as <graph>", a.file.display()))?,
     };
     let c = reach(&a.door).await?;
-    if !(c.local || !c.grammar()) {
+    if !c.local && c.grammar() {
         return Err(Coded::new(
             EXIT_NOT_OFFERED,
             format!(

@@ -420,8 +420,7 @@ async fn a_graph_that_never_wakes_gives_up_inside_the_bound_and_says_what_it_saw
     let err = gw
         .call_tool(json!({ "name": "search_documents", "arguments": {} }))
         .await
-        .err()
-        .expect("a graph that never wakes is an error");
+        .expect_err("a graph that never wakes is an error");
     let text = format!("{err:#}");
     assert!(text.contains("not routable"), "{text}");
     assert!(
@@ -526,8 +525,7 @@ async fn a_403_from_the_control_plane_leaves_the_cell_tools_working() {
     let err = gw
         .call_tool(json!({ "name": "search_documents", "arguments": { "graph_id": "elsewhere" } }))
         .await
-        .err()
-        .expect("routing to a sibling needs the control plane");
+        .expect_err("routing to a sibling needs the control plane");
     assert!(format!("{err:#}").contains("--graph elsewhere"), "{err:#}");
     assert_eq!(requests_to(&server, "/g/elsewhere").await, 0);
 }
