@@ -965,7 +965,10 @@ async fn door_for_mcp(cli: &mut Cli) -> anyhow::Result<()> {
         if cli.owner.is_none() {
             cli.owner = door.owner.clone();
         }
-        if cli.token.is_none() {
+        // A personal API key is the credential; a stored login is not added
+        // beside it. (The door refuses keys on /me/capabilities, so with a key
+        // the owner comes from list_graphs when the backend connects.)
+        if cli.token.is_none() && cli.api_key.is_none() {
             cli.token = door.stored_token.clone();
         }
     }

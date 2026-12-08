@@ -56,7 +56,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     if let Some(graph_id) = cli.graph.as_deref() {
         let options = ModeOptions {
             cache_ttl: Duration::from_millis(cli.mode_cache_ttl_ms),
-            poll_interval: Duration::from_millis(cli.mode_poll_ms),
+            poll_interval: Duration::from_millis(cli.resolved_mode_poll_ms()),
         };
         match ModeBackend::new(backend.clone(), graph_id, cli.agent_id.as_deref(), options) {
             Ok(modes) => {
@@ -205,8 +205,11 @@ pub async fn build_backend(cli: &Cli) -> anyhow::Result<Arc<dyn Backend>> {
         let names: Vec<&str> = extra.iter().map(|(name, _)| name.as_str()).collect();
         tracing::info!(headers = ?names, "sending extra headers to the backend only (values not logged)");
     }
+    let credential = cli
+        .resolved_credential()
+        .context("reading --api-key / --token")?;
     let auth = AuthHeaders {
-        bearer: cli.token.clone(),
+        bearer: credential.bearer.clone(),
         on_behalf_of: cli.on_behalf_of.clone(),
         user_id: cli.user_id.clone(),
         // Remote endpoints (gateway / hosted) don't enforce a loopback Origin.
@@ -214,35 +217,51 @@ pub async fn build_backend(cli: &Cli) -> anyhow::Result<Arc<dyn Backend>> {
         // Only this backend's client carries them: sub-MCPs build their own.
         extra,
     };
-    if let (Some(owner), Some(graph)) = (cli.owner.as_deref(), cli.graph.as_deref()) {
+    // A personal key may leave the owner out: the listing names it.
+    let owner_graph = match (cli.owner.as_deref(), cli.graph.as_deref()) {
+        (owner, Some(graph)) if owner.is_some() || credential.is_api_key => Some((owner, graph)),
+        _ => None,
+    };
+    if let Some((owner, graph)) = owner_graph {
         let opts = GatewayOptions {
             activation_timeout: Duration::from_secs(cli.activation_timeout),
             activation_poll: Duration::from_secs(cli.activation_poll.max(1)),
             request_timeout: Duration::from_secs(cli.request_timeout.max(1)),
             unified_mcp_fallback: cli.unified_mcp_fallback,
             allow_insecure_http: cli.allow_insecure_http,
+            kick_on_connect: cli.warm,
+            // The door refuses a personal key on `activate`; the MCP request
+            // is the wake.
+            use_activate: !credential.is_api_key,
+            catalog_cache: cli.resolved_cache_dir(),
+            // The door answers a key 403 on /control/mcp: go on without it.
+            control_optional: credential.is_api_key,
         };
         let gateway = Arc::new(
-            GatewayBackend::connect(&cli.backend, owner, graph, auth, opts)
+            GatewayBackend::connect_for_graph(&cli.backend, owner, graph, auth, opts)
                 .await
                 .context("discovering owner-scoped remote graph through the gateway")?,
         );
         tracing::info!(
             url = %gateway.mcp_url_for(graph),
             control = %gateway.control_url(),
-            owner,
+            owner = gateway.owner(),
             graph,
+            warm = cli.warm,
             "backend: REMOTE gateway (control tools + bound graph, graph_id routing)"
         );
-        // Wake the bound cell in the background so the stdio `initialize`
-        // handshake answers immediately; tools/list and tools/call do their own
-        // bounded wait and surface a truthful error if the cell stays cold.
-        let warm = Arc::clone(&gateway);
-        tokio::spawn(async move {
-            if let Err(e) = warm.warm().await {
-                tracing::warn!("bound graph not routable yet: {e:#}");
-            }
-        });
+        // Lazy by default (cloud-4 M1): connecting probed the control plane
+        // only, and the first graph tool call wakes the cell. `--warm` wakes
+        // it now, in the background, so the stdio `initialize` handshake
+        // still answers immediately.
+        if cli.warm {
+            let warm = Arc::clone(&gateway);
+            tokio::spawn(async move {
+                if let Err(e) = warm.warm().await {
+                    tracing::warn!("bound graph not routable yet: {e:#}");
+                }
+            });
+        }
         return Ok(gateway);
     }
 
@@ -262,6 +281,6 @@ pub async fn build_backend(cli: &Cli) -> anyhow::Result<Arc<dyn Backend>> {
         return Ok(Arc::new(remote));
     }
     Err(anyhow::anyhow!(
-        "remote cloud-2 gateways require both --owner user:<subject> and --graph; only an explicit direct /mcp endpoint may omit them"
+        "remote gateways require both --owner user:<subject> and --graph (with --api-key, --graph alone is enough); only an explicit direct /mcp endpoint may omit them"
     ))
 }
