@@ -76,7 +76,7 @@ pub fn check_body(bytes: Vec<u8>) -> anyhow::Result<String> {
     Ok(text)
 }
 
-/// Read a whole document, following `nextOffset` pages.
+/// Read a whole document, following `nextCursor` pages (a decimal offset).
 async fn read_all(t: &GraphTarget, id: &str, format: &str) -> anyhow::Result<(String, Value)> {
     let mut content = String::new();
     let mut offset = 0u64;
@@ -93,7 +93,10 @@ async fn read_all(t: &GraphTarget, id: &str, format: &str) -> anyhow::Result<(St
         if first.is_null() {
             first = sc.clone();
         }
-        match (sc["complete"].as_bool(), sc["nextOffset"].as_u64()) {
+        match (
+            sc["complete"].as_bool(),
+            sc["nextCursor"].as_str().and_then(|s| s.parse::<u64>().ok()),
+        ) {
             (Some(false), Some(next)) if next > offset => offset = next,
             _ => return Ok((content, first)),
         }
@@ -158,7 +161,7 @@ pub async fn run(v: &DocVerb) -> anyhow::Result<Outcome> {
                         let r = t.call("list_documents", args).await?;
                         let sc = &r["structuredContent"];
                         all.extend(sc["documents"].as_array().cloned().unwrap_or_default());
-                        match sc["page"]["nextCursor"].clone() {
+                        match sc["nextCursor"].clone() {
                             Value::Null => break,
                             next => cursor = Some(next),
                         }
@@ -261,7 +264,7 @@ pub async fn run(v: &DocVerb) -> anyhow::Result<Outcome> {
             // An id the document already holds is not inserted (the engine
             // keeps the existing block): say so, or the text is silently gone.
             let mut extra = Vec::new();
-            if let Some(ids) = sc["existing_block_ids"]
+            if let Some(ids) = sc["existingBlockIds"]
                 .as_array()
                 .filter(|a| !a.is_empty())
             {
@@ -275,9 +278,9 @@ pub async fn run(v: &DocVerb) -> anyhow::Result<Outcome> {
             let warnings = warn(sc, &extra);
             Ok(Outcome::ok(
                 json!({"door": c.door.name, "graph": t.graph, "documentId": a.id,
-                       "blocksInserted": sc["blocks_inserted"], "blockIds": sc["block_ids"],
+                       "blocksInserted": sc["blocksInserted"], "blockIds": sc["blockIds"],
                        "warnings": warnings}),
-                format!("Appended {} block(s) to {}.", sc["blocks_inserted"], a.id),
+                format!("Appended {} block(s) to {}.", sc["blocksInserted"], a.id),
             ))
         }
         DocVerb::History(a) => {

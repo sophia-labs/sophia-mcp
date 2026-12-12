@@ -656,7 +656,7 @@ fn valid_mode_iri(value: &str) -> bool {
 fn parse_catalog(result: &Value) -> anyhow::Result<Catalog> {
     let body = if result["structuredContent"].is_object() {
         &result["structuredContent"]
-    } else if result["rows"].is_array() {
+    } else if result["results"]["bindings"].is_array() {
         result
     } else {
         bail!("mode catalog query returned no structured solutions")
@@ -673,9 +673,9 @@ fn parse_catalog(result: &Value) -> anyhow::Result<Catalog> {
     {
         bail!("mode catalog query returned warnings; refusing a possibly incomplete result");
     }
-    let rows = body["rows"]
+    let rows = body["results"]["bindings"]
         .as_array()
-        .context("mode catalog query returned no rows")?;
+        .context("mode catalog query returned no bindings")?;
     if rows.len() >= MAX_MODE_ROWS {
         bail!("mode catalog query reached its row limit");
     }
@@ -872,6 +872,26 @@ mod tests {
             "p":format!("<{predicate}>"),"o":if iri {format!("<{value}>")} else {json!(value).to_string()}})
     }
 
+
+    /// A row of N-Triples term strings as a W3C JSON binding (`{type, value}` per variable).
+        fn bindings(rows: Vec<Value>) -> Vec<Value> {
+        rows.into_iter()
+            .map(|row| {
+                let mut out = serde_json::Map::new();
+                for (var, term) in row.as_object().unwrap() {
+                    let s = term.as_str().unwrap();
+                    let t = if let Some(inner) = s.strip_prefix('<').and_then(|r| r.strip_suffix('>')) {
+                        json!({"type":"uri","value":inner})
+                    } else {
+                        json!({"type":"literal","value":serde_json::from_str::<String>(s).unwrap()})
+                    };
+                    out.insert(var.clone(), t);
+                }
+                Value::Object(out)
+            })
+            .collect()
+    }
+
     fn rows(revoked: bool, expanded: bool) -> Vec<Value> {
         let mut result = Vec::new();
         let mut definitions = vec![
@@ -958,7 +978,7 @@ mod tests {
                 assert!(query.contains("GRAPH <urn:mnemosyne:local:graph:lab:user:rdf>"));
                 assert!(query.contains("<urn:sophia:agent:agent-deadbeef>"));
                 return Ok(
-                    json!({"structuredContent":{"resultType":"solutions","rows":rows(self.revoked.load(Ordering::SeqCst), self.expanded.load(Ordering::SeqCst))}}),
+                    json!({"structuredContent":{"resultType":"solutions","head":{"vars":["rel","mode","p","o"]},"results":{"bindings":bindings(rows(self.revoked.load(Ordering::SeqCst), self.expanded.load(Ordering::SeqCst)))}}}),
                 );
             }
             self.calls.lock().await.push(name.to_owned());
@@ -1221,9 +1241,9 @@ mod tests {
         assert!(valid_mode_iri(READER));
         let mut incomplete = rows(false, false);
         incomplete.retain(|row| row["o"] != format!("<{AGT}Mode>"));
-        assert!(parse_catalog(&json!({"structuredContent":{"rows":incomplete}})).is_err());
+        assert!(parse_catalog(&json!({"structuredContent":{"results":{"bindings":bindings(incomplete)}}})).is_err());
         assert!(parse_catalog(
-            &json!({"structuredContent":{"rows":rows(false, false),"warnings":["truncated"]}})
+            &json!({"structuredContent":{"results":{"bindings":bindings(rows(false, false))},"warnings":["truncated"]}})
         )
         .is_err());
     }

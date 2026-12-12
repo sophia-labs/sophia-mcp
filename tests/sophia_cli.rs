@@ -1248,7 +1248,7 @@ fn daily_verbs_write_read_append_find_query() {
         &e,
     );
     assert_eq!(code, 0);
-    assert_eq!(q["rows"].as_array().unwrap().len(), 1, "{q}");
+    assert_eq!(q["results"]["bindings"].as_array().unwrap().len(), 1, "{q}");
     let (c, _) = write(&["doc", "write", "bin"], "a\u{0}b");
     assert_eq!(c, Some(1));
 }

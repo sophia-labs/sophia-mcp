@@ -63,6 +63,26 @@ impl Graph {
     }
 }
 
+
+/// A row of N-Triples term strings as a W3C JSON binding (`{type, value}` per variable).
+fn bindings(rows: Vec<Value>) -> Vec<Value> {
+    rows.into_iter()
+        .map(|row| {
+            let mut out = serde_json::Map::new();
+            for (var, term) in row.as_object().unwrap() {
+                let s = term.as_str().unwrap();
+                let t = if let Some(inner) = s.strip_prefix('<').and_then(|r| r.strip_suffix('>')) {
+                    json!({"type":"uri","value":inner})
+                } else {
+                    json!({"type":"literal","value":serde_json::from_str::<String>(s).unwrap()})
+                };
+                out.insert(var.clone(), t);
+            }
+            Value::Object(out)
+        })
+        .collect()
+}
+
 struct SparqlCell(Arc<Mutex<Graph>>);
 
 impl Respond for SparqlCell {
@@ -77,7 +97,7 @@ impl Respond for SparqlCell {
                 json!({"isError":true,"content":[{"type":"text","text":"cell unavailable"}]}),
             );
         }
-        rpc(json!({"structuredContent":{"resultType":"solutions","rows":graph.rows()}}))
+        rpc(json!({"structuredContent":{"resultType":"solutions","head":{"vars":["rel","mode","p","o"]},"results":{"bindings":bindings(graph.rows())}}}))
     }
 }
 

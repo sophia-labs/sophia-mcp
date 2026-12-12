@@ -58,7 +58,7 @@ pub async fn find(a: &FindArgs) -> anyhow::Result<Outcome> {
             .as_str()
             .is_some_and(|m| m.contains("semantic"))
     });
-    let semantic_note = match (a.semantic, sc["semantic_error"].as_str()) {
+    let semantic_note = match (a.semantic, sc["semanticError"].as_str()) {
         (false, _) => "lexical only (pass --semantic to add the semantic index)".to_string(),
         (true, Some(e)) => format!("semantic index unavailable: {e}; lexical hits only"),
         (true, None) if semantic_used => "lexical and semantic".to_string(),
@@ -100,6 +100,14 @@ pub fn has_graph_clause(q: &str) -> bool {
 
 /// A term as the engine prints it, shortened for a table.
 fn cell(v: &Value) -> String {
+    // A W3C JSON binding: {"type": "uri"|"literal"|"bnode"|"triple", "value": ...}
+    if let Some(value) = v["value"].as_str() {
+        return match v["type"].as_str() {
+            Some("uri") => format!("<{value}>"),
+            Some("bnode") => format!("_:{value}"),
+            _ => value.to_string(),
+        };
+    }
     let s = match v {
         Value::String(s) => s.clone(),
         Value::Null => String::new(),
@@ -132,7 +140,7 @@ pub async fn query(a: &QueryArgs) -> anyhow::Result<Outcome> {
     let (_, t) = target(&a.graph).await?;
     let r = t.call("sparql_query", json!({"query": q})).await?;
     let sc = r["structuredContent"].clone();
-    let vars: Vec<String> = sc["variables"]
+    let vars: Vec<String> = sc["head"]["vars"]
         .as_array()
         .map(|v| {
             v.iter()
@@ -140,7 +148,7 @@ pub async fn query(a: &QueryArgs) -> anyhow::Result<Outcome> {
                 .collect()
         })
         .unwrap_or_default();
-    let rows = sc["rows"].as_array().cloned().unwrap_or_default();
+    let rows = sc["results"]["bindings"].as_array().cloned().unwrap_or_default();
     let select = sc["resultType"] == "solutions";
     if select && rows.is_empty() && !has_graph_clause(&q) {
         eprintln!("hint: no rows, and the query has no GRAPH clause; this engine keeps a graph's data in named graphs, so wrap the pattern in GRAPH ?g {{ ... }}");
@@ -221,5 +229,8 @@ mod tests {
         );
         assert_eq!(cell(&json!("\"hi\"@en")), "hi");
         assert_eq!(cell(&json!("<http://e/a>")), "<http://e/a>");
+        assert_eq!(cell(&json!({"type":"uri","value":"http://e/a"})), "<http://e/a>");
+        assert_eq!(cell(&json!({"type":"literal","value":"3","datatype":"http://www.w3.org/2001/XMLSchema#integer"})), "3");
+        assert_eq!(cell(&json!({"type":"bnode","value":"b0"})), "_:b0");
     }
 }

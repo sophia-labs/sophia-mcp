@@ -80,6 +80,35 @@ pub fn rfc3339(ms: i64) -> String {
     )
 }
 
+/// An engine timestamp (ISO 8601 UTC, `2026-12-11T10:21:18.223Z`) as epoch ms.
+fn iso_ms(v: &Value) -> Option<i64> {
+    let s = v.as_str()?;
+    let (date, time) = s.split_once('T')?;
+    let mut d = date.splitn(3, '-');
+    let (y, m, day): (i64, i64, i64) = (
+        d.next()?.parse().ok()?,
+        d.next()?.parse().ok()?,
+        d.next()?.parse().ok()?,
+    );
+    let time = time.trim_end_matches('Z');
+    let (hms, frac) = time.split_once('.').unwrap_or((time, ""));
+    let mut t = hms.splitn(3, ':');
+    let (hh, mm, ss): (i64, i64, i64) = (
+        t.next()?.parse().ok()?,
+        t.next()?.parse().ok()?,
+        t.next()?.parse().ok()?,
+    );
+    let millis: i64 = format!("{:0<3}", frac).get(..3)?.parse().ok()?;
+    // Howard Hinnant's days_from_civil.
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(((days * 86_400 + hh * 3600 + mm * 60 + ss) * 1000) + millis)
+}
+
 fn ms_of(v: &Value) -> Option<i64> {
     v.as_i64()
         .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
@@ -171,7 +200,10 @@ pub async fn live(t: &GraphTarget, id: &str) -> anyhow::Result<(String, Option<S
             title = sc["title"].as_str().map(str::to_string);
             revision = sc["revision"].clone();
         }
-        match (sc["complete"].as_bool(), sc["nextOffset"].as_u64()) {
+        match (
+            sc["complete"].as_bool(),
+            sc["nextCursor"].as_str().and_then(|s| s.parse::<u64>().ok()),
+        ) {
             (Some(false), Some(next)) if next > offset => offset = next,
             _ => return Ok((content, title, revision)),
         }
@@ -202,11 +234,10 @@ pub async fn history(
     for s in &snaps {
         let sid = s["snapshotId"]
             .as_str()
-            .or_else(|| s["snapshot_id"].as_str())
             .unwrap_or_default()
             .to_string();
         let md = snapshot_markdown(t, id, &sid).await?;
-        let created = ms_of(&s["createdAt"]);
+        let created = iso_ms(&s["createdAt"]);
         rows.push(json!({
             "snapshotId": sid,
             "createdAt": s["createdAt"],
@@ -428,7 +459,7 @@ pub async fn run_restore(
                 "read_document",
                 json!({"documentId": id, "format": "ids_only"}),
             )
-            .await?["structuredContent"]["block_ids"]
+            .await?["structuredContent"]["blockIds"]
             .clone();
         if ids.as_array().is_some_and(|a| !a.is_empty()) {
             t.call("delete_blocks", json!({"documentId": id, "blockIds": ids}))
@@ -488,7 +519,7 @@ async fn documents(t: &GraphTarget) -> anyhow::Result<Vec<(String, Option<String
                 all.push((id.to_string(), d["title"].as_str().map(str::to_string)));
             }
         }
-        match sc["page"]["nextCursor"].clone() {
+        match sc["nextCursor"].clone() {
             Value::Null => break,
             next => cursor = Some(next),
         }
@@ -593,7 +624,7 @@ pub async fn run_wiped(
                 "createShaped": create_shaped,
                 "graph": g, "documentId": id, "title": title,
                 "wipe": wipe.as_ref().map(|w| json!({"snapshotId": w["snapshotId"], "at": w["at"]})),
-                "wipeMs": wipe.as_ref().and_then(|w| ms_of(&w["createdAt"])),
+                "wipeMs": wipe.as_ref().and_then(|w| iso_ms(&w["createdAt"])),
                 "restoreFrom": {"snapshotId": from["snapshotId"], "at": from["at"], "chars": from["chars"]},
                 // Pinned to the revision seen here: refused if the note moves on.
                 "restore": restore_command(c, g, &id, from["snapshotId"].as_str().unwrap_or("?"), &live_rev),
@@ -706,6 +737,9 @@ mod tests {
         assert_eq!(rfc3339(0), "1970-01-01T00:00:00Z");
         assert_eq!(rfc3339(951_782_400_000), "2000-02-29T00:00:00Z");
         assert_eq!(rfc3339(1_795_894_461_740), "2026-11-28T19:34:21Z");
+        assert_eq!(iso_ms(&json!("2026-11-28T19:34:21.740Z")), Some(1_795_894_461_740));
+        assert_eq!(iso_ms(&json!("1970-01-01T00:00:00Z")), Some(0));
+        assert_eq!(iso_ms(&json!("2000-02-29T00:00:00.5Z")), Some(951_782_400_500));
     }
 
     #[test]
