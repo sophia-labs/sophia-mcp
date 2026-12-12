@@ -57,7 +57,7 @@ export async function runTokens(ctx) {
     await t.check('limited-token-lists-only-its-graphs', {}, async () => {
       const m = await callTool(eng.mcpUrl, 'list_graphs', {}, { token: lim });
       const c = await callTool(`${eng.base}/control/mcp`, 'list_graphs', {}, { token: lim });
-      const ids = (x) => (Array.isArray(x) ? x : x?.graphs || []).map((g) => g.graphId ?? g.graph_id).sort().join();
+      const ids = (x) => (Array.isArray(x) ? x : x?.graphs || []).map((g) => g.graphId).sort().join();
       ensure(ids(m.payload) === A && ids(c.payload) === A, `/mcp list_graphs [${ids(m.payload)}], /control/mcp list_graphs [${ids(c.payload)}]`);
     });
     await t.check('limited-token-me-capabilities-names-its-graphs', {}, async () => {
@@ -73,7 +73,7 @@ export async function runTokens(ctx) {
       ensure(okA.status === 200, `its own graph through the service: ${okA.status}`);
       return `bare 403, door 403, own graph ${okA.status}`;
     });
-    const inc = async (g) => (await callTool(eng.mcpUrl, 'list_graphs', {}, { token: own })).payload?.graphs?.find((x) => x.graph_id === g)?.graphIncarnation;
+    const inc = async (g) => (await callTool(eng.mcpUrl, 'list_graphs', {}, { token: own })).payload?.graphs?.find((x) => x.graphId === g)?.graphIncarnation;
     await t.check('limited-token-workspace-room-of-another-graph-refused', {}, async () => {
       const b = await upgradeStatus(`${eng.base}/hocuspocus/workspace/${B}?graph_incarnation=${await inc(B)}`, lim);
       const a = await upgradeStatus(`${eng.base}/hocuspocus/workspace/${A}?graph_incarnation=${await inc(A)}`, lim);

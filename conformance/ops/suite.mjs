@@ -328,7 +328,7 @@ INSERT DATA { GRAPH <urn:mnemosyne:local:graph:${G}:user:rdf> { <${wfUri}> a wf:
         const caps = (await e.req('GET', '/me/capabilities', undefined, gv)).json;
         const lg = await e.mcpAt('/control/mcp', 'list_graphs', {}, gv);
         const rows = lg.payload?.graphs ?? lg.payload ?? [];
-        const row = (Array.isArray(rows) ? rows : []).find((x) => (x.graphId ?? x.graph_id) === G);
+        const row = (Array.isArray(rows) ? rows : []).find((x) => x.graphId === G);
         ensure(caps?.grant === 'grapevine' && (caps.graphs || []).includes(G), `/me/capabilities: ${JSON.stringify({ role: caps?.role, grant: caps?.grant, graphs: caps?.graphs })}`);
         ensure(row?.grant === 'grapevine', `list_graphs: ${JSON.stringify(row ?? lg.payload).slice(0, 160)}`);
         return `/me/capabilities role ${caps.role}, grant ${caps.grant}, graphs [${caps.graphs}]; list_graphs names the grant`;
@@ -437,7 +437,7 @@ INSERT DATA { GRAPH <urn:mnemosyne:local:graph:${G}:user:rdf> { <${wfUri}> a wf:
       await e.mcp('write_document', { graphId: G, document_id: 'doc-two', content: 'second words' });
       const src = path.join(mroot, 'note.txt'); fs.writeFileSync(src, 'an uploaded note with distinctive words');
       const up = await e.mcp('upload_artifact', { graph_id: G, file_path: src, label: 'note' });
-      const job = up.payload?.job_id;
+      const job = up.payload?.jobId;
       for (let i = 0; i < 50 && job; i++) { const st = await e.mcp('get_job_status', { job_id: job }); if (/succeeded|completed|failed/.test(JSON.stringify(st.payload?.status ?? st.payload))) break; await sleep(200); }
       await e.mcp('create_restore_point', { graphId: G, label: 'before the move' });
       await sleep(1500);
@@ -456,7 +456,7 @@ INSERT DATA { GRAPH <urn:mnemosyne:local:graph:${G}:user:rdf> { <${wfUri}> a wf:
       points: ((await e.mcp('list_restore_points', { graphId: G })).payload?.restorePoints || []).length,
       write: await e.mcp('write_document', { graphId: G, document_id: 'doc-two', content: 'second words, edited after the move' }),
       two: async () => String((await e.mcp('read_document', { graphId: G, documentId: 'doc-two' })).payload?.content ?? ''),
-      rdf: async () => { const q = await e.mcp('sparql_query', { graphId: G, query: `SELECT ?o WHERE { GRAPH ?g { ?s ?p ?o FILTER(isLiteral(?o) && CONTAINS(STR(?o), ${JSON.stringify(A)})) } } LIMIT 5` }); return q.payload?.rows ?? q.payload; },
+      rdf: async () => { const q = await e.mcp('sparql_query', { graphId: G, query: `SELECT ?o WHERE { GRAPH ?g { ?s ?p ?o FILTER(isLiteral(?o) && CONTAINS(STR(?o), ${JSON.stringify(A)})) } } LIMIT 5` }); return q.payload?.results?.bindings ?? q.payload; },
     };
   };
   await suite.scenario('moved-home', async (t) => {
@@ -502,7 +502,7 @@ INSERT DATA { GRAPH <urn:mnemosyne:local:graph:${G}:user:rdf> { <${wfUri}> a wf:
     const e = await open(ctx.engine, broot, 'backup', {}, path.join(broot, 'home-a'));
     const G = 'ops-backup', N = 40;
     const backup = (args, bearer) => e.mcpAt('/control/mcp', 'backup_graph', args, bearer);
-    const quads = async (x, g) => Number(String(JSON.stringify((await x.mcp('sparql_query', { graphId: g, query: 'SELECT (COUNT(*) AS ?n) WHERE { GRAPH ?g { ?s ?p ?o } }' })).payload?.rows?.[0]?.n ?? '')).match(/\d+/)?.[0] ?? NaN);
+    const quads = async (x, g) => Number(String(JSON.stringify((await x.mcp('sparql_query', { graphId: g, query: 'SELECT (COUNT(*) AS ?n) WHERE { GRAPH ?g { ?s ?p ?o } }' })).payload?.results?.bindings?.[0]?.n?.value ?? '')).match(/\d+/)?.[0] ?? NaN);
     let copy, lastLive, live;
     try {
       await e.mcp('create_graph', { graph_id: G, title: 'Backup' });
@@ -602,7 +602,7 @@ INSERT DATA { GRAPH <urn:mnemosyne:local:graph:${G}:user:rdf> { <${wfUri}> a wf:
       const dup = async (id, preserve) => (await e.mcp('duplicate_graph', { source_graph_id: S, new_graph_id: id, ...(preserve === undefined ? {} : { preserveCreatedAt: preserve }) }));
       const plain = await dup('ops-copy-plain');
       const kept = await dup('ops-copy-kept', true);
-      const created = async (g) => { const lg = (await e.mcp('list_graphs', {})).payload; const row = (lg?.graphs ?? lg ?? []).find?.((x) => (x.graph_id ?? x.graphId ?? x.id) === g); return String(row?.created_at ?? row?.createdAt ?? ''); };
+      const created = async (g) => { const lg = (await e.mcp('list_graphs', {})).payload; const row = (lg?.graphs ?? lg ?? []).find?.((x) => (x.graphId ?? x.id) === g); return String(row?.createdAt ?? ''); };
       const points = async (g) => ((await e.mcp('list_restore_points', { graphId: g })).payload?.restorePoints || []);
       await t.check('duplicate-carries-restore-points', { known: 'duplicate-drops-restore-points' }, async () => {
         ensure(!plain.error && !kept.error, `duplicate_graph: ${plain.error?.message ?? kept.error?.message}`);
@@ -722,7 +722,7 @@ INSERT DATA { GRAPH <urn:mnemosyne:local:graph:${G}:user:rdf> { <${wfUri}> a wf:
           seen.push(`${reason} ${r.error?.code}`);
           if (r.error?.code !== code || r.error?.data?.reason !== reason) bad.push(`${reason}: ${String(JSON.stringify(r.error ?? r.payload)).slice(0, 140)}`);
         }
-        const made = ((await e.mcp('list_graphs', {})).payload?.graphs ?? []).filter((g) => g.graph_id === 'x');
+        const made = ((await e.mcp('list_graphs', {})).payload?.graphs ?? []).filter((g) => g.graphId === 'x');
         ensure(!bad.length && !made.length, `${bad.join('; ')}${made.length ? '; a graph x was made' : ''}`);
         return seen.join(', ');
       });
@@ -733,7 +733,7 @@ INSERT DATA { GRAPH <urn:mnemosyne:local:graph:${G}:user:rdf> { <${wfUri}> a wf:
         ensure(!made.error, `duplicate_graph_from_folder: ${String(JSON.stringify(made.error)).slice(0, 160)}`);
         const p = made.payload, text = JSON.stringify(p);
         const read = async (g, d) => String((await e.mcp('read_document', { graphId: g, documentId: d })).payload?.content ?? '');
-        const created = async (g) => String(((await e.mcp('list_graphs', {})).payload?.graphs ?? []).find((x) => x.graph_id === g)?.created_at ?? '');
+        const created = async (g) => String(((await e.mcp('list_graphs', {})).payload?.graphs ?? []).find((x) => x.graphId === g)?.createdAt ?? '');
         ensure(p?.documentCount === 2 && p?.restorePointCount === 1, `documentCount ${p?.documentCount}, restorePointCount ${p?.restorePointCount}`);
         ensure(!text.includes(folder) && !text.includes(droot), `the answer names the folder: ${text.slice(0, 160)}`);
         const ca = await read('ops-notes-restored', 'a'), cb = await read('ops-notes-restored', 'b'), cc = (await e.mcp('read_document', { graphId: 'ops-notes-restored', documentId: 'c' }));
@@ -1144,7 +1144,7 @@ INSERT DATA { GRAPH <${gi('user:rdf')}> { <${wfUri}> a wf:Workflow ; wf:name "gr
         const mA = await img(gb, { action: 'mode_variant', modeIri: 'urn:sophia:mode:authored', generator: 'local-sigil' });
         const st = (await e.mcp('agent_status', { graphId: T })).payload;
         const listed = (st?.agents ?? []).map((x) => x.agentId);
-        const inc = ((await e.mcp('list_graphs', {})).payload?.graphs ?? []).find((g) => g.graph_id === T)?.graphIncarnation;
+        const inc = ((await e.mcp('list_graphs', {})).payload?.graphs ?? []).find((g) => g.graphId === T)?.graphIncarnation;
         const rep = await e.mcp('status', { graphId: T, graphIncarnation: inc, agentId: ga, bodyId: 'conformance', activity: 'a report for an agent known only as testimony', ttlSeconds: 60, origin: 'operator-reported' });
         const seen = [
           `agent_self_image describe: testimony-only agent ${dA.error ? `refused ("${dA.error.message.slice(0, 50)}")` : 'answered'}, the user:rdf agent ${dB.error ? 'refused' : 'answered'}`,

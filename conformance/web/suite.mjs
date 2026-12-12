@@ -167,7 +167,7 @@ export async function runWeb(ctx) {
     await t.check('line-readable-over-mcp', { known: race }, async () => {
       ensure(typedOk, 'cannot judge: the line was never typed (see note-created-and-line-typed)');
       const lg = await sophia(['call', 'list_graphs', '{}', '--json']);
-      const graphs = (callPayload(lg.stdout)?.graphs || []).map((g) => g.graph_id ?? g.graphId);
+      const graphs = (callPayload(lg.stdout)?.graphs || []).map((g) => g.graphId);
       ensure(graphs.length, `list_graphs: ${lg.stdout.trim().slice(0, 120)}`);
       for (const g of graphs) {
         const ws = callPayload((await sophia(['call', 'get_workspace', JSON.stringify({ graphId: g }), '--json'])).stdout);

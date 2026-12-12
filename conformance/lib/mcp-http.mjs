@@ -54,5 +54,5 @@ export function brief(r, max = 160) {
 /** Graph ids from a list_graphs payload, whichever shape it has. */
 export function graphIds(payload) {
   const rows = Array.isArray(payload) ? payload : payload?.graphs || [];
-  return rows.map((g) => g.graphId ?? g.graph_id).filter(Boolean);
+  return rows.map((g) => g.graphId).filter(Boolean);
 }

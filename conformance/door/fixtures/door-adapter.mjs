@@ -23,7 +23,7 @@ http.createServer(async (req, res) => {
       if (m.method === 'tools/list') return json(res, 200, { jsonrpc: '2.0', id: m.id, result: { tools: [{ name: 'list_graphs', description: 'List graphs on this Sophia.', inputSchema: { type: 'object', properties: {} } }] } });
       if (m.method === 'tools/call' && m.params?.name === 'list_graphs') {
         const r = await up('/mcp', 'POST', req.headers, Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_graphs', arguments: {} } })));
-        const reply = JSON.parse(r.text).result || {}; const payload = reply.structuredContent || JSON.parse(reply.content?.[0]?.text || '{}'); const rows = (payload.graphs || []).map((g) => ({ graphId: g.graph_id, owner: OWNER, ownerPrincipal: OWNER, role: 'owner', lifecycleState: 'active', title: g.title }));
+        const reply = JSON.parse(r.text).result || {}; const payload = reply.structuredContent || JSON.parse(reply.content?.[0]?.text || '{}'); const rows = (payload.graphs || []).map((g) => ({ graphId: g.graphId, owner: OWNER, ownerPrincipal: OWNER, role: 'owner', lifecycleState: 'active', title: g.title }));
         return json(res, 200, { jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: JSON.stringify(rows) }], structuredContent: rows } });
       }
       return json(res, 200, { jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'unknown control method' } });

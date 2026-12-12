@@ -85,7 +85,7 @@ export async function cliDoorGroup(t, o, { base, ctl, graph }) {
   await t.check('cli-door-graph-ls-via-control-plane', { known: 'D4', ms: ls.ms }, () => {
     ensure(ls.code === 0 && lsj, `sophia graph ls --door: ${said(ls)}`);
     ensure(grammar === true, `the door does not speak the door grammar (grammar: ${grammar}), so the list did not come from the control plane`);
-    const ids = (lsj.graphs || []).map((g) => g.graphId ?? g.graph_id);
+    const ids = (lsj.graphs || []).map((g) => g.graphId);
     ensure(ids.includes(graph), `graph ls lists [${ids}], not ${graph}`);
     return `${ids.length} graphs, grammar true`;
   });

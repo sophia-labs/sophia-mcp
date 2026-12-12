@@ -194,7 +194,7 @@ async function grapevineVerbs(ctx, suite, { compute, ready }) {
       const computeGrant = () => { const f = path.join(SV, 'choreograph.grant.json'); return fs.existsSync(f) ? parse(fs.readFileSync(f, 'utf8')) : null; };
       const statusJson = async () => parse((await p.go(['grapevine', 'status', '--json'])).stdout);
       const ask = async (q) => { const r = await run(ctx.python, ['-I', path.join(REPO, 'scripts', 'matrix-ask.py'), p.profile, `http://127.0.0.1:${port}`, q], { cwd: p.dir, timeoutMs: 240000 }); p.outputs.push(r.stdout, r.stderr || ''); return { r, j: parse(r.stdout.trim().split('\n').slice(-1)[0]) }; };
-      const query = async (q) => parse((await p.go(['query', '--graph', 'grapevine', '--json', q])).stdout)?.rows ?? [];
+      const query = async (q) => parse((await p.go(['query', '--graph', 'grapevine', '--json', q])).stdout)?.results?.bindings?.map((b) => Object.fromEntries(Object.entries(b).map(([k, v]) => [k, v.value]))) ?? [];
       const count = async (cls) => Number(String((await query(`SELECT (COUNT(DISTINCT ?s) AS ?n) WHERE { GRAPH ?g { ?s a <${cls}> } }`))[0]?.n ?? '-1').replace(/^"?(\d+).*/, '$1'));
       const SESSION = 'http://mnemosyne.dev/agent#Session', RUN = 'http://mnemosyne.dev/workflow#Run';
       // A. Grapevine's consent alone: the run records' consent is its own question.

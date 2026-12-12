@@ -153,7 +153,7 @@ export async function runDoor(o) {
     await t.check('owner-writes-without-graph-argument', { known: 'D4' }, async () => {
       const r = await callTool(mcp, 'write_document', { [docArg]: docId, title: 'door', content: marker }, own);
       ensure(r.ok && r.payload?.success !== false, `write_document with no graph argument: ${brief(r)}`);
-      ensure(!r.payload?.graphId && !r.payload?.graph_id || (r.payload.graphId ?? r.payload.graph_id) === graph, `wrote into graph ${r.payload?.graphId ?? r.payload?.graph_id}, the path names ${graph}`);
+      ensure(!r.payload?.graphId || r.payload.graphId === graph, `wrote into graph ${r.payload?.graphId}, the path names ${graph}`);
       ownerWrote = true;
     });
 
@@ -197,7 +197,7 @@ export async function runDoor(o) {
       const m3 = `${marker}-crossed`;
       const w = await callTool(mcp, 'write_document', { graphId: other, graph_id: other, [docArg]: `${docId}-crossed`, title: 'crossed', content: m3 }, own);
       if (w.ok) {
-        const wrote = w.payload?.graphId ?? w.payload?.graph_id;
+        const wrote = w.payload?.graphId;
         fail(`a write naming graph ${other} under the prefix of ${graph} was accepted (it landed in ${wrote ?? 'an unnamed graph'})`);
       }
       if (o.otherGraph) {

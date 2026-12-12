@@ -1820,7 +1820,7 @@ fn graph_backup_and_restore_carry_the_whole_folder() {
         &a,
         "read_document",
         json!({"graphId": "trip", "documentId": "plan"}),
-    )["created_at"]
+    )["createdAt"]
         .clone();
     let snaps = call(
         &a,
@@ -1990,7 +1990,7 @@ fn graph_backup_and_restore_carry_the_whole_folder() {
             &b,
             "read_document",
             json!({"graphId": "trip", "documentId": "plan"})
-        )["created_at"],
+        )["createdAt"],
         created
     );
     down(&b);
@@ -1998,7 +1998,7 @@ fn graph_backup_and_restore_carry_the_whole_folder() {
 
 /// A write that names a block id twice, or an append that names an id the
 /// document holds, warns on stderr and keeps its exit code (where the
-/// engine reports it: `warnings` from c2e51a7; `existing_block_ids`).
+/// engine reports it: `warnings` from c2e51a7; `existingBlockIds`).
 #[test]
 fn colliding_block_ids_warn_on_stderr() {
     let Some(bin) = gardend("colliding_block_ids_warn_on_stderr") else {
@@ -2265,8 +2265,8 @@ fn graph_restore_as_a_new_id() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|g| g["graph_id"] == "trip")
-        .unwrap()["created_at"]
+        .find(|g| g["graphId"] == "trip")
+        .unwrap()["createdAt"]
         .clone();
     assert_eq!(a.json(&["down", "--json"]).0, 0);
     let out = a.0.join("trip.tar.gz");
@@ -2318,8 +2318,8 @@ fn graph_restore_as_a_new_id() {
             .as_array()
             .unwrap()
             .iter()
-            .find(|g| g["graph_id"] == "journey")
-            .unwrap()["created_at"],
+            .find(|g| g["graphId"] == "journey")
+            .unwrap()["createdAt"],
         created
     );
     let rps = call(&b, "list_restore_points", json!({"graphId": "journey"}));
@@ -2439,8 +2439,8 @@ fn graph_restore_as_a_new_id() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .find(|g| g["graph_id"] == "other")
-                .unwrap()["created_at"],
+                .find(|g| g["graphId"] == "other")
+                .unwrap()["createdAt"],
             created
         );
         assert_eq!(b.json(&["down", "--json"]).0, 0);

@@ -43,7 +43,7 @@ async function home(ctx, root, name) {
 /** The graph's documents, their RDF counts, and its incarnation. */
 async function snapshot(h, graph = GRAPH) {
   const lg = await callTool(h.mcp, 'list_graphs', {}, { token: h.key });
-  const row = (lg.payload?.graphs || []).find((g) => g.graph_id === graph);
+  const row = (lg.payload?.graphs || []).find((g) => g.graphId === graph);
   const docs = {};
   let rdf = 0;
   for (const id of Object.keys(DOCS)) {
@@ -78,7 +78,7 @@ export async function runTravel(ctx) {
     await call('move_documents', { documentIds: ['travel-b'], parentId: folder.folderId ?? folder.id });
     for (let i = 1; i <= 3; i++) await call('write_document', { documentId: 'travel-h', title: 'History', content: `# Plan\n\nVersion ${i}, **bold** words.`, format: 'markdown' });
     await call('create_restore_point', { label: 'before the trip' });
-    const incarnation = (await callTool(A.mcp, 'list_graphs', {}, { token: A.key })).payload?.graphs?.find((g) => g.graph_id === GRAPH)?.graphIncarnation;
+    const incarnation = (await callTool(A.mcp, 'list_graphs', {}, { token: A.key })).payload?.graphs?.find((g) => g.graphId === GRAPH)?.graphIncarnation;
     await callTool(A.mcp, 'create_artifact_text', { graph_id: GRAPH, graph_incarnation: incarnation, artifact_id: 'travel-artifact', operation_id: `op-travel-${Date.now()}`, filename: 'itinerary.txt', mime_type: 'text/plain', text: 'Day 1: the harbour.' }, { token: A.key });
     // The engine's archive route is slow (tens of seconds); start it now on
     // its own graph id and judge it at the end.
@@ -96,7 +96,7 @@ export async function runTravel(ctx) {
         if (['succeeded', 'failed', 'cancelled'].includes(status)) break;
         await sleep(100);
       }
-      const arrived = (await callTool(A.mcp, 'list_graphs', {}, { token: A.key })).payload?.graphs?.some((g) => g.graph_id === 'onboarding-copy');
+      const arrived = (await callTool(A.mcp, 'list_graphs', {}, { token: A.key })).payload?.graphs?.some((g) => g.graphId === 'onboarding-copy');
       return { status, secs: ((Date.now() - t0) / 1000).toFixed(1), arrived };
     })() : undefined;
     const before = await snapshot(A);
@@ -194,7 +194,7 @@ export async function runTravel(ctx) {
       if (!h) return undefined;
       const tc = (name, args) => callTool(h.mcp, name, { graphId: GRAPH, ...args }, { token: h.key }).then((r) => r.payload);
       const ws = await tc('get_workspace', { depth: 3 });
-      const graphCreatedAt = ((await callTool(h.mcp, 'list_graphs', {}, { token: h.key })).payload?.graphs || []).find((g) => g.graph_id === GRAPH)?.created_at;
+      const graphCreatedAt = ((await callTool(h.mcp, 'list_graphs', {}, { token: h.key })).payload?.graphs || []).find((g) => g.graphId === GRAPH)?.createdAt;
       const folders = ws?.folders || [];
       const docs = ws?.documents || [];
       const trips = folders.find((f) => (f.name ?? f.title) === 'Trips');
@@ -210,7 +210,7 @@ export async function runTravel(ctx) {
         snapshots: hist?.snapshotCount ?? hist?.snapshot_count ?? 0, revision: doc?.revision,
         restorePoints: (rps?.restorePoints || []).length,
         artifact: arts.some((x) => /itinerary/.test(JSON.stringify(x))), artifacts: arts.length,
-        createdAt: a?.created_at ?? a?.createdAt, graphCreatedAt,
+        createdAt: a?.createdAt, graphCreatedAt,
         blockIds: [...xml.matchAll(/data-block-id="([^"]+)"/g)].map((m) => m[1]), heading: /<heading/.test(xml), bold: /<(strong|bold)|"bold"|marks?="[^"]*bold/.test(xml),
       };
     };
@@ -611,9 +611,9 @@ export async function runTravel(ctx) {
     await t.check('restore-as-keeps-createdAt', { known: 'duplicate-drops-restore-points' }, async () => {
       const h = await needE();
       const lg = await callTool(h.mcp, 'list_graphs', {}, { token: h.key });
-      const row = (lg.payload?.graphs || []).find((g) => g.graph_id === 'travel-copy');
-      ensure(String(row?.created_at) === String(fa.graphCreatedAt) && fa.graphCreatedAt, `createdAt: source ${fa.graphCreatedAt}, travel-copy ${row?.created_at}`);
-      return `created_at ${row.created_at}, the source's`;
+      const row = (lg.payload?.graphs || []).find((g) => g.graphId === 'travel-copy');
+      ensure(String(row?.createdAt) === String(fa.graphCreatedAt) && fa.graphCreatedAt, `createdAt: source ${fa.graphCreatedAt}, travel-copy ${row?.createdAt}`);
+      return `created_at ${row.createdAt}, the source's`;
     });
     await t.check('restore-as-keeps-the-restore-point-and-restoring-to-it-works', { known: 'duplicate-drops-restore-points' }, async () => {
       const h = await needE();

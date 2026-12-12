@@ -133,9 +133,9 @@ export async function runDaily(ctx) {
       // Evidence that the engine really pages this graph at the verb's request size.
       const first = await callTool(mcpUrl, 'list_documents', { graphId: 'daily-bulk', limit: 500 }, { token: key });
       const p1 = first.payload || {};
-      const next = p1.page?.nextCursor;
+      const next = p1.nextCursor;
       ensure(next, `the engine answered all ${(p1.documents || []).length} documents in one page: the paging path was not exercised`);
-      return `${docs.length} documents; the engine's first page held ${(p1.documents || []).length}, so the verb followed page.nextCursor`;
+      return `${docs.length} documents; the engine's first page held ${(p1.documents || []).length}, so the verb followed nextCursor`;
     });
     await t.check('doc-ls-folder-lists-only-that-folder', {}, async () => {
       ensure(folder?.folderId, 'setup: no folder');
