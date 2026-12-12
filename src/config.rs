@@ -92,6 +92,16 @@ pub struct Cli {
     )]
     pub cf_access_client_secret: Option<String>,
 
+    /// A short name for this agent (for example `Reviewer-2`), sent as
+    /// `x-sophia-agent` on every request so that its writes, comments and
+    /// history entries say which agent made them. It is a claim, not a proof:
+    /// the server records the label beside the user and the connected app it
+    /// knows, shows it as claimed, and never lets it change what you may do. Use
+    /// it when several agents share one credential. A single call can still pass
+    /// its own `agentLabel` argument, which wins.
+    #[arg(long, env = "SOPHIA_MCP_AGENT", value_name = "LABEL")]
+    pub agent: Option<String>,
+
     /// Service-auth "on behalf of" subject. When set against a gateway, sophia-mcp
     /// sends `x-pn-on-behalf-of: <sub>` and the gateway runs its own per-graph
     /// ACL for that end-user. Use with a service token in `--token`.
@@ -335,6 +345,12 @@ impl Cli {
         )
     }
 
+    /// The `x-sophia-agent` header for `--agent`, if one was given and is not blank.
+    pub fn agent_header(&self) -> Option<(HeaderName, HeaderValue)> {
+        let value = agent_header_value(self.agent.as_deref()?)?;
+        Some((HeaderName::from_static("x-sophia-agent"), value))
+    }
+
     /// Is any extra-header source set? LOCAL ignores them, and says so.
     pub fn has_extra_header_config(&self) -> bool {
         !self.headers.is_empty()
@@ -505,6 +521,31 @@ const FRAMING_HEADERS: [&str; 10] = [
     "upgrade",
 ];
 
+/// An agent label as a header value: control characters become spaces, runs of
+/// white space one space, at most 80 characters, then percent-encoded UTF-8
+/// (a header value is ASCII; the server decodes it). `None` when nothing is left.
+pub fn agent_header_value(label: &str) -> Option<HeaderValue> {
+    let spaced: String = label
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let joined = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
+    let clipped: String = joined.chars().take(80).collect();
+    let clean = clipped.trim();
+    if clean.is_empty() {
+        return None;
+    }
+    let mut encoded = String::new();
+    for byte in clean.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    HeaderValue::from_str(&encoded).ok()
+}
+
 /// Parse one `Name: value`. Errors name the header, never its value: values
 /// are often secrets. The value is marked sensitive, so `Debug` hides it.
 fn parse_header(raw: &str, source: &str) -> anyhow::Result<(HeaderName, HeaderValue)> {
@@ -673,6 +714,32 @@ pub fn parse_sub_specs(subs: &[String], sub_tokens: &[String]) -> anyhow::Result
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn the_agent_label_becomes_a_percent_encoded_header() {
+        assert_eq!(
+            agent_header_value("  Reviewer \n 2 ").unwrap().to_str().unwrap(),
+            "Reviewer%202"
+        );
+        assert_eq!(
+            agent_header_value("Revisora \u{d1}").unwrap().to_str().unwrap(),
+            "Revisora%20%C3%91"
+        );
+        assert!(agent_header_value(" \t ").is_none());
+        assert_eq!(
+            agent_header_value(&"x".repeat(200)).unwrap().to_str().unwrap().len(),
+            80
+        );
+    }
+
+    #[test]
+    fn agent_flag_gives_the_header_and_none_means_none() {
+        let with = cli_with_env(&["sophia-mcp", "--agent", "Scout-1"], &[]);
+        let (name, value) = with.agent_header().unwrap();
+        assert_eq!(name.as_str(), "x-sophia-agent");
+        assert_eq!(value.to_str().unwrap(), "Scout-1");
+        assert!(cli_with_env(&["sophia-mcp"], &[]).agent_header().is_none());
+    }
 
     fn cli_with_env(args: &[&str], pairs: &[(&str, &str)]) -> Cli {
         let matches = Cli::command().try_get_matches_from(args).unwrap();

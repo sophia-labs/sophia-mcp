@@ -182,6 +182,9 @@ pub async fn build_backend(cli: &Cli) -> anyhow::Result<Arc<dyn Backend>> {
             request_timeout: Duration::from_secs(cli.request_timeout.max(1)),
             ephemeral: cli.ephemeral,
             token: cli.token.clone(),
+            agent: cli
+                .agent_header()
+                .and_then(|(_, value)| value.to_str().ok().map(str::to_string)),
         };
         tracing::info!(
             home = %home.dir.display(),
@@ -198,9 +201,15 @@ pub async fn build_backend(cli: &Cli) -> anyhow::Result<Arc<dyn Backend>> {
     }
 
     // REMOTE backend: a URL to an existing backend's MCP endpoint.
-    let extra = cli
+    let mut extra = cli
         .resolved_extra_headers()
         .context("reading --header / SOPHIA_MCP_HEADERS / --cf-access-client-*")?;
+    // --agent: the claimed label, sent on every request (a --header of the same name wins).
+    if let Some((name, value)) = cli.agent_header() {
+        if !extra.iter().any(|(seen, _)| *seen == name) {
+            extra.push((name, value));
+        }
+    }
     if !extra.is_empty() {
         let names: Vec<&str> = extra.iter().map(|(name, _)| name.as_str()).collect();
         tracing::info!(headers = ?names, "sending extra headers to the backend only (values not logged)");

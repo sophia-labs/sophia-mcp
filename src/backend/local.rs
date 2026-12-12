@@ -68,6 +68,10 @@ pub struct LocalGardenOptions {
     /// minted by `sophia token new` for an agent. `None`: the home's owner
     /// key. Ignored by `--ephemeral`, which mints its own.
     pub token: Option<String>,
+    /// The `x-sophia-agent` value (already percent-encoded) to send on every
+    /// request, from `--agent`: the agent's claimed label, recorded with its
+    /// writes. `None`: no label.
+    pub agent: Option<String>,
 }
 
 /// How this client reached its engine.
@@ -251,7 +255,7 @@ impl LocalGarden {
         wait_for_health(&api_url, opts.health_timeout)
             .await
             .context("waiting for the engine's /health")?;
-        let remote = loopback_client(&mcp_url, token, opts.request_timeout)?;
+        let remote = loopback_client(&mcp_url, token, opts.request_timeout, opts.agent.as_deref())?;
         Ok(Self {
             child: tokio::sync::Mutex::new(None),
             remote,
@@ -304,7 +308,7 @@ impl LocalGarden {
             .context("waiting for gardend's discovery record (loopback.json)")?;
         let api_url = format!("http://127.0.0.1:{}", record.port);
         let mcp_url = format!("{api_url}/mcp");
-        let remote = loopback_client(&mcp_url, token, opts.request_timeout)?;
+        let remote = loopback_client(&mcp_url, token, opts.request_timeout, opts.agent.as_deref())?;
         wait_for_health(&api_url, opts.health_timeout)
             .await
             .context("waiting for gardend /health")?;
@@ -357,13 +361,22 @@ fn loopback_client(
     mcp_url: &str,
     token: String,
     request_timeout: Duration,
+    agent: Option<&str>,
 ) -> anyhow::Result<RemoteHttp> {
+    let extra = match agent.and_then(|value| reqwest::header::HeaderValue::from_str(value).ok()) {
+        Some(value) => vec![(
+            reqwest::header::HeaderName::from_static("x-sophia-agent"),
+            value,
+        )],
+        None => Vec::new(),
+    };
     RemoteHttp::new(
         mcp_url.to_string(),
         AuthHeaders {
             bearer: Some(token),
             // gardend's origin_ok requires a loopback / null Origin.
             origin: Some("http://127.0.0.1".to_string()),
+            extra,
             ..Default::default()
         },
         request_timeout,
