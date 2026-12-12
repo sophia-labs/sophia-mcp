@@ -5,6 +5,12 @@
 Against the cloud-4 front door (a hosted door on Cloudflare); nothing changes
 for `--backend local`.
 
+- **An agent label.** `--agent LABEL` / `SOPHIA_MCP_AGENT` is sent as
+  `x-sophia-agent` on every request, local or remote, so that the writes,
+  comments and history entries this agent makes say which agent made them. It is
+  a claim: the server records it beside the user and connected app it knows, shows
+  it as claimed, and never decides access by it. A call's own `agentLabel`
+  argument wins. Several agents on one key each set their own.
 - **A personal API key.** `--api-key` / `SOPHIA_API_KEY` (`sph_ak1_…`) is sent
   as `Authorization: Bearer <key>`. With a key and no backend named, the
   backend is `https://api.garden.sophia-labs.com`; with `--graph` and no

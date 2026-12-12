@@ -855,6 +855,7 @@ impl Engine {
             request_timeout: Duration::from_secs(120),
             ephemeral: false,
             token: None,
+            agent: None,
         }
     }
 }
