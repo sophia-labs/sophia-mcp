@@ -218,6 +218,9 @@ pub struct GatewayBackend {
     /// Merged-name → upstream. Built by `tools/list`; built lazily by
     /// `tools/call` if the agent calls before listing.
     routing: Mutex<HashMap<String, Route>>,
+    /// Cell tool name → (camelCase argument name → the name the engine
+    /// declared). Built with `routing`; applied when forwarding a call.
+    arg_names: Mutex<HashMap<String, HashMap<String, String>>>,
     catalog_built: AtomicBool,
     /// This identity's `list_graphs`, replaced wholesale on every refresh.
     listing: Mutex<Listing>,
@@ -303,6 +306,7 @@ impl GatewayBackend {
             opts,
             sessions: Mutex::new(HashMap::new()),
             routing: Mutex::new(HashMap::new()),
+            arg_names: Mutex::new(HashMap::new()),
             catalog_built: AtomicBool::new(false),
             listing: Mutex::new(Listing::default()),
             client_init_params: Mutex::new(default_client_init_params()),
@@ -1108,6 +1112,11 @@ impl GatewayBackend {
                 routing.clear();
             }
             routing.extend(merged.routes);
+            let mut arg_names = self.arg_names.lock().expect("arg_names lock");
+            if !paged {
+                arg_names.clear();
+            }
+            arg_names.extend(merged.arg_names);
         }
         self.catalog_built.store(true, Ordering::SeqCst);
         Ok(merged.result)
@@ -1231,6 +1240,16 @@ impl Backend for GatewayBackend {
                 };
                 // The cell sees exactly one graph argument, equal to the path.
                 normalize_graph_arguments(&mut params, &graph);
+                // Other arguments go under the names the engine declared.
+                let declared = self
+                    .arg_names
+                    .lock()
+                    .expect("arg_names lock")
+                    .get(&name)
+                    .cloned();
+                if let Some(declared) = declared {
+                    rename_arguments(&mut params, &declared);
+                }
                 let session = self.session_for(&owner, &graph);
                 self.cell_rpc(&session, method::TOOLS_CALL, params).await
             }
@@ -1573,6 +1592,7 @@ fn classify_cell_reply(reply: HttpReply) -> CellReply {
 struct Merged {
     result: Value,
     routes: HashMap<String, Route>,
+    arg_names: HashMap<String, HashMap<String, String>>,
     cell_count: usize,
     control_count: usize,
     control_appended: bool,
@@ -1586,6 +1606,7 @@ struct Merged {
 fn merge_catalogs(cell: &Value, control: &Value, bound_graph: &str) -> Merged {
     let mut tools: Vec<Value> = Vec::new();
     let mut routes: HashMap<String, Route> = HashMap::new();
+    let mut arg_names: HashMap<String, HashMap<String, String>> = HashMap::new();
 
     let cell_tools = cell
         .get("tools")
@@ -1594,7 +1615,8 @@ fn merge_catalogs(cell: &Value, control: &Value, bound_graph: &str) -> Merged {
         .unwrap_or_default();
     for mut tool in cell_tools {
         if let Some(name) = tool.get("name").and_then(Value::as_str).map(str::to_string) {
-            add_graph_argument(&mut tool, bound_graph);
+            let names = add_graph_argument(&mut tool, bound_graph);
+            arg_names.insert(name.clone(), names);
             routes.insert(name, Route::Cell);
             tools.push(tool);
         }
@@ -1634,39 +1656,117 @@ fn merge_catalogs(cell: &Value, control: &Value, bound_graph: &str) -> Merged {
     Merged {
         result,
         routes,
+        arg_names,
         cell_count,
         control_count,
         control_appended,
     }
 }
 
+/// `document_id` -> `documentId`; a name with no underscore is unchanged.
+fn camel_case(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut upper = false;
+    for ch in name.chars() {
+        if ch == '_' && !out.is_empty() {
+            upper = true;
+        } else if upper {
+            out.extend(ch.to_uppercase());
+            upper = false;
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Rename each argument (either casing) to the name the engine declared for
+/// it. `declared` maps the camelCase name to the declared one. The graph
+/// arguments and names the tool does not declare are left as they are; when
+/// the engine's own name is also present, it wins and the other is dropped.
+fn rename_arguments(params: &mut Value, declared: &HashMap<String, String>) {
+    let Some(args) = params.get_mut("arguments").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let keys: Vec<String> = args.keys().cloned().collect();
+    for key in keys {
+        if key == "graph_id" || key == "graphId" {
+            continue;
+        }
+        let Some(want) = declared.get(&camel_case(&key)) else {
+            continue;
+        };
+        if *want == key {
+            continue;
+        }
+        if let Some(value) = args.remove(&key) {
+            args.entry(want.clone()).or_insert(value);
+        }
+    }
+}
+
 /// Add optional `graph_id` + `graphId` string properties to a cell tool's
 /// input schema when absent, so the agent learns it can route the call to
-/// another listed graph.
-fn add_graph_argument(tool: &mut Value, bound_graph: &str) {
+/// another listed graph; remove both from `required` (the bound graph is the
+/// default); publish every other property and required name in camelCase.
+/// Returns camelCase name -> the name the engine declared, for each property.
+fn add_graph_argument(tool: &mut Value, bound_graph: &str) -> HashMap<String, String> {
+    let mut names: HashMap<String, String> = HashMap::new();
     let description = format!(
         "Optional. Route this call to one of your listed graphs instead of the bound graph \
          '{bound_graph}'. Naming a graph wakes it if it is dormant — a node may be provisioned \
          and the call may block for up to --activation-timeout (default 300 s) while it becomes \
          routable. Never creates a graph: the name must already be in list_graphs, and the \
-         gateway's ACL decides. Use either graph_id or graphId, not both."
+         gateway's ACL decides. Name a graph with graph_id or graphId when you have more than \
+         one; use either, not both."
     );
     let schema = tool.as_object_mut().map(|t| {
         t.entry("inputSchema")
             .or_insert_with(|| json!({ "type": "object" }))
     });
     let Some(schema) = schema.and_then(Value::as_object_mut) else {
-        return;
+        return names;
     };
     let properties = schema.entry("properties").or_insert_with(|| json!({}));
     let Some(properties) = properties.as_object_mut() else {
-        return;
+        return names;
     };
     for key in ["graph_id", "graphId"] {
         properties
             .entry(key)
             .or_insert_with(|| json!({ "type": "string", "description": description }));
     }
+    // Every other property is published in camelCase.
+    let old = std::mem::take(properties);
+    for (key, value) in old {
+        if key == "graph_id" || key == "graphId" {
+            properties.insert(key, value);
+            continue;
+        }
+        let camel = camel_case(&key);
+        if properties.contains_key(&camel) {
+            continue;
+        }
+        names.insert(camel.clone(), key);
+        properties.insert(camel, value);
+    }
+    if let Some(required) = schema.get_mut("required").and_then(Value::as_array_mut) {
+        let kept: Vec<Value> = required
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|n| *n != "graph_id" && *n != "graphId")
+            .map(|n| json!(camel_case(n)))
+            .collect();
+        *required = kept;
+    }
+    if schema
+        .get("required")
+        .and_then(Value::as_array)
+        .is_some_and(|r| r.is_empty())
+    {
+        schema.remove("required");
+    }
+    names
 }
 
 #[cfg(test)]
@@ -1764,6 +1864,71 @@ mod tests {
         assert!(added.contains("wakes it if it is dormant"), "{added}");
         assert!(added.contains("--activation-timeout"), "{added}");
         assert!(added.contains("Never creates"), "{added}");
+    }
+
+    #[test]
+    fn camel_case_converts_snake_names_and_leaves_camel_ones() {
+        assert_eq!(camel_case("document_id"), "documentId");
+        assert_eq!(camel_case("job_id"), "jobId");
+        assert_eq!(camel_case("documentId"), "documentId");
+        assert_eq!(camel_case("query"), "query");
+    }
+
+    #[test]
+    fn graph_arguments_are_optional_and_other_names_are_camel_case() {
+        let mut tool = json!({ "name": "t", "inputSchema": { "type": "object",
+            "properties": { "graph_id": { "type": "string" }, "document_id": { "type": "string" },
+                            "limit": { "type": "number" } },
+            "required": ["graph_id", "graphId", "document_id", "limit"] } });
+        let names = add_graph_argument(&mut tool, "notes");
+        let schema = &tool["inputSchema"];
+        assert_eq!(schema["required"], json!(["documentId", "limit"]));
+        assert!(schema["properties"].get("document_id").is_none());
+        assert_eq!(schema["properties"]["documentId"]["type"], json!("string"));
+        assert_eq!(schema["properties"]["graph_id"]["type"], json!("string"));
+        assert_eq!(schema["properties"]["graphId"]["type"], json!("string"));
+        assert_eq!(names["documentId"], "document_id");
+        assert_eq!(names["limit"], "limit");
+        let d = schema["properties"]["graphId"]["description"].as_str().unwrap();
+        assert!(d.contains("graph_id or graphId when you have more than one"), "{d}");
+    }
+
+    #[test]
+    fn required_is_dropped_when_only_graph_names_were_required() {
+        let mut tool = json!({ "name": "t", "inputSchema": { "type": "object",
+            "properties": {}, "required": ["graph_id"] } });
+        add_graph_argument(&mut tool, "notes");
+        assert!(tool["inputSchema"].get("required").is_none());
+    }
+
+    #[test]
+    fn arguments_go_to_the_engines_declared_names_in_either_casing() {
+        let mut tool = json!({ "name": "get_job_status", "inputSchema": { "type": "object",
+            "properties": { "job_id": { "type": "string" }, "includeLog": { "type": "boolean" } } } });
+        let declared = add_graph_argument(&mut tool, "notes");
+        let mut p = json!({ "name": "get_job_status",
+            "arguments": { "jobId": "j1", "include_log": true, "graphId": "notes", "extra": 1 } });
+        rename_arguments(&mut p, &declared);
+        assert_eq!(
+            p["arguments"],
+            json!({ "job_id": "j1", "includeLog": true, "graphId": "notes", "extra": 1 })
+        );
+        let mut p = json!({ "name": "t", "arguments": { "job_id": "j2" } });
+        rename_arguments(&mut p, &declared);
+        assert_eq!(p["arguments"], json!({ "job_id": "j2" }));
+    }
+
+    #[test]
+    fn merge_records_the_declared_argument_names_per_cell_tool() {
+        let cell = json!({ "tools": [ { "name": "get_job_status", "inputSchema": {
+            "type": "object", "properties": { "job_id": { "type": "string" } },
+            "required": ["job_id"] } } ]});
+        let merged = merge_catalogs(&cell, &json!({ "tools": [] }), "notes");
+        assert_eq!(merged.arg_names["get_job_status"]["jobId"], "job_id");
+        assert_eq!(
+            merged.result["tools"][0]["inputSchema"]["required"],
+            json!(["jobId"])
+        );
     }
 
     #[test]
