@@ -202,7 +202,9 @@ pub async fn live(t: &GraphTarget, id: &str) -> anyhow::Result<(String, Option<S
         }
         match (
             sc["complete"].as_bool(),
-            sc["nextCursor"].as_str().and_then(|s| s.parse::<u64>().ok()),
+            sc["nextCursor"]
+                .as_str()
+                .and_then(|s| s.parse::<u64>().ok()),
         ) {
             (Some(false), Some(next)) if next > offset => offset = next,
             _ => return Ok((content, title, revision)),
@@ -232,10 +234,7 @@ pub async fn history(
         .unwrap_or_default();
     let mut rows = Vec::new();
     for s in &snaps {
-        let sid = s["snapshotId"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string();
+        let sid = s["snapshotId"].as_str().unwrap_or_default().to_string();
         let md = snapshot_markdown(t, id, &sid).await?;
         let created = iso_ms(&s["createdAt"]);
         rows.push(json!({
@@ -737,9 +736,15 @@ mod tests {
         assert_eq!(rfc3339(0), "1970-01-01T00:00:00Z");
         assert_eq!(rfc3339(951_782_400_000), "2000-02-29T00:00:00Z");
         assert_eq!(rfc3339(1_795_894_461_740), "2026-11-28T19:34:21Z");
-        assert_eq!(iso_ms(&json!("2026-11-28T19:34:21.740Z")), Some(1_795_894_461_740));
+        assert_eq!(
+            iso_ms(&json!("2026-11-28T19:34:21.740Z")),
+            Some(1_795_894_461_740)
+        );
         assert_eq!(iso_ms(&json!("1970-01-01T00:00:00Z")), Some(0));
-        assert_eq!(iso_ms(&json!("2000-02-29T00:00:00.5Z")), Some(951_782_400_500));
+        assert_eq!(
+            iso_ms(&json!("2000-02-29T00:00:00.5Z")),
+            Some(951_782_400_500)
+        );
     }
 
     #[test]
