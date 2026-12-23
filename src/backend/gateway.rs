@@ -1889,8 +1889,13 @@ mod tests {
         assert_eq!(schema["properties"]["graphId"]["type"], json!("string"));
         assert_eq!(names["documentId"], "document_id");
         assert_eq!(names["limit"], "limit");
-        let d = schema["properties"]["graphId"]["description"].as_str().unwrap();
-        assert!(d.contains("graph_id or graphId when you have more than one"), "{d}");
+        let d = schema["properties"]["graphId"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(
+            d.contains("graph_id or graphId when you have more than one"),
+            "{d}"
+        );
     }
 
     #[test]

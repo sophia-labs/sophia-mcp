@@ -872,15 +872,16 @@ mod tests {
             "p":format!("<{predicate}>"),"o":if iri {format!("<{value}>")} else {json!(value).to_string()}})
     }
 
-
     /// A row of N-Triples term strings as a W3C JSON binding (`{type, value}` per variable).
-        fn bindings(rows: Vec<Value>) -> Vec<Value> {
+    fn bindings(rows: Vec<Value>) -> Vec<Value> {
         rows.into_iter()
             .map(|row| {
                 let mut out = serde_json::Map::new();
                 for (var, term) in row.as_object().unwrap() {
                     let s = term.as_str().unwrap();
-                    let t = if let Some(inner) = s.strip_prefix('<').and_then(|r| r.strip_suffix('>')) {
+                    let t = if let Some(inner) =
+                        s.strip_prefix('<').and_then(|r| r.strip_suffix('>'))
+                    {
                         json!({"type":"uri","value":inner})
                     } else {
                         json!({"type":"literal","value":serde_json::from_str::<String>(s).unwrap()})
@@ -1241,7 +1242,10 @@ mod tests {
         assert!(valid_mode_iri(READER));
         let mut incomplete = rows(false, false);
         incomplete.retain(|row| row["o"] != format!("<{AGT}Mode>"));
-        assert!(parse_catalog(&json!({"structuredContent":{"results":{"bindings":bindings(incomplete)}}})).is_err());
+        assert!(parse_catalog(
+            &json!({"structuredContent":{"results":{"bindings":bindings(incomplete)}}})
+        )
+        .is_err());
         assert!(parse_catalog(
             &json!({"structuredContent":{"results":{"bindings":bindings(rows(false, false))},"warnings":["truncated"]}})
         )

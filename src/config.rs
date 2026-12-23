@@ -718,16 +718,26 @@ mod tests {
     #[test]
     fn the_agent_label_becomes_a_percent_encoded_header() {
         assert_eq!(
-            agent_header_value("  Reviewer \n 2 ").unwrap().to_str().unwrap(),
+            agent_header_value("  Reviewer \n 2 ")
+                .unwrap()
+                .to_str()
+                .unwrap(),
             "Reviewer%202"
         );
         assert_eq!(
-            agent_header_value("Revisora \u{d1}").unwrap().to_str().unwrap(),
+            agent_header_value("Revisora \u{d1}")
+                .unwrap()
+                .to_str()
+                .unwrap(),
             "Revisora%20%C3%91"
         );
         assert!(agent_header_value(" \t ").is_none());
         assert_eq!(
-            agent_header_value(&"x".repeat(200)).unwrap().to_str().unwrap().len(),
+            agent_header_value(&"x".repeat(200))
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .len(),
             80
         );
     }

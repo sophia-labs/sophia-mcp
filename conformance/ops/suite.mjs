@@ -448,11 +448,15 @@ INSERT DATA { GRAPH <urn:mnemosyne:local:graph:${G}:user:rdf> { <${wfUri}> a wf:
   const reopen = async (bin, mroot, name, B, A, G) => {
     const e = await open(bin, mroot, `${name}-b`, {}, B);
     const ws = (await e.mcp('get_workspace', { graphId: G, depth: 3 })).payload;
-    const uploaded = (ws?.documents || []).map((d) => d.documentId ?? d.id).find((id) => !['doc-one', 'doc-two'].includes(id));
+    // Older engines turn an upload into a document; newer ones keep it as an artifact, listed and read apart from documents.
+    const asDocument = (ws?.documents || []).map((d) => d.documentId ?? d.id).find((id) => !['doc-one', 'doc-two'].includes(id));
+    const asArtifact = asDocument ? undefined : (ws?.artifacts || []).find((a) => a.title === 'note')?.id;
+    const uploaded = asDocument ?? asArtifact;
+    const readUpload = () => (asDocument ? e.mcp('read_document', { graphId: G, documentId: asDocument }) : e.mcp('read_artifact_text', { graphId: G, artifactId: asArtifact }));
     return {
       e,
       one: String((await e.mcp('read_document', { graphId: G, documentId: 'doc-one' })).payload?.content ?? ''),
-      uploaded, upText: uploaded ? JSON.stringify((await e.mcp('read_document', { graphId: G, documentId: uploaded })).payload ?? '') : '',
+      uploaded, upText: uploaded ? JSON.stringify((await readUpload()).payload ?? '') : '',
       points: ((await e.mcp('list_restore_points', { graphId: G })).payload?.restorePoints || []).length,
       write: await e.mcp('write_document', { graphId: G, document_id: 'doc-two', content: 'second words, edited after the move' }),
       two: async () => String((await e.mcp('read_document', { graphId: G, documentId: 'doc-two' })).payload?.content ?? ''),
@@ -466,7 +470,7 @@ INSERT DATA { GRAPH <urn:mnemosyne:local:graph:${G}:user:rdf> { <${wfUri}> a wf:
       const r = await reopen(ctx.engine, mroot, 'moved', B, A, G);
       try {
         ensure(r.one.includes('first words'), `doc-one after the move: ${r.one.slice(0, 80)}`);
-        ensure(r.uploaded && /distinctive words/.test(r.upText), `the uploaded original after the move: ${r.uploaded ?? 'no uploaded document'} ${r.upText.slice(0, 80)}`);
+        ensure(r.uploaded && /distinctive words/.test(r.upText), `the uploaded original after the move: ${r.uploaded ?? 'no uploaded document or artifact'} ${r.upText.slice(0, 80)}`);
         ensure(r.points > 0, 'no restore point after the move');
         ensure(!r.write.error && (await r.two()).includes('edited after the move'), `a write after the move: ${r.write.error?.message ?? 'not read back'}`);
         const rows = await r.rdf();
@@ -739,7 +743,9 @@ INSERT DATA { GRAPH <urn:mnemosyne:local:graph:${G}:user:rdf> { <${wfUri}> a wf:
         const ca = await read('ops-notes-restored', 'a'), cb = await read('ops-notes-restored', 'b'), cc = (await e.mcp('read_document', { graphId: 'ops-notes-restored', documentId: 'c' }));
         ensure(ca.includes('alpha, second version') && cb.includes('beta note') && !String(cc.payload?.content ?? '').includes('gamma'), `the copy reads a ${ca.slice(0, 60)}, b ${cb.slice(0, 40)}, c ${String(JSON.stringify(cc.payload?.content ?? cc.error?.message)).slice(0, 60)}`);
         const src = await created(G), cp = await created('ops-notes-restored');
-        ensure(src && cp === src && String(p.createdAt) === src, `createdAt: source ${src}, copy ${cp}, answer ${p.createdAt}`);
+        // One instant in either form: list_graphs answers ISO 8601, the duplicate's own answer epoch milliseconds.
+        const ms = (v) => (/^\d+$/.test(String(v)) ? Number(v) : Date.parse(v));
+        ensure(src && cp === src && ms(p.createdAt) === ms(src), `createdAt: source ${src}, copy ${cp}, answer ${p.createdAt}`);
         const rps = (await e.mcp('list_restore_points', { graphId: 'ops-notes-restored' })).payload?.restorePoints ?? [];
         const rp = rps.find((x) => x.label === 'first');
         ensure(rp && rp.restorePointId === rpId, `the copy's restore points ${JSON.stringify(rps.map((x) => [x.label, x.restorePointId]))}; the source's id ${rpId}`);
