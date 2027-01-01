@@ -28,6 +28,8 @@ for `--backend local`.
   `tools/list` while the graph sleeps.
 - **No poll of a remote graph.** `--mode-poll-ms` defaults to 0 for a remote
   backend (15000 for local, as before).
+- **The `local-garden-lib` feature is gone.** Its only function answered "not
+  implemented". A local engine is started as a process, as before.
 
 ## 0.7.0 — 2026-11-28
 

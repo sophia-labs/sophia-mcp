@@ -23,8 +23,7 @@
 //!
 //! Why subprocess and not an in-process garden Cargo dependency: the in-process
 //! entrypoint needs a Tauri MockRuntime `AppHandle`, dragging garden's entire
-//! build into a tool meant to be near-zero-friction. The in-process variant is
-//! scaffolded behind the `local-garden-lib` feature in `local_lib.rs`.
+//! build into a tool meant to be near-zero-friction.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;

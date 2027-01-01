@@ -41,9 +41,6 @@ pub mod mode;
 pub mod profile;
 pub use mode::{ModeBackend, ModeOptions};
 
-#[cfg(feature = "local-garden-lib")]
-pub mod local_lib;
-
 /// An upstream answered with a refusal or an error: a non-2xx HTTP status,
 /// or a JSON-RPC `error`. Carried as the error itself (not only as text), so
 /// a caller can decide by `http_status` and `rpc_code`: `sophia` maps HTTP
