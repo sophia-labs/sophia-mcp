@@ -169,7 +169,10 @@ pub async fn results(a: &ResultsArgs) -> anyhow::Result<Outcome> {
     let answer = tool(&c, "workflow_run_results", arguments).await?;
     let results = &answer["results"];
     if results.is_null() {
-        return Ok(Outcome::failed(answer.clone(), format!("no results for {}: {answer}", a.run)));
+        return Ok(Outcome::failed(
+            answer.clone(),
+            format!("no results for {}: {answer}", a.run),
+        ));
     }
     let mut lines = Vec::new();
     for step in results["steps"].as_array().into_iter().flatten() {
@@ -205,7 +208,12 @@ pub async fn runs(a: &RunsArgs) -> anyhow::Result<Outcome> {
         .map(|r| {
             let models = r["models"]
                 .as_array()
-                .map(|m| m.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(","))
+                .map(|m| {
+                    m.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(",")
+                })
                 .unwrap_or_default();
             format!(
                 "{}  {:<9}  {}  {}  {} tokens{}",
@@ -215,7 +223,11 @@ pub async fn runs(a: &RunsArgs) -> anyhow::Result<Outcome> {
                     .as_str()
                     .or_else(|| r["workflowName"].as_str())
                     .unwrap_or("?"),
-                if models.is_empty() { "-".to_string() } else { models },
+                if models.is_empty() {
+                    "-".to_string()
+                } else {
+                    models
+                },
                 r["tokens"].as_u64().unwrap_or(0),
                 r["items"]
                     .as_u64()
@@ -232,6 +244,18 @@ pub async fn runs(a: &RunsArgs) -> anyhow::Result<Outcome> {
     Ok(Outcome::ok(answer, text))
 }
 
+/// What a stop came to: stopped, still stopping, or already over (left as it
+/// ended); anything else is a refusal, in the door's own words.
+fn stop_words(run: &str, answer: &Value) -> Result<String, String> {
+    match answer["status"].as_str() {
+        Some(status @ ("stopped" | "stopping")) => Ok(format!("{run} {status}")),
+        Some(status) if answer["alreadyEnded"] == json!(true) => {
+            Ok(format!("{run} had already ended: {status}"))
+        }
+        _ => Err(format!("{run} not stopped: {answer}")),
+    }
+}
+
 pub async fn stop(a: &StopArgs) -> anyhow::Result<Outcome> {
     let c = connect(&a.door).await?;
     let mut arguments = json!({"runId": a.run});
@@ -239,10 +263,47 @@ pub async fn stop(a: &StopArgs) -> anyhow::Result<Outcome> {
         arguments["reason"] = json!(reason);
     }
     let answer = tool(&c, "workflow_run_stop", arguments).await?;
-    if answer["status"] == json!("stopped") {
-        Ok(Outcome::ok(answer, format!("{} stopped", a.run)))
-    } else {
-        let text = format!("{} not stopped: {answer}", a.run);
-        Ok(Outcome::failed(answer, text))
+    Ok(match stop_words(&a.run, &answer) {
+        Ok(text) => Outcome::ok(answer, text),
+        Err(text) => Outcome::failed(answer, text),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_model_is_a_provider_and_that_providers_own_id() {
+        assert_eq!(
+            inference("openrouter/google/gemini-2.5-flash").unwrap(),
+            json!({"provider": "openrouter", "model": "google/gemini-2.5-flash"})
+        );
+        for bad in ["qwen", "/qwen", "llamacpp/"] {
+            assert!(inference(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn only_a_completed_run_exits_zero() {
+        assert_eq!(ended_code(&json!({"status": "completed"})), 0);
+        for status in ["failed", "stopped", "upstream_error"] {
+            assert_eq!(ended_code(&json!({"status": status})), 1, "{status}");
+        }
+    }
+
+    #[test]
+    fn a_stop_says_what_became_of_the_run() {
+        let said = |answer: Value| stop_words("wfr-1", &answer);
+        assert_eq!(said(json!({"status": "stopped"})).unwrap(), "wfr-1 stopped");
+        assert_eq!(
+            said(json!({"status": "stopping"})).unwrap(),
+            "wfr-1 stopping"
+        );
+        assert_eq!(
+            said(json!({"status": "completed", "alreadyEnded": true})).unwrap(),
+            "wfr-1 had already ended: completed"
+        );
+        assert!(said(json!({"status": "upstream_error", "httpStatus": 403})).is_err());
     }
 }
