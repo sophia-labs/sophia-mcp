@@ -318,8 +318,6 @@ sophia-mcp --garden-bin /path/to/garden/src-tauri/target/release/examples/garden
 > fastembed/onnxruntime, turso, yrs, tauri-build) into sophia-mcp. The whole rest of
 > the system already treats `gardend` as a process/image (the platform-next
 > gateway runs the `gardend` container and never links it). sophia-mcp mirrors that.
-> An experimental in-process variant is scaffolded behind the
-> `local-garden-lib` feature — see `src/backend/local_lib.rs` for the blocker.
 
 ---
 
@@ -809,7 +807,6 @@ src/
     gateway.rs         GatewayBackend — control ∪ cell tools, graph_id routing,
                        wait-for-routable across activation
     local.rs           LocalGarden — attach to the home's engine or start `gardend serve`; reuse RemoteHttp
-    local_lib.rs       experimental in-process variant (feature `local-garden-lib`)
     composed.rs        ComposedBackend — mounts namespaced `--sub` MCPs above any backend
 tests/
   remote_proxy.rs      end-to-end RemoteHttp against a mock /mcp
