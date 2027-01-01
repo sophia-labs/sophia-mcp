@@ -148,7 +148,10 @@ pub async fn query(a: &QueryArgs) -> anyhow::Result<Outcome> {
                 .collect()
         })
         .unwrap_or_default();
-    let rows = sc["results"]["bindings"].as_array().cloned().unwrap_or_default();
+    let rows = sc["results"]["bindings"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     let select = sc["resultType"] == "solutions";
     if select && rows.is_empty() && !has_graph_clause(&q) {
         eprintln!("hint: no rows, and the query has no GRAPH clause; this engine keeps a graph's data in named graphs, so wrap the pattern in GRAPH ?g {{ ... }}");
@@ -229,8 +232,16 @@ mod tests {
         );
         assert_eq!(cell(&json!("\"hi\"@en")), "hi");
         assert_eq!(cell(&json!("<http://e/a>")), "<http://e/a>");
-        assert_eq!(cell(&json!({"type":"uri","value":"http://e/a"})), "<http://e/a>");
-        assert_eq!(cell(&json!({"type":"literal","value":"3","datatype":"http://www.w3.org/2001/XMLSchema#integer"})), "3");
+        assert_eq!(
+            cell(&json!({"type":"uri","value":"http://e/a"})),
+            "<http://e/a>"
+        );
+        assert_eq!(
+            cell(
+                &json!({"type":"literal","value":"3","datatype":"http://www.w3.org/2001/XMLSchema#integer"})
+            ),
+            "3"
+        );
         assert_eq!(cell(&json!({"type":"bnode","value":"b0"})), "_:b0");
     }
 }

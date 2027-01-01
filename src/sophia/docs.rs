@@ -95,7 +95,9 @@ async fn read_all(t: &GraphTarget, id: &str, format: &str) -> anyhow::Result<(St
         }
         match (
             sc["complete"].as_bool(),
-            sc["nextCursor"].as_str().and_then(|s| s.parse::<u64>().ok()),
+            sc["nextCursor"]
+                .as_str()
+                .and_then(|s| s.parse::<u64>().ok()),
         ) {
             (Some(false), Some(next)) if next > offset => offset = next,
             _ => return Ok((content, first)),
@@ -264,10 +266,7 @@ pub async fn run(v: &DocVerb) -> anyhow::Result<Outcome> {
             // An id the document already holds is not inserted (the engine
             // keeps the existing block): say so, or the text is silently gone.
             let mut extra = Vec::new();
-            if let Some(ids) = sc["existingBlockIds"]
-                .as_array()
-                .filter(|a| !a.is_empty())
-            {
+            if let Some(ids) = sc["existingBlockIds"].as_array().filter(|a| !a.is_empty()) {
                 let ids: Vec<&str> = ids.iter().filter_map(Value::as_str).collect();
                 extra.push(format!(
                     "{} block(s) not inserted: the document already holds the id(s) {}; leave data-block-id out to get fresh ones",

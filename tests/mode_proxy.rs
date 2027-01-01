@@ -63,7 +63,6 @@ impl Graph {
     }
 }
 
-
 /// A row of N-Triples term strings as a W3C JSON binding (`{type, value}` per variable).
 fn bindings(rows: Vec<Value>) -> Vec<Value> {
     rows.into_iter()
@@ -97,7 +96,9 @@ impl Respond for SparqlCell {
                 json!({"isError":true,"content":[{"type":"text","text":"cell unavailable"}]}),
             );
         }
-        rpc(json!({"structuredContent":{"resultType":"solutions","head":{"vars":["rel","mode","p","o"]},"results":{"bindings":bindings(graph.rows())}}}))
+        rpc(
+            json!({"structuredContent":{"resultType":"solutions","head":{"vars":["rel","mode","p","o"]},"results":{"bindings":bindings(graph.rows())}}}),
+        )
     }
 }
 
