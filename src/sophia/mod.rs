@@ -27,6 +27,7 @@ pub mod identity;
 mod logs;
 pub mod manifest;
 mod open;
+mod runs;
 mod search;
 mod status;
 mod takehome;
@@ -97,6 +98,16 @@ pub enum Verb {
     Find(FindArgs),
     /// Run SPARQL against a graph, passed through as given.
     Query(QueryArgs),
+    /// Run a plan document on Sophia Compute as it is now.
+    Run(RunArgs),
+    /// Watch a run until it ends (exit 0 completed, 1 failed or stopped).
+    Follow(FollowArgs),
+    /// Every item a run handed back, by step.
+    Results(ResultsArgs),
+    /// Recent runs.
+    Runs(RunsArgs),
+    /// Stop a run now.
+    Stop(StopArgs),
     /// Chat with the graph through the `vehicle` client (`vehicle room`, or
     /// any vehicle verb: `sophia chat sessions --json`).
     Chat(VehicleArgs),
@@ -659,6 +670,74 @@ pub struct FindArgs {
 }
 
 #[derive(Debug, Clone, Args)]
+pub struct RunArgs {
+    /// The plan document's id.
+    pub document: String,
+    /// The run's model, provider/model (a step's own model wins):
+    /// llamacpp/qwen3.8-27b, anthropic/claude-opus-5-5.
+    #[arg(long, value_name = "PROVIDER/MODEL")]
+    pub model: Option<String>,
+    /// Refuse to start unless the plan's digest is still this one.
+    #[arg(long)]
+    pub digest: Option<String>,
+    /// The plan's inputs, a JSON object.
+    #[arg(long, value_name = "JSON")]
+    pub inputs: Option<String>,
+    /// Follow the run until it ends, as `sophia follow` does.
+    #[arg(long)]
+    pub follow: bool,
+    /// With --follow, print only the end.
+    #[arg(long, short = 'q')]
+    pub quiet: bool,
+    #[command(flatten)]
+    pub graph: GraphArgs,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct FollowArgs {
+    /// The run's id.
+    pub run: String,
+    /// Print only the end (no progress on stderr).
+    #[arg(long, short = 'q')]
+    pub quiet: bool,
+    #[command(flatten)]
+    pub door: DoorArgs,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct ResultsArgs {
+    /// The run's id.
+    pub run: String,
+    /// Only this step (its id or label).
+    #[arg(long)]
+    pub step: Option<String>,
+    #[command(flatten)]
+    pub door: DoorArgs,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct RunsArgs {
+    /// Only this plan document's runs.
+    #[arg(long, value_name = "DOCUMENT")]
+    pub doc: Option<String>,
+    #[arg(long, default_value_t = 10)]
+    pub limit: u32,
+    #[command(flatten)]
+    pub graph: GraphArgs,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct StopArgs {
+    /// The run's id.
+    pub run: String,
+    /// Why, recorded with the run.
+    #[arg(long)]
+    pub reason: Option<String>,
+    #[command(flatten)]
+    pub door: DoorArgs,
+}
+
+#[derive(Debug, Clone, Args)]
 pub struct QueryArgs {
     /// The SPARQL (or use --file).
     pub sparql: Option<String>,
@@ -1018,6 +1097,11 @@ fn verb_json(verb: &Verb) -> bool {
         Verb::Doc(DocVerb::Restore(a)) => a.graph.door.common.json,
         Verb::Find(a) => a.graph.door.common.json,
         Verb::Query(a) => a.graph.door.common.json,
+        Verb::Run(a) => a.graph.door.common.json,
+        Verb::Follow(a) => a.door.common.json,
+        Verb::Results(a) => a.door.common.json,
+        Verb::Runs(a) => a.graph.door.common.json,
+        Verb::Stop(a) => a.door.common.json,
         Verb::Chat(a) | Verb::Ride(a) => a.door.common.json,
         Verb::Grapevine(GrapevineVerb::Setup(a)) => a.common.json,
         Verb::Grapevine(GrapevineVerb::Status(a)) | Verb::Grapevine(GrapevineVerb::Off(a)) => {
@@ -1063,6 +1147,11 @@ async fn run_verb(verb: Verb) -> anyhow::Result<Outcome> {
         Verb::Doc(d) => docs::run(&d).await,
         Verb::Find(a) => search::find(&a).await,
         Verb::Query(a) => search::query(&a).await,
+        Verb::Run(a) => runs::run(&a).await,
+        Verb::Follow(a) => runs::follow(&a).await,
+        Verb::Results(a) => runs::results(&a).await,
+        Verb::Runs(a) => runs::runs(&a).await,
+        Verb::Stop(a) => runs::stop(&a).await,
         Verb::Grapevine(g) => grapevine::run(&g).await,
         Verb::Chat(_) | Verb::Ride(_) => Err(Coded::new(
             2,
